@@ -19,6 +19,7 @@
  *  SI-1  既定は OFF (aria-pressed=false・ラベル「非稼働を表示」)
  *  SI-2  押下で ON になり localStorage ('carelink-ui') に永続する
  *  SI-3  畳んだ (コンパクト) 状態でも押せる
+ *  HC-10 ?sms=week (ベルから) で来たら、畳んだままでも「ツール」を開く (予定のお知らせを出す)
  */
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -27,7 +28,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 // ─── hoisted 変数 ──────────────────────────────────────────────────────────
 
-const { mockToast } = vi.hoisted(() => ({
+const { mockToast, navSearch } = vi.hoisted(() => ({
+  navSearch: { value: '' },
   mockToast: {
     warning: vi.fn(),
     success: vi.fn(),
@@ -253,7 +255,7 @@ vi.mock('@/lib/queries/visitMoveWeekOnly', () => ({
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn(), back: vi.fn() }),
   usePathname: () => '/schedule',
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(navSearch.value),
 }));
 vi.mock('@/lib/queries/schedulingSettings', () => ({
   useSchedulingSettings: () => ({ data: undefined, isLoading: false }),
@@ -664,5 +666,25 @@ describe('CourseDayTablePanel — 保留プールを畳む', () => {
     expect(useUIStore.getState().schedulePoolCollapsed).toBe(false);
     expect(screen.queryByTestId('pool-expand-strip')).not.toBeInTheDocument();
     expect(screen.getByTestId('pool-collapse-button')).toBeVisible();
+  });
+
+  it('HC-10. ?sms=week で来たら、畳んだままでも「ツール」を開く', () => {
+    useUIStore.setState({ scheduleHeaderCollapsed: true });
+    navSearch.value = 'sms=week';
+    try {
+      renderPanel();
+      expect(screen.getByTestId('schedule-compact-tools-popover')).toBeInTheDocument();
+      expect(useUIStore.getState().scheduleHeaderCollapsed).toBe(true);
+    } finally {
+      navSearch.value = '';
+    }
+  });
+
+  it('HC-10b. ?sms が無ければ、畳んだ状態の「ツール」は閉じたまま', () => {
+    useUIStore.setState({ scheduleHeaderCollapsed: true });
+    navSearch.value = '';
+    renderPanel();
+
+    expect(screen.queryByTestId('schedule-compact-tools-popover')).not.toBeInTheDocument();
   });
 });

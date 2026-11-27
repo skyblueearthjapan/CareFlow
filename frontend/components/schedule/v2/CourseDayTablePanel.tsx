@@ -51,6 +51,7 @@ import {
 } from '@dnd-kit/core';
 import { useQueries, useQueryClient } from '@tanstack/react-query';
 import { useSession } from 'next-auth/react';
+import { useSearchParams } from 'next/navigation';
 import { format } from 'date-fns';
 import {
   ChevronDown,
@@ -767,6 +768,12 @@ export function CourseDayTablePanel({
     setCompactToolsOpen(false);
     setMoreMenuOpen(false);
   }, [activeTab, selectedDay, weekStart]);
+  // ベルの「来週のお知らせを開く」などで ?sms=week|changes が付いて来たら、畳んだままでも
+  // ［予定のお知らせ］を出す (ボタンが隠れていると、ダイアログを開く処理が動かないため)。
+  const smsParam = useSearchParams()?.get('sms') ?? null;
+  useEffect(() => {
+    if (smsParam && headerCollapsed) setCompactToolsOpen(true);
+  }, [smsParam, headerCollapsed]);
 
   // ─── Master data ────────────────────────────────────────────────────
   const officesQuery = useOffices({ limit: 50 });
