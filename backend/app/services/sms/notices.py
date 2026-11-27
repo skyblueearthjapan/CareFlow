@@ -351,6 +351,22 @@ class PreviewRow:
     notice_version_seen: int | None = None
     #: 一覧を作ったときの ``patient_week_notices.told_version`` (行が無ければ None)。
     told_version_seen: int | None = None
+    #: 同じ番号の方々をまとめた 1 行のときの、お一人ずつの行 (1 名の行は空)。
+    members: list[PreviewRow] = field(default_factory=list)
+
+    @property
+    def is_group(self) -> bool:
+        return bool(self.members)
+
+    @property
+    def patient_ids(self) -> list[uuid.UUID]:
+        """この行で送る方 (まとめた行は全員・1 名の行はその方)."""
+        return [m.patient_id for m in self.members] if self.members else [self.patient_id]
+
+    @property
+    def people(self) -> list[PreviewRow]:
+        """お一人ずつの行 (版の記録はお一人ずつ作る)."""
+        return self.members or [self]
 
     @property
     def sendable(self) -> bool:
@@ -374,7 +390,16 @@ class PreviewRow:
 
         状態と版も入れる: 一覧を開いているあいだに、ほかの管理者が同じ方へ送った
         (状態や版が替わった) ら印が合わず 409 になり、``resend`` でも 2 通目を送らない。
+        まとめた行は、まとめた本文と全員の印 (お一人ずつの状態と版) を入れる。
         """
+        if self.members:
+            return make_token(
+                "week-group",
+                self.body,
+                destinations_key(self.destinations),
+                [[str(m.patient_id), m.token] for m in self.members],
+                self.state,
+            )
         return make_token(
             "week",
             self.body,
@@ -405,7 +430,7 @@ class WeekPreview:
         """既定で送る方 (送れる・印を付ける状態) の合計."""
         rows = [r for r in self.sendable if r.state in DEFAULT_SEND_STATES]
         return {
-            "people": len(rows),
+            "people": sum(len(r.patient_ids) for r in rows),
             "messages": sum(r.message_count for r in rows),
             "segments": sum(r.segments_est * r.message_count for r in rows),
             "yen": sum(r.est_yen for r in rows),
@@ -518,10 +543,20 @@ async def load_attempts(
             ).where(
                 SmsMessage.week_start == week_start,
                 SmsMessage.patient_id.in_(list(patient_ids)),
+                not_group_message(),
             )
         )
     ).all():
         out[pid].append(AttemptMsg(version, st, reason, aware(decided) or aware(updated)))
+    # まとめた 1 通は、宛てた方全員に (その方の版で) 数える。
+    for pid, version, m in await group_member_messages(
+        db, patient_ids, SmsMessage.week_start == week_start
+    ):
+        out[pid].append(
+            AttemptMsg(
+                version, m.status, m.skip_reason, aware(m.status_decided_at) or aware(m.updated_at)
+            )
+        )
     return out
 
 
@@ -672,7 +707,116 @@ async def build_week_preview(db: AsyncSession, week_start: date, now: datetime) 
             notice, attempts.get(p.id, []), row.visits_json, now
         )
         rows.append(row)
+    rows = group_same_number(rows, station=station, tel=tel, week_start=week_start, today=today)
     return WeekPreview(week_start, today, composer.week_label(week_start, today), rows)
+
+
+#: まとめた行の状態 (お一人ずつの状態のうち、先にあるものを使う)。
+GROUP_STATE_ORDER: Final = (
+    "sending",
+    "not_delivered",
+    "changed_since_sent",
+    "new",
+    "already_sent_same",
+)
+
+
+def _phone_set(row: PreviewRow) -> frozenset[str]:
+    return frozenset(phone_digits(d.phone) for d in row.destinations)
+
+
+def _set_body(row: PreviewRow, body: str) -> None:
+    row.body = body
+    row.char_count = composer.count_chars(body)
+    row.segments_est = composer.estimate_segments(row.char_count)
+
+
+def group_same_number(
+    rows: list[PreviewRow], *, station: str, tel: str, week_start: date, today: date
+) -> list[PreviewRow]:
+    """同じ番号へ送る方々を 1 通にまとめる (PO 2026-11-27・golive 設計 §3-2 A).
+
+    * 送り先の番号の組がまったく同じ 2 名以上 (送れる方だけ) を 1 行にまとめ、お名前の全体を
+      頭に入れた 1 通にする。版の記録と「お伝えした内容」はお一人ずつ (送るときに作る)。
+    * まとめると長すぎる (送れない文字がある) ときは、お一人ずつの文面に戻し、姓の代わりに
+      お名前の全体を入れる (同じ番号へ続けて送るときは、いままでどおり 600 秒あける)。
+    * 番号の一部だけが同じ方 (まとめない方) も、どなたの予定か分かるようお名前の全体を入れる。
+    * 1 名だけの方の文面は、いままでどおり姓だけ。
+    """
+    sendable = [r for r in rows if r.sendable and r.destinations]
+    phone_users: dict[str, int] = defaultdict(int)
+    for r in sendable:
+        for ph in _phone_set(r):
+            phone_users[ph] += 1
+    by_set: dict[frozenset[str], list[PreviewRow]] = defaultdict(list)
+    for r in sendable:
+        by_set[_phone_set(r)].append(r)
+
+    def use_full_name(r: PreviewRow) -> None:
+        full = composer.full_name_of(r.patient_name)
+        _set_body(
+            r,
+            composer.compose_week_notice(
+                station_name=station,
+                contact_tel=tel,
+                surname=full,
+                week_start=week_start,
+                today=today,
+                slots=r.slots,
+            ),
+        )
+        r.surname = full
+        r.surname_uncertain = False
+        r.reason = body_reason(r.body)
+        if r.reason is not None:
+            r.destinations = []
+
+    group_of: dict[uuid.UUID, PreviewRow] = {}
+    for members in by_set.values():
+        if len(members) < 2:
+            continue
+        body = composer.compose_group_week_notice(
+            station_name=station,
+            contact_tel=tel,
+            members=[composer.GroupMember(m.patient_name, m.slots) for m in members],
+            week_start=week_start,
+            today=today,
+        )
+        if body_reason(body) is not None:
+            # お一人ずつに戻す (下でお名前の全体を入れる)。
+            continue
+        first = members[0]
+        group = PreviewRow(
+            patient_id=first.patient_id,
+            patient_name="・".join(composer.full_name_of(m.patient_name) for m in members),
+            surname="",
+            slots=composer.unique_slots(s for m in members for s in m.slots),
+            destinations=list(first.destinations),
+            members=list(members),
+        )
+        _set_body(group, body)
+        states = {m.state for m in members}
+        group.state = next(s for s in GROUP_STATE_ORDER if s in states)
+        group.last_attempt = next(
+            (m.last_attempt for m in members if m.state == group.state and m.last_attempt),
+            None,
+        )
+        for m in members:
+            group_of[m.patient_id] = group
+
+    out: list[PreviewRow] = []
+    placed: set[int] = set()
+    for r in rows:
+        g = group_of.get(r.patient_id)
+        if g is not None:
+            if id(g) not in placed:
+                placed.add(id(g))
+                out.append(g)
+            continue
+        if r.sendable and r.destinations and any(phone_users[ph] > 1 for ph in _phone_set(r)):
+            use_full_name(r)
+        out.append(r)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -699,9 +843,10 @@ def select_rows_to_send(
     * いま送っている途中 (``sending``) → 409 (ほかの操作と重なりました)。
     * 同じ内容をお伝え済み (``already_sent_same``) は ``resend`` のときだけ。
     """
-    by_id = {r.patient_id: r for r in preview.rows}
+    by_id = {pid: r for r in preview.rows for pid in r.patient_ids}
+    wanted = list(dict.fromkeys(patient_ids))
     out: list[PreviewRow] = []
-    for pid in dict.fromkeys(patient_ids):
+    for pid in wanted:
         r = by_id.get(pid)
         if r is None or not r.sendable or tokens.get(pid) != r.token:
             raise SmsNoticeError(409, STALE_MESSAGE)
@@ -709,7 +854,12 @@ def select_rows_to_send(
             raise SmsNoticeError(409, CONFLICT_MESSAGE)
         if r.state == "already_sent_same" and not resend:
             raise SmsNoticeError(409, STALE_MESSAGE)
-        out.append(r)
+        if all(x is not r for x in out):
+            out.append(r)
+    # まとめた行は全員そろって選ぶ (一部の方だけでは、見た文面と送る文面が合わない)。
+    chosen = set(wanted)
+    if any(not set(r.patient_ids) <= chosen for r in out):
+        raise SmsNoticeError(409, STALE_MESSAGE)
     return out
 
 
@@ -763,6 +913,49 @@ class BatchResult:
     batch: SmsBatch
     messages: list[SmsMessage]
     patient_ids: list[uuid.UUID]
+    #: 作った batch すべて (まとめた 1 通ごとに batch を分ける)。
+    batches: list[SmsBatch] = field(default_factory=list)
+
+    @property
+    def patient_count(self) -> int:
+        return sum(b.patient_count for b in self.batches)
+
+    @property
+    def message_count(self) -> int:
+        return sum(b.message_count for b in self.batches)
+
+    @property
+    def segments_est_total(self) -> int:
+        return sum(b.segments_est_total for b in self.batches)
+
+
+#: まとめた 1 通 (同じ番号の方々) の二重送信を防ぐ鍵の頭。
+#: まとめた 1 通は、その方々だけの batch に入れる。だれに宛てたかは、その batch の版の記録
+#: (``patient_notice_events.batch_id``) で分かる (migration を足さずに持つ)。
+GROUP_KEY_PREFIX: Final = "weekg:"
+
+
+def is_group_message(msg: SmsMessage) -> bool:
+    return (msg.dedupe_key or "").startswith(GROUP_KEY_PREFIX)
+
+
+def _new_batch(
+    kind: str,
+    week_start: date,
+    rows: Sequence[PreviewRow],
+    user_id: uuid.UUID | None,
+    now: datetime,
+) -> SmsBatch:
+    return SmsBatch(
+        id=uuid.uuid4(),
+        kind=kind,
+        week_start=week_start,
+        created_by_user_id=user_id,
+        patient_count=sum(len(r.patient_ids) for r in rows),
+        message_count=sum(r.message_count for r in rows),
+        segments_est_total=sum(r.segments_est * r.message_count for r in rows),
+        created_at=now,
+    )
 
 
 async def create_week_batch(
@@ -777,22 +970,27 @@ async def create_week_batch(
 
     「お伝えした内容」は替えない (受け付けられたときに :func:`record_accepted` が替える)。
     同時の操作と重なったら :class:`SmsNoticeError` 409 (呼ぶ側で rollback)。
+    同じ番号の方々をまとめた行は、その方々だけの batch を作り、版の記録をお一人ずつ入れる
+    (どなたに宛てた 1 通かを、その batch の版の記録で分かるようにする)。
     """
     week_start = preview.week_start
-    batch = SmsBatch(
-        id=uuid.uuid4(),
-        kind="week",
-        week_start=week_start,
-        created_by_user_id=user_id,
-        patient_count=len(rows),
-        message_count=sum(r.message_count for r in rows),
-        segments_est_total=sum(r.segments_est * r.message_count for r in rows),
-        created_at=now,
-    )
-    db.add(batch)
+    singles = [r for r in rows if not r.is_group]
+    batches: list[SmsBatch] = []
+    batch_of: dict[int, SmsBatch] = {}
+    if singles:
+        main = _new_batch("week", week_start, singles, user_id, now)
+        batches.append(main)
+        for r in singles:
+            batch_of[id(r)] = main
+    for r in rows:
+        if r.is_group:
+            g = _new_batch("week", week_start, [r], user_id, now)
+            batches.append(g)
+            batch_of[id(r)] = g
+    db.add_all(batches)
     await db.flush()
 
-    ids = [r.patient_id for r in rows]
+    ids = [pid for r in rows for pid in r.patient_ids]
     notices = {
         n.patient_id: n
         for n in (
@@ -808,60 +1006,65 @@ async def create_week_batch(
 
     messages: list[SmsMessage] = []
     for r in rows:
-        notice = notices.get(r.patient_id)
-        if notice is None:
-            if r.notice_version_seen is not None:
-                raise SmsNoticeError(409, CONFLICT_MESSAGE)
-            notice = PatientWeekNotice(
-                id=uuid.uuid4(),
-                patient_id=r.patient_id,
-                week_start=week_start,
-                version=1,
-                visits=[],
-            )
-            db.add(notice)
-            # 先に書き出す: 下の記録 (patient_notice_events) が notice_id を外部キーで指す。
-            # relationship を張っていないので、まとめて flush すると順番が保証されない
-            # (PostgreSQL で外部キー違反になる・SQLite の試験では見えない)。
-            await db.flush()
-            version = 1
-        else:
-            if r.notice_version_seen is None:
-                raise SmsNoticeError(409, CONFLICT_MESSAGE)
-            version = await bump_notice_version(db, notice, r.notice_version_seen)
-        db.add(
-            PatientNoticeEvent(
-                notice_id=notice.id,
-                patient_id=r.patient_id,
-                week_start=week_start,
-                version=version,
-                kind="week",
-                channel="sms",
-                visits=r.visits_json,
-                told_at=None,
-                told_by_user_id=user_id,
-                batch_id=batch.id,
-            )
-        )
-        for d in r.destinations:
-            messages.append(
-                add_queued_message(
-                    db,
-                    batch=batch,
+        batch = batch_of[id(r)]
+        versions: list[int] = []
+        for person in r.people:
+            notice = notices.get(person.patient_id)
+            if notice is None:
+                if person.notice_version_seen is not None:
+                    raise SmsNoticeError(409, CONFLICT_MESSAGE)
+                notice = PatientWeekNotice(
+                    id=uuid.uuid4(),
+                    patient_id=person.patient_id,
                     week_start=week_start,
-                    patient_id=r.patient_id,
-                    destination=d,
-                    body=r.body,
-                    char_count=r.char_count,
-                    segments_est=r.segments_est,
-                    notice_version=version,
-                    user_id=user_id,
-                    now=now,
-                    next_free=next_free,
+                    version=1,
+                    visits=[],
+                )
+                db.add(notice)
+                # 先に書き出す: 下の記録 (patient_notice_events) が notice_id を外部キーで指す。
+                # relationship を張っていないので、まとめて flush すると順番が保証されない
+                # (PostgreSQL で外部キー違反になる・SQLite の試験では見えない)。
+                await db.flush()
+                version = 1
+            else:
+                if person.notice_version_seen is None:
+                    raise SmsNoticeError(409, CONFLICT_MESSAGE)
+                version = await bump_notice_version(db, notice, person.notice_version_seen)
+            versions.append(version)
+            db.add(
+                PatientNoticeEvent(
+                    notice_id=notice.id,
+                    patient_id=person.patient_id,
+                    week_start=week_start,
+                    version=version,
+                    kind="week",
+                    channel="sms",
+                    visits=person.visits_json,
+                    told_at=None,
+                    told_by_user_id=user_id,
+                    batch_id=batch.id,
                 )
             )
+        for d in r.destinations:
+            msg = add_queued_message(
+                db,
+                batch=batch,
+                week_start=week_start,
+                patient_id=r.patient_id,
+                destination=d,
+                body=r.body,
+                char_count=r.char_count,
+                segments_est=r.segments_est,
+                notice_version=versions[0],
+                user_id=user_id,
+                now=now,
+                next_free=next_free,
+            )
+            if r.is_group:
+                msg.dedupe_key = GROUP_KEY_PREFIX + msg.dedupe_key.removeprefix("week:")
+            messages.append(msg)
     await db.flush()
-    return BatchResult(batch=batch, messages=messages, patient_ids=ids)
+    return BatchResult(batch=batches[0], messages=messages, patient_ids=ids, batches=batches)
 
 
 def add_queued_message(
@@ -930,32 +1133,104 @@ def clear_pending(notice: PatientWeekNotice) -> None:
     notice.bell_count = 0
 
 
+async def message_members(db: AsyncSession, msg: SmsMessage) -> list[tuple[uuid.UUID, int]]:
+    """この 1 通で宛てた方と、その方の版 (まとめた 1 通は全員・ほかは ``patient_id`` の方)."""
+    if not is_group_message(msg):
+        return [(msg.patient_id, msg.notice_version)] if msg.patient_id is not None else []
+    return [
+        (pid, version)
+        for pid, version in (
+            await db.execute(
+                select(PatientNoticeEvent.patient_id, PatientNoticeEvent.version)
+                .where(PatientNoticeEvent.batch_id == msg.batch_id)
+                .order_by(PatientNoticeEvent.created_at, PatientNoticeEvent.id)
+            )
+        ).all()
+    ]
+
+
+async def members_by_message(
+    db: AsyncSession, msgs: Sequence[SmsMessage]
+) -> dict[uuid.UUID, list[uuid.UUID]]:
+    """まとめた 1 通ごとの、宛てた方 (一覧に名前を並べるため)。まとめた 1 通だけを返す."""
+    groups = {m.batch_id: m.id for m in msgs if is_group_message(m)}
+    if not groups:
+        return {}
+    out: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
+    for batch_id, pid in (
+        await db.execute(
+            select(PatientNoticeEvent.batch_id, PatientNoticeEvent.patient_id)
+            .where(PatientNoticeEvent.batch_id.in_(list(groups)))
+            .order_by(PatientNoticeEvent.created_at, PatientNoticeEvent.id)
+        )
+    ).all():
+        for m in msgs:
+            if m.batch_id == batch_id and is_group_message(m) and pid not in out[m.id]:
+                out[m.id].append(pid)
+    return dict(out)
+
+
+async def group_member_messages(
+    db: AsyncSession, patient_ids: Sequence[uuid.UUID], *where: Any
+) -> list[tuple[uuid.UUID, int, SmsMessage]]:
+    """まとめた 1 通のうち、``patient_ids`` の方に宛てたもの (方・その方の版・1 通)."""
+    if not patient_ids:
+        return []
+    return [
+        (pid, version, msg)
+        for pid, version, msg in (
+            await db.execute(
+                select(PatientNoticeEvent.patient_id, PatientNoticeEvent.version, SmsMessage)
+                .join(SmsMessage, SmsMessage.batch_id == PatientNoticeEvent.batch_id)
+                .where(
+                    PatientNoticeEvent.patient_id.in_(list(patient_ids)),
+                    SmsMessage.dedupe_key.startswith(GROUP_KEY_PREFIX),
+                    *where,
+                )
+            )
+        ).all()
+    ]
+
+
+def not_group_message() -> Any:
+    """まとめた 1 通でない (``patient_id`` の方だけに宛てた) 行の条件."""
+    return SmsMessage.dedupe_key.not_like(f"{GROUP_KEY_PREFIX}%")
+
+
 async def record_accepted(db: AsyncSession, msg: SmsMessage, now: datetime) -> bool:
     """その版の 1 通が受け付けられた → お伝えした内容をその版の中身に替える (commit しない).
 
-    すでに同じか新しい版をお伝え済みなら何もしない。替えたら True。
+    まとめた 1 通なら、宛てた方全員をお一人ずつ替える。
+    すでに同じか新しい版をお伝え済みなら何もしない。1 名でも替えたら True。
     """
-    if msg.patient_id is None:
-        return False
+    changed = False
+    for pid, version in await message_members(db, msg):
+        if await _record_told(db, msg, pid, version, now):
+            changed = True
+    return changed
+
+
+async def _record_told(
+    db: AsyncSession, msg: SmsMessage, patient_id: uuid.UUID, v: int, now: datetime
+) -> bool:
     notice = await db.scalar(
         select(PatientWeekNotice).where(
-            PatientWeekNotice.patient_id == msg.patient_id,
+            PatientWeekNotice.patient_id == patient_id,
             PatientWeekNotice.week_start == msg.week_start,
         )
     )
     if notice is None:
         return False
-    if notice.told_version is not None and notice.told_version >= msg.notice_version:
+    if notice.told_version is not None and notice.told_version >= v:
         return False
     event = await db.scalar(
         select(PatientNoticeEvent).where(
             PatientNoticeEvent.notice_id == notice.id,
-            PatientNoticeEvent.version == msg.notice_version,
+            PatientNoticeEvent.version == v,
         )
     )
     if event is None:
         return False
-    v = msg.notice_version
     # 版が後戻りしないよう、条件付きで書く (遅れて届いた古い版の受付で上書きしない)。
     res = await db.execute(
         update(PatientWeekNotice)
@@ -1052,23 +1327,30 @@ async def skip_reason_before_send(db: AsyncSession, msg: SmsMessage, now: dateti
         return "expired"
     if msg.patient_id is None:
         return "patient_inactive"
-    current_version = await db.scalar(
-        select(PatientWeekNotice.version).where(
-            PatientWeekNotice.patient_id == msg.patient_id,
-            PatientWeekNotice.week_start == msg.week_start,
-        )
-    )
-    if current_version is not None and current_version > msg.notice_version:
-        return "superseded"
-    patient = await db.get(Patient, msg.patient_id)
-    if patient is None or patient.deleted_at is not None or patient.status != "active":
+    members = await message_members(db, msg)
+    if not members:
         return "patient_inactive"
-    contacts = (
-        await db.scalars(select(PatientContact).where(PatientContact.patient_id == msg.patient_id))
-    ).all()
-    dests, _ = classify_destinations(contacts)
-    if not msg.phone or msg.phone not in {d.phone for d in dests}:
-        return "contact_changed"
+    # まとめた 1 通は、宛てた方全員がそろって送れるときだけ送る (1 名でも違えば送らない)。
+    for pid, version in members:
+        current_version = await db.scalar(
+            select(PatientWeekNotice.version).where(
+                PatientWeekNotice.patient_id == pid,
+                PatientWeekNotice.week_start == msg.week_start,
+            )
+        )
+        if current_version is not None and current_version > version:
+            return "superseded"
+    for pid, _ in members:
+        patient = await db.get(Patient, pid)
+        if patient is None or patient.deleted_at is not None or patient.status != "active":
+            return "patient_inactive"
+    for pid, _ in members:
+        contacts = (
+            await db.scalars(select(PatientContact).where(PatientContact.patient_id == pid))
+        ).all()
+        dests, _ = classify_destinations(contacts)
+        if not msg.phone or msg.phone not in {d.phone for d in dests}:
+            return "contact_changed"
     return None
 
 

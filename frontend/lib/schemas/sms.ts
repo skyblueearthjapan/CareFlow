@@ -105,9 +105,24 @@ export const smsLastAttemptSchema = z.object({
 });
 export type SmsLastAttempt = z.infer<typeof smsLastAttemptSchema>;
 
-export const weekNoticeRowSchema = z.object({
+/** 同じ番号へまとめて送る方 1 名 (まとめた行のお一人ずつ)。 */
+export const weekNoticeMemberSchema = z.object({
   patient_id: z.string(),
   patient_name: str(),
+  state: z.enum(SMS_ROW_STATES).catch('sending'),
+  visits: arr(smsVisitSlotSchema),
+});
+export type WeekNoticeMember = z.infer<typeof weekNoticeMemberSchema>;
+
+export const weekNoticeRowSchema = z.object({
+  /** 1 名の行はその方・まとめた行は最初の方 (行の鍵)。 */
+  patient_id: z.string(),
+  /** まとめた行は全員のお名前を「・」でつないだもの。 */
+  patient_name: str(),
+  /** この行で送る方 (まとめた行は全員)。欠けていれば patient_id の 1 名。 */
+  patient_ids: z.array(z.string()).nullish(),
+  /** 同じ番号の方々をまとめた行のお一人ずつ (1 名の行は空)。 */
+  members: arr(weekNoticeMemberSchema),
   surname: str(),
   // 知らない状態が来たら「送っている途中」とみなす (選べない・送らない側に倒す・決まり §13-1)。
   state: z.enum(SMS_ROW_STATES).catch('sending'),
@@ -132,6 +147,11 @@ export const weekNoticeRowSchema = z.object({
   token: strOrNull(),
 });
 export type WeekNoticeRow = z.infer<typeof weekNoticeRowSchema>;
+
+/** この行で送る方の ID (まとめた行は全員)。 */
+export function weekRowPatientIds(row: WeekNoticeRow): string[] {
+  return row.patient_ids && row.patient_ids.length > 0 ? row.patient_ids : [row.patient_id];
+}
 
 export const weekNoticeNotSendableSchema = z.object({
   patient_id: z.string(),

@@ -292,7 +292,8 @@ async def test_pending_endpoint_shape(client, db, base, monkeypatch) -> None:
     await _contact(db, p, "0430000000", kind="landline", relation="family", order=1, target=False)
     q = await _patient(db, "C-2", "見本 二郎")
     await _told(db, q, THIS_WEEK, [(date(2026, 11, 26), time(9))])
-    await _contact(db, q, consent="unconfirmed")
+    # 別の番号 (同じ番号に同じ姓の方がいると、文面がお名前の全体になる・golive A)。
+    await _contact(db, q, "09000000009", consent="unconfirmed")
     # 30 分前に気づいていた。
     await sms_changes.run_detect(db, NOW - timedelta(minutes=30))
     monkeypatch.setattr(get_settings(), "sms_station_short_name", "見本訪看")

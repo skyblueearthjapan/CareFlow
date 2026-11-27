@@ -514,15 +514,24 @@ async def test_test_mode_with_empty_allowlist_sends_nothing(client, db, base, mo
 
 @pytest.mark.asyncio
 async def test_same_number_is_spaced_by_not_before(client, db, base, _clock) -> None:
-    # ご夫婦で同じ番号。
+    # ご夫婦で同じ番号 → 1 通にまとめる (golive A)。同じ番号へ別々に送るのは、
+    # 文面が長すぎてまとめられないときだけ (test_sms_group_notices の overflow で確かめる)。
     a = await _sendable_patient(db, "S-1", "見本 一郎", phone="09000000001")
     b = await _sendable_patient(db, "S-2", "見本 花子", phone="09000000001")
-    res = await _send(client, base["admin"], [a.id, b.id], 2)
+    row = (await _preview(client, base["admin"]))["rows"][0]
+    tokens = {str(a.id): row["token"], str(b.id): row["token"]}
+    res = await _send(client, base["admin"], [a.id, b.id], 1, tokens=tokens)
     assert res.status_code == 200, res.text
-    msgs = await _messages(db)
-    queued = [m for m in msgs if m.status == "queued"]
-    sent = [m for m in msgs if m.status == "accepted"]
-    assert len(queued) == 1 and len(sent) == 1
+    (msg,) = await _messages(db)
+    assert msg.status == "accepted" and msg.not_before is None
+
+    # 送り直す (同じ番号へ続けて送る) と、2 通目は 600 秒あける。
+    row = (await _preview(client, base["admin"]))["rows"][0]
+    tokens = {str(a.id): row["token"], str(b.id): row["token"]}
+    res = await _send(client, base["admin"], [a.id, b.id], 1, tokens=tokens, resend=True)
+    assert res.status_code == 200, res.text
+    queued = [m for m in await _messages(db) if m.status == "queued"]
+    assert len(queued) == 1
     assert sms_notices.aware(queued[0].not_before) == datetime(2026, 11, 25, 1, 10, tzinfo=UTC)
 
     # 時刻が来る前は送らない。来たら送る (cron からも同じ関数を呼ぶ)。

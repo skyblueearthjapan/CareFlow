@@ -110,9 +110,24 @@ class LastAttemptOut(BaseModel):
     label: str
 
 
-class SendableRow(BaseModel):
+class GroupMemberOut(BaseModel):
+    """同じ番号へまとめて送る方 1 名."""
+
     patient_id: uuid.UUID
     patient_name: str
+    state: Literal["new", "changed_since_sent", "already_sent_same", "sending", "not_delivered"]
+    visits: list[VisitSlot]
+
+
+class SendableRow(BaseModel):
+    #: 1 名の行はその方・まとめた行は最初の方 (行の鍵)。
+    patient_id: uuid.UUID
+    #: 1 名の行はその方のお名前・まとめた行は全員のお名前を「・」でつないだもの。
+    patient_name: str
+    #: この行で送る方 (まとめた行は全員)。送るときは全員の ID に、この行の印を付けて渡す。
+    patient_ids: list[uuid.UUID]
+    #: 同じ番号の方々をまとめた行のときの、お一人ずつ (1 名の行は空)。
+    members: list[GroupMemberOut]
     surname: str
     #: 名前に区切りの空白が無く、姓を分けられない (名前の全体を姓として使っている)。
     surname_uncertain: bool
@@ -303,6 +318,20 @@ def _message_out(
     }
 
 
+async def _group_names(db, msgs) -> dict[uuid.UUID, str]:
+    """まとめた 1 通 (同じ番号の方々) の、宛てた方のお名前を「・」でつないだもの."""
+    members = await notices.members_by_message(db, msgs)
+    ids = {pid for pids in members.values() for pid in pids}
+    if not ids:
+        return {}
+    names = dict(
+        (await db.execute(select(Patient.id, Patient.name).where(Patient.id.in_(ids)))).all()
+    )
+    return {
+        mid: "・".join(names[pid] for pid in pids if pid in names) for mid, pids in members.items()
+    }
+
+
 async def _run_send_due() -> None:
     await notices.send_due_messages()
 
@@ -336,6 +365,16 @@ async def preview_week_notices(
             SendableRow(
                 patient_id=r.patient_id,
                 patient_name=r.patient_name,
+                patient_ids=r.patient_ids,
+                members=[
+                    GroupMemberOut(
+                        patient_id=m.patient_id,
+                        patient_name=m.patient_name,
+                        state=m.state,  # type: ignore[arg-type]
+                        visits=_slots(m),
+                    )
+                    for m in r.members
+                ],
                 surname=r.surname,
                 surname_uncertain=r.surname_uncertain,
                 state=r.state,  # type: ignore[arg-type]
@@ -435,9 +474,9 @@ async def send_week_notices(
     return WeekNoticeSendResult(
         batch_id=result.batch.id,
         week_start=result.batch.week_start,
-        patient_count=result.batch.patient_count,
-        message_count=result.batch.message_count,
-        segments_est_total=result.batch.segments_est_total,
+        patient_count=result.patient_count,
+        message_count=result.message_count,
+        segments_est_total=result.segments_est_total,
     )
 
 
@@ -528,7 +567,8 @@ async def list_messages(
             )
         )
     if patient_id is not None:
-        conds.append(SmsMessage.patient_id == patient_id)
+        group_ids = [m.id for _, _, m in await notices.group_member_messages(db, [patient_id])]
+        conds.append(or_(SmsMessage.patient_id == patient_id, SmsMessage.id.in_(group_ids)))
     if status_:
         # 「届いていないもの」のように、状態をカンマでつないで複数渡せる (failed,unknown,skipped)。
         wanted = [x.strip() for x in status_.split(",") if x.strip()]
@@ -557,8 +597,9 @@ async def list_messages(
         )
     ).all()
     names = await _user_names(db, {m.created_by_user_id for m, _ in rows})
+    groups = await _group_names(db, [m for m, _ in rows])
     return MessageList(
-        items=[MessageOut(**_message_out(m, pname, names)) for m, pname in rows],
+        items=[MessageOut(**_message_out(m, groups.get(m.id, pname), names)) for m, pname in rows],
         total=total,
         limit=limit,
         offset=offset,
@@ -579,6 +620,7 @@ async def get_message(message_id: uuid.UUID, db: DbDep, _actor: AdminDep) -> Mes
         else None
     )
     names = await _user_names(db, {m.created_by_user_id})
+    pname = (await _group_names(db, [m])).get(m.id, pname)
     events = (
         await db.scalars(
             select(SmsStatusEvent)
@@ -1017,19 +1059,23 @@ async def patient_recent(
     limit: Annotated[int, Query(ge=1, le=50)] = 5,
 ) -> dict:
     await _require_enabled(db)
+    # まとめた 1 通 (同じ番号の方々) も、宛てた方全員の履歴に出す。
+    group_ids = [m.id for _, _, m in await notices.group_member_messages(db, [patient_id])]
     rows = (
         await db.execute(
             select(SmsMessage, Patient.name)
             .outerjoin(Patient, Patient.id == SmsMessage.patient_id)
-            .where(SmsMessage.patient_id == patient_id)
+            .where(or_(SmsMessage.patient_id == patient_id, SmsMessage.id.in_(group_ids)))
             .order_by(SmsMessage.created_at.desc(), SmsMessage.id)
             .limit(limit)
         )
     ).all()
     names = await _user_names(db, {m.created_by_user_id for m, _ in rows})
+    groups = await _group_names(db, [m for m, _ in rows])
     return {
         "items": [
-            MessageOut(**_message_out(m, pname, names)).model_dump(mode="json") for m, pname in rows
+            MessageOut(**_message_out(m, groups.get(m.id, pname), names)).model_dump(mode="json")
+            for m, pname in rows
         ]
     }
 

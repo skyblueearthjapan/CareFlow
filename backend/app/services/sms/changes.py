@@ -69,6 +69,7 @@ from app.services.sms.notices import (
     clear_pending,
     destinations_key,
     effective_told_version,
+    group_member_messages,
     is_upcoming,
     last_bell_at,
     load_profile,
@@ -267,6 +268,16 @@ async def compute_pending(db: AsyncSession, now: datetime) -> list[PendingChange
             )
         ).all()
     }
+    # まとめた 1 通 (同じ番号の方々) は、宛てた方全員を「送っている途中」にする。
+    in_flight |= {
+        (pid, m.week_start)
+        for pid, _, m in await group_member_messages(
+            db,
+            ids,
+            SmsMessage.status.in_(IN_FLIGHT_STATUSES),
+            SmsMessage.week_start >= first_week,
+        )
+    }
     last_day = max(n.week_start for n, _ in rows) + timedelta(days=6)
     current: dict[tuple[uuid.UUID, date], list[Slot]] = defaultdict(list)
     for pid, d, t in (
@@ -380,14 +391,21 @@ async def build_pending_views(
         )
     ).all():
         contacts[c.patient_id].append(c)
+    shared = await _shared_surname_patients(db, pendings, contacts)
 
     views: list[PendingView] = []
     for p in pendings:
         v = PendingView(pending=p, detected_at=detected_at_of(p, now))
+        # 同じ番号へ同じ姓のほかの方にもお知らせしている → 姓だけでは分からないのでお名前の全体。
+        who = (
+            composer.full_name_of(p.patient.name)
+            if p.notice.patient_id in shared
+            else composer.surname_of(p.patient.name)
+        )
         v.body = composer.compose_change_notice(
             station_name=head,
             contact_tel=tel,
-            surname=composer.surname_of(p.patient.name),
+            surname=who,
             changes=p.changes,
         )
         v.char_count = composer.count_chars(v.body)
@@ -418,6 +436,46 @@ async def build_pending_views(
         )
     )
     return views
+
+
+async def _shared_surname_patients(
+    db: AsyncSession,
+    pendings: Sequence[PendingChange],
+    contacts: dict[uuid.UUID, list[PatientContact]],
+) -> set[uuid.UUID]:
+    """お知らせの番号が、同じ姓で稼働中のほかの方のお知らせの番号でもある方."""
+    phones: dict[uuid.UUID, set[str]] = {
+        p.notice.patient_id: {
+            c.phone for c in contacts.get(p.notice.patient_id, []) if c.is_notify_target and c.phone
+        }
+        for p in pendings
+    }
+    wanted = {ph for s in phones.values() for ph in s}
+    if not wanted:
+        return set()
+    others: dict[str, list[tuple[uuid.UUID, str]]] = defaultdict(list)
+    for pid, phone, name in (
+        await db.execute(
+            select(PatientContact.patient_id, PatientContact.phone, Patient.name)
+            .join(Patient, Patient.id == PatientContact.patient_id)
+            .where(
+                PatientContact.phone.in_(sorted(wanted)),
+                PatientContact.is_notify_target.is_(True),
+                Patient.status == "active",
+                Patient.deleted_at.is_(None),
+            )
+        )
+    ).all():
+        others[phone].append((pid, composer.surname_of(name)))
+    out: set[uuid.UUID] = set()
+    for p in pendings:
+        pid = p.notice.patient_id
+        surname = composer.surname_of(p.patient.name)
+        for ph in phones.get(pid, set()):
+            if any(o != pid and s == surname for o, s in others.get(ph, [])):
+                out.add(pid)
+                break
+    return out
 
 
 def pick_views_to_send(
@@ -566,6 +624,13 @@ async def resolve_change(
         )
         .limit(1)
     )
+    if in_flight is None and await group_member_messages(
+        db,
+        [patient_id],
+        SmsMessage.week_start == week_start,
+        SmsMessage.status.in_(IN_FLIGHT_STATUSES),
+    ):
+        in_flight = patient_id
     if in_flight is not None:
         # いま送っている途中 (ほかの管理者が送った) → 済ませない。
         raise SmsNoticeError(409, CONFLICT_MESSAGE)

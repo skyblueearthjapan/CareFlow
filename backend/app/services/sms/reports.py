@@ -34,7 +34,7 @@ from app.models.sms import PatientNoticeEvent, SmsMessage
 from app.models.user import User
 from app.services.contacts import RELATION_LABEL
 from app.services.sms import composer, labels
-from app.services.sms.notices import JST, SmsNoticeError, aware, mask_phone
+from app.services.sms.notices import JST, SmsNoticeError, aware, mask_phone, members_by_message
 
 _MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 PENDING_STATUSES = ("queued", "sending", "accepted")
@@ -218,6 +218,19 @@ async def _patient_names(db: AsyncSession, ids: set[uuid.UUID | None]) -> dict[u
     }
 
 
+def _count_message(r: dict[str, Any], m: SmsMessage) -> None:
+    r["messages"] += 1
+    if m.status != "skipped":
+        r["segments"] += segments_of(m)
+    if m.status == "delivered":
+        r["delivered"] += 1
+        at = aware(m.status_decided_at) or aware(m.created_at)
+        if at is not None and (r["last_delivered_at"] is None or at > r["last_delivered_at"]):
+            r["last_delivered_at"] = at
+    elif m.status == "failed":
+        r["failed"] += 1
+
+
 async def build_patients_summary(db: AsyncSession, rng: MonthRange) -> dict[str, Any]:
     msgs = await month_messages(db, rng)
     events = [e for e in await month_change_events(db, rng) if e.channel == "phone"]
@@ -236,20 +249,13 @@ async def build_patients_summary(db: AsyncSession, rng: MonthRange) -> dict[str,
             },
         )
 
+    # まとめた 1 通 (同じ番号の方々) は、宛てた方お一人ずつの行に数える。
+    groups = await members_by_message(db, msgs)
     for m in msgs:
         if m.patient_id is None:
             continue
-        r = row(m.patient_id)
-        r["messages"] += 1
-        if m.status != "skipped":
-            r["segments"] += segments_of(m)
-        if m.status == "delivered":
-            r["delivered"] += 1
-            at = aware(m.status_decided_at) or aware(m.created_at)
-            if at is not None and (r["last_delivered_at"] is None or at > r["last_delivered_at"]):
-                r["last_delivered_at"] = at
-        elif m.status == "failed":
-            r["failed"] += 1
+        for pid in groups.get(m.id, [m.patient_id]):
+            _count_message(row(pid), m)
     for e in events:
         row(e.patient_id)["told_by_phone"] += 1
 

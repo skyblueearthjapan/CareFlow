@@ -349,6 +349,64 @@ describe('週のお知らせ', () => {
     ).toHaveLength(1);
   });
 
+  it('同じ番号の方々は 1 行: 印はまとめて付け外し・送るときは全員の ID に行の印を付ける', async () => {
+    const group = {
+      patient_id: P1,
+      patient_name: '増島 英子・増島 梨紗',
+      patient_ids: [P1, P5],
+      members: [
+        {
+          patient_id: P1,
+          patient_name: '増島 英子',
+          state: 'new',
+          visits: [{ date: '2026-12-08', start: '10:00' }],
+        },
+        {
+          patient_id: P5,
+          patient_name: '増島 梨紗',
+          state: 'new',
+          visits: [{ date: '2026-12-09', start: '14:00' }],
+        },
+      ],
+      surname: '',
+      state: 'new',
+      destinations: [dest('0001', 'ご家族')],
+      visits: [],
+      body: '見本 です。増島 英子様・増島 梨紗様の来週のご訪問予定をお知らせします。',
+      char_count: 90,
+      segments_est: 2,
+      message_count: 1,
+      est_yen: 22,
+      token: 'tok-g1',
+    };
+    handler = route({
+      '/api/v1/sms/week-notices/preview': () =>
+        preview({ rows: [group], not_sendable: [], totals: { people: 2, messages: 1 } }),
+      '/api/v1/sms/week-notices/send': () => ({ ...WEEK_SENT, patient_count: 2, message_count: 1 }),
+    });
+    openWeek();
+    await screen.findByTestId('sms-week-tab');
+    const box = screen.getByRole('checkbox', { name: '増島 英子 様・増島 梨紗 様に送る' });
+    expect(box).toBeChecked();
+    expect(screen.getByTestId(`sms-week-group-note-${P1}`)).toHaveTextContent('増島 梨紗 様：12/9');
+    const totals = screen.getByTestId('sms-week-totals');
+    expect(totals).toHaveTextContent('送る方 2 名・1 件（2 通分）・見込み 22 円');
+    fireEvent.click(box);
+    expect(totals).toHaveTextContent('送る方 0 名・0 件');
+    fireEvent.click(box);
+
+    fireEvent.click(screen.getByTestId('sms-week-send'));
+    fireEvent.click(screen.getByTestId('sms-week-confirm-ok'));
+    await waitFor(() => expect(bodyOf(WEEK_SEND)).toBeDefined());
+    expect(bodyOf(WEEK_SEND)).toEqual({
+      week_start: '2026-11-30',
+      patient_ids: [P1, P5],
+      expected_count: 1,
+      resend: false,
+      tokens: { [P1]: 'tok-g1', [P5]: 'tok-g1' },
+    });
+  });
+
   it('送信済みを外したままなら resend は false', async () => {
     handler = route({
       '/api/v1/sms/week-notices/send': () => ({

@@ -157,6 +157,68 @@ def compose_week_notice(
     return "\n".join(lines)
 
 
+def given_name_of(name: str | None) -> str:
+    """``patients.name`` の名 (最初の空白より後・空白が無ければ空)."""
+    parts = (name or "").split(maxsplit=1)
+    return parts[1].strip() if len(parts) == 2 else ""
+
+
+def full_name_of(name: str | None) -> str:
+    """文面に入れるお名前の全体 (前後の空白を落とし、姓と名のあいだは半角の空白 1 つ)."""
+    return " ".join((name or "").split())
+
+
+@dataclass(frozen=True)
+class GroupMember:
+    """同じ番号へまとめて送る方 1 名 (お名前と訪問)."""
+
+    name: str
+    slots: Sequence[tuple[date, time]]
+
+
+def group_line_labels(names: Sequence[str]) -> list[str]:
+    """訪問の行の後ろに付けるお名前 (同じ姓で名がそろっていれば名・そうでなければお名前の全体)."""
+    surnames = {surname_of(n) for n in names}
+    givens = [given_name_of(n) for n in names]
+    if len(surnames) == 1 and all(givens):
+        return givens
+    return [full_name_of(n) for n in names]
+
+
+def compose_group_week_notice(
+    *,
+    station_name: str,
+    contact_tel: str,
+    members: Sequence[GroupMember],
+    week_start: date,
+    today: date,
+) -> str:
+    """同じ番号の方々へまとめて送る週のお知らせ (お名前の全体を頭に・行の後ろにどなたの訪問か).
+
+    例: 「見本ステーション です。増島 英子様・増島 梨紗様の来週のご訪問予定をお知らせします。」
+    「・12/8(火)10:00 英子様」。同じ日・同じ時刻に 2 名なら 1 行に「英子様・梨紗様」。
+    """
+    heads = "・".join(f"{full_name_of(m.name)}様" for m in members)
+    labels = group_line_labels([m.name for m in members])
+    who: dict[tuple[date, time], list[str]] = {}
+    for m, label in zip(members, labels, strict=True):
+        for slot in unique_slots(m.slots):
+            names = who.setdefault(slot, [])
+            if label not in names:
+                names.append(label)
+    lines = [
+        f"{station_name} です。{heads}の{week_label(week_start, today)}ご訪問予定をお知らせします。"
+    ]
+    lines.extend(
+        f"{BULLET}{format_slot(d, t)} " + "・".join(f"{n}様" for n in who[(d, t)])
+        for d, t in sorted(who)
+    )
+    lines.append(
+        f"時刻は前後することがあります。ご都合が悪いときは{contact_tel}までご連絡ください。"
+    )
+    return "\n".join(lines)
+
+
 ChangeKind = Literal["time", "date", "cancel", "add"]
 
 

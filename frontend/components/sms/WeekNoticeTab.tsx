@@ -4,6 +4,8 @@
  * 予定のお知らせ — 「週のお知らせ」のタブ (設計 §5-1・決まり §12)。
  *
  * - 一覧はサーバーが作る (preview)。1 行 = 患者様 1 名。既定で全員に印、「送信済み」の方だけ外す。
+ * - 同じ番号へ送る方々は 1 行 (1 通) にまとまる。印はまとめて付け外しし、送るときは全員の ID に
+ *   その行の印 (token) を付けて渡す (golive 設計 §3-2 A)。
  * - 「送っている途中」の方は選べず、送る中身にも入れない。「前回は届いていません」の方は既定で印を付け、
  *   お電話でお伝えする方の印刷にも載せる (決まり §13-1)。
  * - 確かめ (SendConfirmPanel) を開いた時点の「だれに・何件・見た内容の印」を控え、送るのは控えだけ。
@@ -21,6 +23,7 @@ import { Button } from '@/components/ui/button';
 import { ApiError } from '@/lib/api-client';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { useSendWeekNotices, useWeekNoticePreview } from '@/lib/queries/sms';
+import { weekRowPatientIds } from '@/lib/schemas/sms';
 import type { SmsStatus, WeekNoticeRow } from '@/lib/schemas/sms';
 
 import { SendConfirmPanel } from './SendConfirmPanel';
@@ -56,6 +59,12 @@ function defaultChecked(row: WeekNoticeRow): boolean {
 
 const visitsText = (visits: ReadonlyArray<{ date: string; start: string }>) =>
   visits.map((v) => `${formatYmdShort(v.date)}${formatHm(v.start)}`).join('、');
+
+/** 行に出すお名前 (まとめた行は「A 様・B 様」)。 */
+function rowNames(row: WeekNoticeRow): string {
+  if (row.members.length === 0) return `${row.patient_name} 様`;
+  return row.members.map((m) => `${m.patient_name} 様`).join('・');
+}
 
 function stateChipClass(state: WeekNoticeRow['state']): string {
   switch (state) {
@@ -117,7 +126,7 @@ export function WeekNoticeTab({
   };
   const selected = rows.filter(isChecked);
   const totals: Totals = {
-    people: selected.length,
+    people: selected.reduce((s, r) => s + weekRowPatientIds(r).length, 0),
     messages: selected.reduce((s, r) => s + r.message_count, 0),
     segments: selected.reduce((s, r) => s + r.segments_est * r.message_count, 0),
     yen: selected.reduce((s, r) => s + r.est_yen, 0),
@@ -157,10 +166,13 @@ export function WeekNoticeTab({
     setError(null);
     setDone(null);
     const tokens: Record<string, string> = {};
-    for (const r of selected) if (r.token) tokens[r.patient_id] = r.token;
+    for (const r of selected) {
+      if (!r.token) continue;
+      for (const id of weekRowPatientIds(r)) tokens[id] = r.token;
+    }
     setSnapshot({
       weekStart: data.week_start,
-      patientIds: selected.map((r) => r.patient_id),
+      patientIds: selected.flatMap(weekRowPatientIds),
       tokens,
       totals,
       resendCount: selected.filter((r) => r.state === 'already_sent_same').length,
@@ -314,11 +326,9 @@ export function WeekNoticeTab({
                         checked={checked}
                         onChange={() => toggle(r)}
                         disabled={!canPick || send.isPending}
-                        aria-label={`${r.patient_name} 様に送る`}
+                        aria-label={`${rowNames(r)}に送る`}
                       />
-                      <span className="text-sm font-bold text-text-primary">
-                        {r.patient_name} 様
-                      </span>
+                      <span className="text-sm font-bold text-text-primary">{rowNames(r)}</span>
                     </label>
                     {stateLabel ? (
                       <span
@@ -358,6 +368,21 @@ export function WeekNoticeTab({
                     >
                       同じ番号へ続けて送るときは、10 分ほどあけて送ります。しばらくお待ちください
                     </p>
+                  ) : null}
+                  {r.members.length > 0 ? (
+                    <div
+                      className="mt-1 text-xs text-text-secondary"
+                      data-testid={`sms-week-group-note-${r.patient_id}`}
+                    >
+                      <p>同じ番号へお知らせする方々なので、1 通にまとめて送ります。</p>
+                      <ul className="mt-0.5">
+                        {r.members.map((m) => (
+                          <li key={m.patient_id}>
+                            {m.patient_name} 様：{visitsText(m.visits)}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   ) : null}
                   {r.surname_uncertain ? (
                     <p
