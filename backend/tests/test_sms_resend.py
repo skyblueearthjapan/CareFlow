@@ -21,6 +21,8 @@ from app.core.security import hash_password
 from app.models import User
 from app.models.patient_contact import PatientContact
 from app.models.sms import PatientWeekNotice
+from app.models.visit import Visit
+from app.services.sms import changes as sms_changes
 from app.services.sms import notices as sms_notices
 from app.services.sms.provider import SendResult
 from tests.test_sms_week_notices import (  # noqa: F401 — 試験の部品 (fixture も読み込む)
@@ -226,3 +228,144 @@ async def test_resend_expired_and_guards(client, db, base, monkeypatch, _clock) 
     )
     assert res.status_code == 409
     assert len(await _messages(db)) == 1
+
+
+# ---------------------------------------------------------------------------
+# 変更のお知らせ: 受け付けられた後に届かなかった 1 通 (お伝えした内容が替わった後)
+# ---------------------------------------------------------------------------
+
+
+async def _week_told(db):
+    """週のお知らせを送って、受け付けられた (お伝えした内容 = 版 1) ことにする."""
+    pv = await sms_notices.build_week_preview(db, WEEK, NOW)
+    await sms_notices.create_week_batch(db, preview=pv, rows=pv.sendable, user_id=None, now=NOW)
+    await db.commit()
+    await sms_notices.send_due_messages()
+
+
+async def _change_accepted_then_failed(db, _clock):
+    """変更のお知らせを送って受け付けられた後、届かなかった (failed) と分かったことにする."""
+    _clock["now"] = LATER
+    pendings = await sms_changes.compute_pending(db, LATER)
+    views = await sms_changes.build_pending_views(db, pendings, LATER)
+    await sms_changes.create_change_batch(db, views=views, user_id=None, now=LATER)
+    await db.commit()
+    await sms_notices.send_due_messages()
+    msg = next(m for m in await _messages(db) if m.kind == "change")
+    assert msg.status == "accepted"
+    notice = await db.scalar(select(PatientWeekNotice).execution_options(populate_existing=True))
+    assert notice.told_version == msg.notice_version == 2
+    # 届かなかった (届いたかの知らせで failed)。お伝えした内容は版 2 のまま。
+    msg.status = "failed"
+    await db.commit()
+    return msg
+
+
+#: 同じ番号へは 600 秒あけて送るので、変更のお知らせは 11 分後に送る (10:11 JST)。
+LATER = datetime(2026, 11, 25, 1, 11, tzinfo=UTC)
+#: もう一度送るのは、さらに 11 分後 (10:22 JST)。
+AGAIN = datetime(2026, 11, 25, 1, 22, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_resend_change_accepted_then_failed(client, db, base, _clock) -> None:
+    p = await _person(db, "R-1", "見本 一郎", [(TUE, time(10, 0))])
+    await _week_told(db)
+    visit = await db.scalar(select(Visit).where(Visit.patient_id == p.id))
+    visit.start_time = time(13, 0)
+    visit.end_time = time(14, 0)
+    await db.commit()
+    failed = await _change_accepted_then_failed(db, _clock)
+    # お伝えした内容は替わっているので、お知らせ待ちには出ない。
+    assert await sms_changes.compute_pending(db, LATER) == []
+
+    _clock["now"] = AGAIN
+    res = await _plan(client, base["admin"], failed.id)
+    assert res.status_code == 200, res.text
+    plan = res.json()
+    assert plan["kind"] == "change"
+    (item,) = plan["items"]
+    assert item["patient_ids"] == [str(p.id)]
+    assert item["body"] == failed.body  # 届かなかった版と同じ変更 (10:00 → 13:00)。
+    res = await _resend(client, base["admin"], failed.id, plan)
+    assert res.status_code == 200, res.text
+    msgs = [m for m in await _messages(db) if m.kind == "change"]
+    assert len(msgs) == 2
+    new = next(m for m in msgs if m.id != failed.id)
+    assert new.status == "accepted" and new.body == failed.body and new.notice_version == 3
+    notice = await db.scalar(select(PatientWeekNotice).execution_options(populate_existing=True))
+    assert notice.told_version == 3
+    assert notice.visits == [{"date": TUE.isoformat(), "start": "13:00"}]
+
+    # 二度押し → 2 通目は作らない。
+    res = await _resend(client, base["admin"], failed.id, plan)
+    assert res.status_code == 409
+    assert len([m for m in await _messages(db) if m.kind == "change"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_resend_change_blocked_when_schedule_changed_again(client, db, base, _clock) -> None:
+    p = await _person(db, "R-1", "見本 一郎", [(TUE, time(10, 0))])
+    await _week_told(db)
+    visit = await db.scalar(select(Visit).where(Visit.patient_id == p.id))
+    visit.start_time = time(13, 0)
+    visit.end_time = time(14, 0)
+    await db.commit()
+    failed = await _change_accepted_then_failed(db, _clock)
+    # その後に予定がまた変わった → 前の文面 (13:00) は送らない。
+    await _visit(db, p, WED, time(15, 0))
+    _clock["now"] = AGAIN
+    res = await _plan(client, base["admin"], failed.id)
+    assert res.status_code == 422
+    detail = res.json()["detail"]
+    assert "また変わりました" in detail and "［変更のお知らせ］" in detail
+    assert len([m for m in await _messages(db) if m.kind == "change"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# まとめた 1 通: 一覧に行が無くなった方を飛ばす
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_resend_group_skips_member_without_row(client, db, base, monkeypatch) -> None:
+    a = await _person(db, "R-1", "見本 英子", [(TUE, time(10, 0))])
+    b = await _person(db, "R-2", "見本 梨紗", [(WED, time(14, 0))])
+    (failed,) = await _failed_week_message(db, monkeypatch)
+    assert failed.dedupe_key.startswith("weekg:")
+    # 梨紗様は稼働中でなくなった (一覧に行が無い) → 英子様だけの、ふつうの 1 名の文面で送る。
+    b.status = "inactive"
+    await db.commit()
+    res = await _plan(client, base["admin"], failed.id)
+    assert res.status_code == 200, res.text
+    plan = res.json()
+    (item,) = plan["items"]
+    assert item["patient_ids"] == [str(a.id)]
+    assert "梨紗" not in item["body"] and "12/1(火)10:00" in item["body"]
+    assert plan["totals"]["people"] == 1 and plan["totals"]["messages"] == 1
+    res = await _resend(client, base["admin"], failed.id, plan)
+    assert res.status_code == 200, res.text
+
+
+@pytest.mark.asyncio
+async def test_resend_group_nobody_left(client, db, base, monkeypatch) -> None:
+    await _person(db, "R-1", "見本 英子", [(TUE, time(10, 0))])
+    await _person(db, "R-2", "見本 梨紗", [(WED, time(14, 0))])
+    (failed,) = await _failed_week_message(db, monkeypatch)
+    # お二人とも、この週の訪問が取消になった。
+    for v in (await db.scalars(select(Visit))).all():
+        v.status = "cancelled"
+    await db.commit()
+    res = await _plan(client, base["admin"], failed.id)
+    assert res.status_code == 422
+    assert "どなたにも" in res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_resend_single_inactive_reason(client, db, base, monkeypatch) -> None:
+    p = await _person(db, "R-1", "見本 一郎", [(TUE, time(10, 0))])
+    (failed,) = await _failed_week_message(db, monkeypatch)
+    p.status = "inactive"
+    await db.commit()
+    res = await _plan(client, base["admin"], failed.id)
+    assert res.status_code == 422 and "稼働中ではありません" in res.json()["detail"]

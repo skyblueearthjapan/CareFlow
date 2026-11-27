@@ -5,7 +5,12 @@
 * 対象: 届かなかった (``failed``)・分からない (``unknown``)・送る前に時間が過ぎた (``expired``)・
   送る前に連絡先が変わった (``contact_changed``) の 1 通。
 * 週のお知らせは同じ週の一覧 (:func:`build_week_preview`) から、宛てた方の行を選ぶ
-  (まとめた 1 通なら同じ方々の行)。変更のお知らせは、いまのお知らせ待ちから選ぶ。
+  (まとめた 1 通なら同じ方々の行)。一覧に行が無くなった方 (これからの訪問が無い・稼働中で
+  ない) は飛ばし、残った方だけで作り直す (残りが 1 名なら、ふつうの 1 名の文面)。
+* 変更のお知らせは、いまのお知らせ待ちから選ぶ。受け付けられた後に届かなかった版は、
+  「お伝えした内容」がその版に替わっていてお知らせ待ちに出ないので、その版の中身
+  (版の記録の ``visits``) と、その前にお伝えした版の中身の違いで作り直す (送り先はいまの番号)。
+  その版の後に予定がまた変わっていたら、古い文面は送らない (変更のお知らせ・週のお知らせへ)。
 * 守り: その方に、この 1 通より後に作った同じ種類・同じ週のお知らせが届いている
   (受け付けられた・届いた) なら送らない。送っている途中の 1 通があっても送らない
   (二度押しの 2 回目はここで 409 になる)。見た内容の印 (token) が合わなければ 409。
@@ -21,22 +26,26 @@ from typing import Final
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.sms import SmsMessage
+from app.models.patient import Patient
+from app.models.sms import PatientNoticeEvent, PatientWeekNotice, SmsMessage
 from app.services.sms import changes as sms_changes
 from app.services.sms import composer
 from app.services.sms.notices import (
     CONFLICT_MESSAGE,
     IN_FLIGHT_STATUSES,
+    JST,
     REASON_LABEL,
     STALE_MESSAGE,
     Destination,
     PreviewRow,
     SmsNoticeError,
     WeekPreview,
+    _week_slots,
     aware,
     build_week_preview,
     create_week_batch,
     group_member_messages,
+    is_upcoming,
     message_members,
     not_group_message,
     select_rows_to_send,
@@ -54,7 +63,25 @@ NEWER_TOLD_MESSAGE: Final = (
 NO_WEEK_VISITS_MESSAGE: Final = (
     "この週に、これからの訪問がありません。もう一度送るお知らせはありません"
 )
+NO_WEEK_VISITS_GROUP_MESSAGE: Final = (
+    "宛てた方々のどなたにも、この週のこれからの訪問がありません。もう一度送るお知らせはありません"
+)
+INACTIVE_MESSAGE: Final = "この方は、いま稼働中ではありません。もう一度送るお知らせはありません"
+INACTIVE_GROUP_MESSAGE: Final = (
+    "宛てた方々は、いま稼働中でないか、この週のこれからの訪問がありません。"
+    "もう一度送るお知らせはありません"
+)
 NO_CHANGE_MESSAGE: Final = "いまお伝えする変更はありません（お伝え済みか、予定が元に戻っています）"
+CHANGED_AGAIN_MESSAGE: Final = (
+    "このお知らせの後に、予定がまた変わりました。前の文面は送りません。"
+    "［変更のお知らせ］か［週のお知らせ］から、いまの予定でお知らせしてください"
+)
+CHANGE_PASSED_MESSAGE: Final = (
+    "このお知らせでお伝えする変更は、もう過ぎています。もう一度送るお知らせはありません"
+)
+NO_BASIS_MESSAGE: Final = (
+    "このお知らせの元になった内容の記録が見つかりません。お電話でお伝えください"
+)
 
 
 def resendable(msg: SmsMessage) -> bool:
@@ -135,6 +162,87 @@ def _not_sendable(reason: str | None) -> SmsNoticeError:
     return SmsNoticeError(422, f"いまは SMS で送れません（{label}）。お電話でお伝えください")
 
 
+async def _nobody_left_message(db: AsyncSession, members: list[uuid.UUID]) -> str:
+    """宛てた方のだれも一覧に残っていないときの理由 (稼働中でない・訪問が無い)."""
+    patients = [await db.get(Patient, pid) for pid in members]
+    inactive = [
+        p for p in patients if p is None or p.deleted_at is not None or p.status != "active"
+    ]
+    if len(members) == 1:
+        return INACTIVE_MESSAGE if inactive else NO_WEEK_VISITS_MESSAGE
+    return INACTIVE_GROUP_MESSAGE if inactive else NO_WEEK_VISITS_GROUP_MESSAGE
+
+
+async def _told_but_undelivered(
+    db: AsyncSession, msg: SmsMessage, members: list[uuid.UUID]
+) -> PatientWeekNotice | None:
+    """受け付けられた後に届かなかった変更のお知らせなら、その方の週の行を返す.
+
+    受け付けられた時点で「お伝えした内容」がこの 1 通の版に替わっている
+    (``told_version`` がこの版) ので、お知らせ待ちには出ない。
+    """
+    if msg.kind != "change" or msg.status not in ("failed", "unknown") or len(members) != 1:
+        return None
+    notice = await db.scalar(
+        select(PatientWeekNotice).where(
+            PatientWeekNotice.patient_id == members[0],
+            PatientWeekNotice.week_start == msg.week_start,
+        )
+    )
+    if notice is None or notice.told_version != msg.notice_version:
+        return None
+    return notice
+
+
+async def _undelivered_change(
+    db: AsyncSession, msg: SmsMessage, notice: PatientWeekNotice, now: datetime
+) -> sms_changes.PendingChange:
+    """届かなかった版の中身で、変更のお知らせを作り直す (送り先はいまの番号で後から選ぶ).
+
+    変更 = その前にお伝えした版の中身 → 届かなかった版の中身 (まだ始まっていない訪問だけ)。
+    いまの予定がその版の中身と違う (後でまた変わった) なら、古い文面は送らず 422。
+    """
+    version = msg.notice_version
+    sent = await db.scalar(
+        select(PatientNoticeEvent).where(
+            PatientNoticeEvent.notice_id == notice.id, PatientNoticeEvent.version == version
+        )
+    )
+    prev = await db.scalar(
+        select(PatientNoticeEvent)
+        .where(
+            PatientNoticeEvent.notice_id == notice.id,
+            PatientNoticeEvent.version < version,
+            PatientNoticeEvent.told_at.is_not(None),
+        )
+        .order_by(PatientNoticeEvent.version.desc())
+        .limit(1)
+    )
+    patient = await db.get(Patient, notice.patient_id)
+    if sent is None or prev is None or patient is None:
+        raise SmsNoticeError(422, NO_BASIS_MESSAGE)
+    sent_slots = composer.unique_slots(
+        s for s in composer.slots_from_json(sent.visits) if is_upcoming(s, now)
+    )
+    current = (await _week_slots(db, notice.week_start, now)).get(notice.patient_id, [])
+    if composer.unique_slots(current) != sent_slots:
+        raise SmsNoticeError(422, CHANGED_AGAIN_MESSAGE)
+    told_before = [s for s in composer.slots_from_json(prev.visits) if is_upcoming(s, now)]
+    changes = sms_changes.diff_slots(told_before, sent_slots)
+    if not changes:
+        raise SmsNoticeError(422, CHANGE_PASSED_MESSAGE)
+    return sms_changes.PendingChange(
+        notice=notice,
+        patient=patient,
+        changes=changes,
+        current=sent_slots,
+        urgent=sms_changes.is_urgent(changes, now.astimezone(JST).date()),
+        signature=sms_changes.signature_of(changes),
+        version_seen=notice.version,
+        told_version_seen=notice.told_version,
+    )
+
+
 async def plan_resend(db: AsyncSession, message_id: uuid.UUID, now: datetime) -> ResendPlan:
     """もう一度送る中身 (いまの送り先・いまの予定で作り直す)。送れなければ 4xx."""
     msg = await db.get(SmsMessage, message_id)
@@ -151,16 +259,22 @@ async def plan_resend(db: AsyncSession, message_id: uuid.UUID, now: datetime) ->
     if msg.kind == "week":
         pv = await build_week_preview(db, msg.week_start, now)
         plan.preview = pv
+        found = False
         for pid in members:
             row = next((r for r in pv.rows if pid in r.patient_ids), None)
             if row is None:
-                raise SmsNoticeError(422, NO_WEEK_VISITS_MESSAGE)
+                # 一覧に行が無い (これからの訪問が無い・稼働中でない) 方は飛ばし、
+                # 残った方だけの行 (一覧が作り直した文面) で送る。
+                continue
+            found = True
             if not row.sendable:
                 raise _not_sendable(row.reason)
             if row.state == "sending":
                 raise SmsNoticeError(409, CONFLICT_MESSAGE)
             if all(r is not row for r in plan.rows):
                 plan.rows.append(row)
+        if not found:
+            raise SmsNoticeError(422, await _nobody_left_message(db, members))
         plan.items = [
             ResendItem(
                 patient_ids=r.patient_ids,
@@ -176,7 +290,11 @@ async def plan_resend(db: AsyncSession, message_id: uuid.UUID, now: datetime) ->
         return plan
 
     keys = {(pid, msg.week_start) for pid in members}
-    pendings = [p for p in await sms_changes.compute_pending(db, now) if p.key in keys]
+    told_again = await _told_but_undelivered(db, msg, members)
+    if told_again is not None:
+        pendings = [await _undelivered_change(db, msg, told_again, now)]
+    else:
+        pendings = [p for p in await sms_changes.compute_pending(db, now) if p.key in keys]
     if not pendings:
         raise SmsNoticeError(422, NO_CHANGE_MESSAGE)
     views = await sms_changes.build_pending_views(db, pendings, now)
