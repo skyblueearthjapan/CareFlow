@@ -408,6 +408,26 @@ describe('週のお知らせ', () => {
     });
   });
 
+  it('［全員に印を付ける］［印を全部外す］は、選べる行だけを変える', async () => {
+    const sending = { ...extraRow(), state: 'sending', token: 'tok-w5' };
+    handler = route({
+      '/api/v1/sms/week-notices/preview': () => preview({ rows: [...preview().rows, sending] }),
+    });
+    openWeek();
+    await screen.findByTestId('sms-week-tab');
+    const box = (name: string) => screen.getByRole('checkbox', { name: `${name} 様に送る` });
+    fireEvent.click(screen.getByTestId('sms-week-check-all'));
+    expect(box('見本 太郎')).toBeChecked();
+    expect(box('送済 次郎')).toBeChecked();
+    expect(box('新規 五郎')).not.toBeChecked(); // 送っている途中は選べない
+    expect(screen.getByTestId('sms-week-totals')).toHaveTextContent('送る方 3 名・4 件');
+    fireEvent.click(screen.getByTestId('sms-week-uncheck-all'));
+    expect(box('見本 太郎')).not.toBeChecked();
+    expect(box('試験 花子')).not.toBeChecked();
+    expect(screen.getByTestId('sms-week-totals')).toHaveTextContent('送る方 0 名・0 件');
+    expect(screen.getByTestId('sms-week-send')).toBeDisabled();
+  });
+
   it('送信済みを外したままなら resend は false', async () => {
     handler = route({
       '/api/v1/sms/week-notices/send': () => ({

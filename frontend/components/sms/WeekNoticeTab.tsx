@@ -4,6 +4,7 @@
  * 予定のお知らせ — 「週のお知らせ」のタブ (設計 §5-1・決まり §12)。
  *
  * - 一覧はサーバーが作る (preview)。1 行 = 患者様 1 名。既定で全員に印、「送信済み」の方だけ外す。
+ * - ［全員に印を付ける］［印を全部外す］は、選べる行 (送っている途中でない方) だけを変える (golive F)。
  * - 同じ番号へ送る方々は 1 行 (1 通) にまとまる。印はまとめて付け外しし、送るときは全員の ID に
  *   その行の印 (token) を付けて渡す (golive 設計 §3-2 A)。
  * - 「送っている途中」の方は選べず、送る中身にも入れない。「前回は届いていません」の方は既定で印を付け、
@@ -161,6 +162,15 @@ export function WeekNoticeTab({
     setSnapshot(null);
   };
 
+  /** 選べる行 (送っている途中でない方) すべてに、印を付ける／外す。 */
+  const setAll = (value: boolean) => {
+    freezeKnown();
+    const next: Record<string, boolean> = {};
+    for (const r of rows) if (selectable(r)) next[r.patient_id] = value;
+    setOverrides((prev) => ({ ...prev, ...next }));
+    setSnapshot(null);
+  };
+
   const openConfirm = () => {
     if (!data || !canSend) return;
     setError(null);
@@ -297,111 +307,135 @@ export function WeekNoticeTab({
             SMS でお知らせできる方はいません。
           </p>
         ) : (
-          <ul className="space-y-2" data-testid="sms-week-rows">
-            {rows.map((r) => {
-              const checked = isChecked(r);
-              const canPick = selectable(r);
-              const stateLabel = SMS_ROW_STATE_LABEL[r.state];
-              return (
-                <li
-                  key={r.patient_id}
-                  className={
-                    'rounded-md border p-3 ' +
-                    (checked
-                      ? 'border-brand-primary/60 bg-bg-base'
-                      : 'border-border-default bg-bg-muted/40')
-                  }
-                  data-testid={`sms-week-row-${r.patient_id}`}
-                >
-                  <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-                    <label
-                      className={
-                        'flex min-w-[12rem] items-center gap-2 py-1.5 ' +
-                        (canPick ? 'cursor-pointer' : 'cursor-not-allowed')
-                      }
-                    >
-                      <input
-                        type="checkbox"
-                        className="h-4 w-4 accent-brand-primary"
-                        checked={checked}
-                        onChange={() => toggle(r)}
-                        disabled={!canPick || send.isPending}
-                        aria-label={`${rowNames(r)}に送る`}
-                      />
-                      <span className="text-sm font-bold text-text-primary">{rowNames(r)}</span>
-                    </label>
-                    {stateLabel ? (
-                      <span
-                        className={
-                          'rounded-full border px-2 py-0.5 text-xs ' + stateChipClass(r.state)
-                        }
-                        data-testid={`sms-week-state-${r.patient_id}`}
-                      >
-                        {stateLabel}
-                      </span>
-                    ) : null}
-                    {r.state === 'not_delivered' && r.last_attempt ? (
-                      <span
-                        className="text-sm text-red-800"
-                        data-testid={`sms-week-last-attempt-${r.patient_id}`}
-                      >
-                        {r.last_attempt.label || '届いていません'}（
-                        {formatJstDateTime(r.last_attempt.at)}）
-                      </span>
-                    ) : null}
-                    <div className="text-sm text-text-secondary">
-                      送り先:{' '}
-                      {r.destinations
-                        .map((d) => `${d.relation_label}（末尾 ${d.phone_last4}）`)
-                        .join('、')}
-                    </div>
-                    <div className="ml-auto text-sm text-text-secondary tnum">
-                      {r.char_count} 文字・{r.segments_est} 通分
-                      {r.message_count > 1 ? ` × ${r.message_count} 件` : ''}・
-                      {formatYen(r.est_yen)}
-                    </div>
-                  </div>
-                  {r.state === 'sending' ? (
-                    <p
-                      className="mt-1 text-xs text-sky-900"
-                      data-testid={`sms-week-sending-note-${r.patient_id}`}
-                    >
-                      同じ番号へ続けて送るときは、10 分ほどあけて送ります。しばらくお待ちください
-                    </p>
-                  ) : null}
-                  {r.members.length > 0 ? (
-                    <div
-                      className="mt-1 text-xs text-text-secondary"
-                      data-testid={`sms-week-group-note-${r.patient_id}`}
-                    >
-                      <p>同じ番号へお知らせする方々なので、1 通にまとめて送ります。</p>
-                      <ul className="mt-0.5">
-                        {r.members.map((m) => (
-                          <li key={m.patient_id}>
-                            {m.patient_name} 様：{visitsText(m.visits)}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ) : null}
-                  {r.surname_uncertain ? (
-                    <p
-                      className="mt-1 text-xs text-text-secondary"
-                      data-testid={`sms-week-surname-note-${r.patient_id}`}
-                    >
-                      お名前に空白が無いため、姓の代わりにお名前全体を入れています
-                    </p>
-                  ) : null}
-                  <pre
-                    className="mt-2 whitespace-pre-wrap break-words rounded border border-border-default bg-bg-muted/50 p-2 font-mono text-sm leading-relaxed text-text-primary"
-                    data-testid={`sms-week-body-${r.patient_id}`}
+          <>
+            <div className="flex flex-wrap gap-2" data-testid="sms-week-bulk">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setAll(true)}
+                disabled={send.isPending || !rows.some(selectable)}
+                data-testid="sms-week-check-all"
+              >
+                全員に印を付ける
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setAll(false)}
+                disabled={send.isPending || !rows.some(selectable)}
+                data-testid="sms-week-uncheck-all"
+              >
+                印を全部外す
+              </Button>
+            </div>
+            <ul className="space-y-2" data-testid="sms-week-rows">
+              {rows.map((r) => {
+                const checked = isChecked(r);
+                const canPick = selectable(r);
+                const stateLabel = SMS_ROW_STATE_LABEL[r.state];
+                return (
+                  <li
+                    key={r.patient_id}
+                    className={
+                      'rounded-md border p-3 ' +
+                      (checked
+                        ? 'border-brand-primary/60 bg-bg-base'
+                        : 'border-border-default bg-bg-muted/40')
+                    }
+                    data-testid={`sms-week-row-${r.patient_id}`}
                   >
-                    {r.body}
-                  </pre>
-                </li>
-              );
-            })}
-          </ul>
+                    <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+                      <label
+                        className={
+                          'flex min-w-[12rem] items-center gap-2 py-1.5 ' +
+                          (canPick ? 'cursor-pointer' : 'cursor-not-allowed')
+                        }
+                      >
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 accent-brand-primary"
+                          checked={checked}
+                          onChange={() => toggle(r)}
+                          disabled={!canPick || send.isPending}
+                          aria-label={`${rowNames(r)}に送る`}
+                        />
+                        <span className="text-sm font-bold text-text-primary">{rowNames(r)}</span>
+                      </label>
+                      {stateLabel ? (
+                        <span
+                          className={
+                            'rounded-full border px-2 py-0.5 text-xs ' + stateChipClass(r.state)
+                          }
+                          data-testid={`sms-week-state-${r.patient_id}`}
+                        >
+                          {stateLabel}
+                        </span>
+                      ) : null}
+                      {r.state === 'not_delivered' && r.last_attempt ? (
+                        <span
+                          className="text-sm text-red-800"
+                          data-testid={`sms-week-last-attempt-${r.patient_id}`}
+                        >
+                          {r.last_attempt.label || '届いていません'}（
+                          {formatJstDateTime(r.last_attempt.at)}）
+                        </span>
+                      ) : null}
+                      <div className="text-sm text-text-secondary">
+                        送り先:{' '}
+                        {r.destinations
+                          .map((d) => `${d.relation_label}（末尾 ${d.phone_last4}）`)
+                          .join('、')}
+                      </div>
+                      <div className="ml-auto text-sm text-text-secondary tnum">
+                        {r.char_count} 文字・{r.segments_est} 通分
+                        {r.message_count > 1 ? ` × ${r.message_count} 件` : ''}・
+                        {formatYen(r.est_yen)}
+                      </div>
+                    </div>
+                    {r.state === 'sending' ? (
+                      <p
+                        className="mt-1 text-xs text-sky-900"
+                        data-testid={`sms-week-sending-note-${r.patient_id}`}
+                      >
+                        同じ番号へ続けて送るときは、10 分ほどあけて送ります。しばらくお待ちください
+                      </p>
+                    ) : null}
+                    {r.members.length > 0 ? (
+                      <div
+                        className="mt-1 text-xs text-text-secondary"
+                        data-testid={`sms-week-group-note-${r.patient_id}`}
+                      >
+                        <p>同じ番号へお知らせする方々なので、1 通にまとめて送ります。</p>
+                        <ul className="mt-0.5">
+                          {r.members.map((m) => (
+                            <li key={m.patient_id}>
+                              {m.patient_name} 様：{visitsText(m.visits)}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+                    {r.surname_uncertain ? (
+                      <p
+                        className="mt-1 text-xs text-text-secondary"
+                        data-testid={`sms-week-surname-note-${r.patient_id}`}
+                      >
+                        お名前に空白が無いため、姓の代わりにお名前全体を入れています
+                      </p>
+                    ) : null}
+                    <pre
+                      className="mt-2 whitespace-pre-wrap break-words rounded border border-border-default bg-bg-muted/50 p-2 font-mono text-sm leading-relaxed text-text-primary"
+                      data-testid={`sms-week-body-${r.patient_id}`}
+                    >
+                      {r.body}
+                    </pre>
+                  </li>
+                );
+              })}
+            </ul>
+          </>
         )}
 
         {data.not_sendable.length > 0 ? (
