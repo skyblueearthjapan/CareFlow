@@ -1116,6 +1116,92 @@ async def resolve_change(
     return ChangeResolveResult(ok=True, version=version)
 
 
+class ResolvedTodayItemOut(BaseModel):
+    patient_id: uuid.UUID
+    patient_name: str
+    week_start: date
+    #: この版を元に戻すときに渡す。
+    version: int
+    channel: Literal["phone", "none"]
+    channel_label: str
+    reason: str | None
+    reason_label: str | None
+    note: str | None
+    told_at: datetime
+    told_by_name: str | None
+    visits: list[SlotOut]
+
+
+class ResolvedTodayOut(BaseModel):
+    items: list[ResolvedTodayItemOut]
+
+
+class ResolveUndoRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    patient_id: uuid.UUID
+    week_start: date
+    version: int
+
+
+@router.get(
+    "/changes/resolved-today",
+    response_model=ResolvedTodayOut,
+    summary="今日済みにした変更のお知らせ (元に戻せるもの・admin only)",
+)
+async def list_resolved_today(db: DbDep, _actor: AdminDep) -> ResolvedTodayOut:
+    await _require_enabled(db)
+    rows = await sms_changes.resolved_today(db, notices._now())
+    names = await _user_names(db, {r.event.told_by_user_id for r in rows})
+    return ResolvedTodayOut(
+        items=[
+            ResolvedTodayItemOut(
+                patient_id=r.notice.patient_id,
+                patient_name=r.patient.name,
+                week_start=r.notice.week_start,
+                version=r.event.version,
+                channel=r.event.channel,  # type: ignore[arg-type]
+                channel_label=labels.CHANNEL_LABEL.get(r.event.channel, r.event.channel),
+                reason=r.event.reason,
+                reason_label=(
+                    labels.RESOLVE_REASON_LABEL.get(r.event.reason) if r.event.reason else None
+                ),
+                note=r.event.note,
+                told_at=notices.aware(r.event.told_at),  # type: ignore[arg-type]
+                told_by_name=(
+                    names.get(r.event.told_by_user_id) if r.event.told_by_user_id else None
+                ),
+                visits=[SlotOut(date=v["date"], start=v["start"]) for v in r.event.visits or []],
+            )
+            for r in rows
+        ]
+    )
+
+
+@router.post(
+    "/changes/resolve/undo",
+    response_model=ChangeResolveResult,
+    summary="今日済みにした変更のお知らせを元に戻す (お知らせ待ちに戻る・admin only)",
+)
+async def undo_resolve_change(
+    payload: ResolveUndoRequest, db: DbDep, _actor: AdminDep
+) -> ChangeResolveResult:
+    await _require_enabled(db)
+    try:
+        await sms_changes.undo_resolve(
+            db,
+            patient_id=payload.patient_id,
+            week_start=payload.week_start,
+            version=payload.version,
+            now=notices._now(),
+        )
+        await db.commit()
+    except notices.SmsNoticeError as exc:
+        await db.rollback()
+        raise _raise(exc) from None
+    return ChangeResolveResult(ok=True, version=payload.version)
+
+
 # ---------------------------------------------------------------------------
 # cron から呼ぶ口 (管理者のトークン・POST・本文なし)
 # 旗が OFF のときは 200 で {"skipped": "disabled"} (cron が赤くならないように)。

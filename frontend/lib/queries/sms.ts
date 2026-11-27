@@ -7,6 +7,7 @@
  *   GET  /api/v1/sms/changes/pending
  *   POST /api/v1/sms/changes/send           body {items:[{patient_id, week_start, token}], expected_count}
  *   POST /api/v1/sms/changes/resolve        body {patient_id, week_start, channel, reason, note, change_token}
+ *   GET  /api/v1/sms/changes/resolved-today・POST /api/v1/sms/changes/resolve/undo body {patient_id, week_start, version}
  *   GET  /api/v1/sms/batches
  *   GET  /api/v1/sms/messages, /api/v1/sms/messages/{id}
  *   POST /api/v1/sms/messages/{id}/resend/preview, /api/v1/sms/messages/{id}/resend  body {tokens, expected_count}
@@ -41,6 +42,7 @@ import {
   smsPatientSummarySchema,
   smsPendingListSchema,
   smsRecentSchema,
+  smsResolvedTodaySchema,
   smsResendPlanSchema,
   smsResendResultSchema,
   smsStatusSchema,
@@ -58,6 +60,8 @@ import {
   type SmsMessageList,
   type SmsPatientSummary,
   type SmsPendingList,
+  type SmsResolvedTodayItem,
+  type ResolveUndoRequest,
   type SmsResendPlan,
   type SmsResendRequest,
   type SmsResendResult,
@@ -233,6 +237,53 @@ export function useResolveChange(): UseMutationResult<
     mutationKey: [...SMS_SEND_MUTATION_KEY, 'resolve'],
     mutationFn: async (req) => {
       const raw = await fetcher<unknown>(`${BASE}/changes/resolve`, {
+        method: 'POST',
+        body: JSON.stringify(req),
+        accessToken,
+        refreshToken,
+      });
+      return changeResolveResultSchema.parse(raw);
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: SMS_KEY });
+    },
+  });
+}
+
+/** 今日済みにした変更のお知らせ (元に戻せるもの)。 */
+export function useSmsResolvedToday(
+  enabled: boolean,
+): UseQueryResult<SmsResolvedTodayItem[], Error> {
+  const { data: session, status } = useSession();
+  const { accessToken, refreshToken } = authPair(session);
+  return useQuery<SmsResolvedTodayItem[], Error>({
+    queryKey: ['sms', 'changes', 'resolved-today'],
+    enabled: enabled && status === 'authenticated',
+    retry: false,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      const raw = await fetcher<unknown>(`${BASE}/changes/resolved-today`, {
+        accessToken,
+        refreshToken,
+      });
+      return smsResolvedTodaySchema.parse(raw).items;
+    },
+  });
+}
+
+/** 今日済みにしたものを元に戻す (お知らせ待ちに戻る)。 */
+export function useUndoResolveChange(): UseMutationResult<
+  { ok: boolean; version: number },
+  Error,
+  ResolveUndoRequest
+> {
+  const qc = useQueryClient();
+  const { data: session } = useSession();
+  const { accessToken, refreshToken } = authPair(session);
+  return useMutation<{ ok: boolean; version: number }, Error, ResolveUndoRequest>({
+    mutationKey: [...SMS_SEND_MUTATION_KEY, 'undo-resolve'],
+    mutationFn: async (req) => {
+      const raw = await fetcher<unknown>(`${BASE}/changes/resolve/undo`, {
         method: 'POST',
         body: JSON.stringify(req),
         accessToken,

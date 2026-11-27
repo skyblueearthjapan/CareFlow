@@ -665,6 +665,134 @@ async def resolve_change(
 
 
 # ---------------------------------------------------------------------------
+# 済みにしたものを元に戻す (その日のうちだけ・golive 設計 §3-2 C)
+# ---------------------------------------------------------------------------
+
+#: 済みにした手段 (送らずに済ませた)。
+RESOLVED_CHANNELS: Final = ("phone", "none")
+UNDO_GONE_MESSAGE: Final = (
+    "元に戻せません（今日済みにしたものだけ、その後に別のお知らせをしていなければ戻せます）"
+)
+
+
+def _jst_day_start(now: datetime) -> datetime:
+    local = now.astimezone(JST)
+    return datetime.combine(local.date(), time(0), tzinfo=JST)
+
+
+@dataclass
+class ResolvedToday:
+    event: PatientNoticeEvent
+    notice: PatientWeekNotice
+    patient: Patient
+
+
+async def resolved_today(db: AsyncSession, now: datetime) -> list[ResolvedToday]:
+    """今日 (日本時間) 送らずに済みにしたもので、まだ元に戻せるもの (新しい順).
+
+    元に戻せる = その版が今もお伝えした版 (後で送った・済ませた版が無い)。
+    """
+    rows = (
+        await db.execute(
+            select(PatientNoticeEvent, PatientWeekNotice, Patient)
+            .join(PatientWeekNotice, PatientWeekNotice.id == PatientNoticeEvent.notice_id)
+            .join(Patient, Patient.id == PatientNoticeEvent.patient_id)
+            .where(
+                PatientNoticeEvent.kind == "change",
+                PatientNoticeEvent.channel.in_(RESOLVED_CHANNELS),
+                PatientNoticeEvent.told_at >= _jst_day_start(now),
+            )
+        )
+    ).all()
+    out = [
+        ResolvedToday(event=e, notice=n, patient=p)
+        for e, n, p in rows
+        if n.told_version == e.version and n.version == e.version
+    ]
+    out.sort(key=lambda r: aware(r.event.told_at) or now, reverse=True)
+    return out
+
+
+async def _told_via_of_sms(db: AsyncSession, notice: PatientWeekNotice, version: int) -> str:
+    """SMS でお伝えした版の経路 (kddi / mock)。分からなければ kddi."""
+    providers = {
+        m.provider
+        for m in (
+            await db.scalars(
+                select(SmsMessage).where(
+                    SmsMessage.patient_id == notice.patient_id,
+                    SmsMessage.week_start == notice.week_start,
+                    SmsMessage.notice_version == version,
+                )
+            )
+        ).all()
+    }
+    providers |= {
+        m.provider
+        for _, v, m in await group_member_messages(
+            db, [notice.patient_id], SmsMessage.week_start == notice.week_start
+        )
+        if v == version
+    }
+    return "mock" if providers == {"mock"} else "kddi"
+
+
+async def undo_resolve(
+    db: AsyncSession,
+    *,
+    patient_id: uuid.UUID,
+    week_start: date,
+    version: int,
+    now: datetime,
+) -> None:
+    """今日済みにしたものを元に戻す (お知らせ待ちに戻る・commit しない).
+
+    その版の記録の ``told_at`` を空にし (お伝えしなかった版になる・月のまとめにも数えない)、
+    「お伝えした内容」を前にお伝えした版の中身に戻す。気づいた時刻は済ませる前のものに戻す。
+    """
+    hit = next(
+        (
+            r
+            for r in await resolved_today(db, now)
+            if r.notice.patient_id == patient_id
+            and r.notice.week_start == week_start
+            and r.event.version == version
+        ),
+        None,
+    )
+    if hit is None:
+        raise SmsNoticeError(409, UNDO_GONE_MESSAGE)
+    notice, event = hit.notice, hit.event
+    prev = await db.scalar(
+        select(PatientNoticeEvent)
+        .where(
+            PatientNoticeEvent.notice_id == notice.id,
+            PatientNoticeEvent.version < version,
+            PatientNoticeEvent.told_at.is_not(None),
+        )
+        .order_by(PatientNoticeEvent.version.desc())
+        .limit(1)
+    )
+    if prev is None:
+        # 前にお伝えした内容が分からない (戻す先が無い) → 壊さないよう戻さない。
+        raise SmsNoticeError(409, "元に戻せません（前にお伝えした内容の記録が見つかりません）")
+    notice.visits = list(prev.visits or [])
+    notice.told_version = prev.version
+    notice.told_at = prev.told_at
+    notice.last_channel = prev.channel
+    notice.told_via = (
+        await _told_via_of_sms(db, notice, prev.version) if prev.channel == "sms" else prev.channel
+    )
+    notice.told_by_user_id = prev.told_by_user_id
+    clear_pending(notice)
+    # 気づいた時刻を戻す (待った時間が済ませる前から続く)。ベルは次の変更の検知で出し直す。
+    notice.pending_since = event.detected_at
+    notice.updated_at = now
+    event.told_at = None
+    await db.flush()
+
+
+# ---------------------------------------------------------------------------
 # ベル
 # ---------------------------------------------------------------------------
 

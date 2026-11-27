@@ -417,6 +417,34 @@ export const changeResolveResultSchema = z.object({
   version: z.number().int(),
 });
 
+// ─── GET /sms/changes/resolved-today・POST /sms/changes/resolve/undo (golive C) ─
+
+export const smsResolvedTodaySchema = z.object({
+  items: arr(
+    z.object({
+      patient_id: z.string(),
+      patient_name: str(),
+      week_start: z.string(),
+      version: z.number().int(),
+      channel: str(),
+      channel_label: str(),
+      reason: strOrNull(),
+      reason_label: strOrNull(),
+      note: strOrNull(),
+      told_at: str(),
+      told_by_name: strOrNull(),
+      visits: arr(smsVisitSlotSchema),
+    }),
+  ),
+});
+export type SmsResolvedTodayItem = z.infer<typeof smsResolvedTodaySchema>['items'][number];
+
+export interface ResolveUndoRequest {
+  patient_id: string;
+  week_start: string;
+  version: number;
+}
+
 // ─── GET /sms/summary ────────────────────────────────────────────────────
 
 export const smsSummarySchema = z.object({

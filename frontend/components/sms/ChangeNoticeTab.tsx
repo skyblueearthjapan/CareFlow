@@ -11,6 +11,7 @@
  * - 「済みにする」は、フォームを開いた時点の変更の印 (change_token) を返す (決まり §12)。
  *   手段と理由は決まった組だけ (お電話 ↔ お電話でお伝えした／お知らせしない ↔ お申し出・その他・§13-6)。
  * - 窓口の設定が足りない (sendBlocked) ときは送れない。済みにすることはできる。
+ * - 「今日済みにしたもの」は、その日のうち (日本時間) なら［元に戻す］でお知らせ待ちに戻せる (golive C)。
  */
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, Phone, Send } from 'lucide-react';
@@ -19,13 +20,26 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/lib/api-client';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
-import { useResolveChange, useSendChangeNotices, useSmsPendingChanges } from '@/lib/queries/sms';
-import type { ResolveChannel, ResolveReason, SmsPendingItem, SmsStatus } from '@/lib/schemas/sms';
+import {
+  useResolveChange,
+  useSendChangeNotices,
+  useSmsPendingChanges,
+  useSmsResolvedToday,
+  useUndoResolveChange,
+} from '@/lib/queries/sms';
+import type {
+  ResolveChannel,
+  ResolveReason,
+  SmsPendingItem,
+  SmsResolvedTodayItem,
+  SmsStatus,
+} from '@/lib/schemas/sms';
 
 import { SendConfirmPanel } from './SendConfirmPanel';
 import {
   SMS_LIST_REFRESHED_MESSAGE,
   SMS_SEND_UNKNOWN_MESSAGE,
+  formatJstDateTime,
   formatWaiting,
   formatYen,
   smsNotSendableLabel,
@@ -340,6 +354,8 @@ export function ChangeNoticeTab({ active, sendBlocked = false, status }: ChangeN
             })}
           </ul>
         )}
+
+        <ResolvedTodaySection active={active} />
       </div>
 
       <div
@@ -384,6 +400,79 @@ export function ChangeNoticeTab({ active, sendBlocked = false, status }: ChangeN
         ) : null}
       </div>
     </div>
+  );
+}
+
+/** 今日済みにしたもの。その日のうちは［元に戻す］でお知らせ待ちに戻せる。 */
+function ResolvedTodaySection({ active }: { active: boolean }) {
+  const list = useSmsResolvedToday(active);
+  const undo = useUndoResolveChange();
+  const [error, setError] = useState<string | null>(null);
+  const items = list.data ?? [];
+  if (items.length === 0) return null;
+
+  const handleUndo = async (it: SmsResolvedTodayItem) => {
+    if (undo.isPending) return;
+    setError(null);
+    try {
+      await undo.mutateAsync({
+        patient_id: it.patient_id,
+        week_start: it.week_start,
+        version: it.version,
+      });
+      toast.success(`${it.patient_name} 様を「お知らせ待ち」に戻しました`);
+    } catch (e) {
+      const msg = apiErrorMessage(e, '元に戻せませんでした');
+      setError(msg);
+      toast.error(msg);
+    }
+  };
+
+  return (
+    <section
+      className="space-y-2 rounded-md border border-border-default p-3"
+      data-testid="sms-resolved-today"
+    >
+      <p className="text-sm font-bold text-text-primary">今日済みにしたもの（{items.length}）</p>
+      <p className="text-xs text-text-secondary">
+        押し間違えたときは［元に戻す］で「お知らせ待ち」に戻せます（今日のうちだけ）。
+      </p>
+      {error ? (
+        <p role="alert" className="text-sm text-red-700" data-testid="sms-resolved-today-error">
+          {error}
+        </p>
+      ) : null}
+      <ul className="divide-y divide-border-default">
+        {items.map((it) => (
+          <li
+            key={`${it.patient_id}:${it.week_start}:${it.version}`}
+            className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2 text-sm"
+            data-testid={`sms-resolved-today-${it.patient_id}`}
+          >
+            <span className="font-bold text-text-primary">{it.patient_name} 様</span>
+            <span className="text-text-secondary">
+              {it.reason_label ?? it.channel_label}
+              {it.note ? `（${it.note}）` : ''}
+            </span>
+            <span className="tnum text-text-secondary">
+              {formatJstDateTime(it.told_at)}
+              {it.told_by_name ? `・${it.told_by_name}` : ''}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="ml-auto"
+              onClick={() => void handleUndo(it)}
+              disabled={undo.isPending}
+              data-testid={`sms-resolved-undo-${it.patient_id}`}
+            >
+              元に戻す
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

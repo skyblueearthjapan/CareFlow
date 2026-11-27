@@ -194,6 +194,7 @@ function route(over: Partial<Record<string, Handler>> = {}): Handler {
     if (path.startsWith('/api/v1/sms/status')) return STATUS_LIVE;
     if (path.startsWith('/api/v1/sms/week-notices/preview')) return preview();
     if (path.startsWith('/api/v1/sms/changes/pending')) return pendingList();
+    if (path.startsWith('/api/v1/sms/changes/resolved-today')) return { items: [] };
     throw new Error(`unexpected ${path}`);
   };
 }
@@ -916,6 +917,67 @@ describe('変更のお知らせの守り', () => {
       '予定か連絡先が変わりました。一覧を開き直してください',
     );
     expect(toast.error).toHaveBeenCalled();
+  });
+});
+
+describe('今日済みにしたもの (golive C)', () => {
+  it('今日済みにしたものを並べ、［元に戻す］で戻す (患者様・週・版を送る)', async () => {
+    handler = route({
+      '/api/v1/sms/changes/resolved-today': () => ({
+        items: [
+          {
+            patient_id: P2,
+            patient_name: '試験 花子',
+            week_start: '2026-11-30',
+            version: 3,
+            channel: 'phone',
+            channel_label: 'お電話',
+            reason: 'phoned',
+            reason_label: 'お電話でお伝えした',
+            note: null,
+            told_at: '2026-11-30T02:00:00Z',
+            told_by_name: '事務 一郎',
+            visits: [],
+          },
+        ],
+      }),
+      '/api/v1/sms/changes/resolve/undo': () => ({ ok: true, version: 3 }),
+    });
+    renderWithClient(
+      <SmsNoticeDialog
+        open
+        onOpenChange={() => undefined}
+        weekStart="2026-11-30"
+        status={STATUS_LIVE}
+        initialTab="change"
+      />,
+    );
+    const row = await screen.findByTestId(`sms-resolved-today-${P2}`);
+    expect(row).toHaveTextContent('試験 花子 様');
+    expect(row).toHaveTextContent('お電話でお伝えした');
+    expect(screen.getByTestId('sms-resolved-today')).toHaveTextContent('今日のうちだけ');
+    fireEvent.click(screen.getByTestId(`sms-resolved-undo-${P2}`));
+    await waitFor(() => expect(bodyOf('/api/v1/sms/changes/resolve/undo')).toBeDefined());
+    expect(bodyOf('/api/v1/sms/changes/resolve/undo')).toEqual({
+      patient_id: P2,
+      week_start: '2026-11-30',
+      version: 3,
+    });
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+  });
+
+  it('今日済みにしたものが無ければ出さない', async () => {
+    renderWithClient(
+      <SmsNoticeDialog
+        open
+        onOpenChange={() => undefined}
+        weekStart="2026-11-30"
+        status={STATUS_LIVE}
+        initialTab="change"
+      />,
+    );
+    await screen.findByTestId('sms-change-tab');
+    expect(screen.queryByTestId('sms-resolved-today')).toBeNull();
   });
 });
 
