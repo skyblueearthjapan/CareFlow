@@ -56,7 +56,10 @@ router = APIRouter()
 
 AdminDep = Annotated[User, Depends(require_role("admin"))]
 
-NOT_ENABLED = "予定のお知らせは、まだ使えません（機能の旗 sms_notify が OFF です）"
+NOT_ENABLED = (
+    "予定のお知らせは、まだ使えない設定です。"
+    "使うときは、管理者が［機能の切り替え］で「予定のお知らせ（SMS）」を使うようにしてください"
+)
 
 
 async def _require_enabled(db) -> None:
@@ -440,7 +443,7 @@ async def send_week_notices(
     if any(pid not in payload.tokens for pid in payload.patient_ids):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "選んだ方の印（tokens）が足りません。一覧を開き直してください",
+            "選んだ方の確かめの情報が足りません。一覧を開き直してください",
         )
     try:
         # 本文は画面から受け取らず、ここで作り直して印を比べる。

@@ -7,10 +7,9 @@
 import { useState } from 'react';
 import Link from 'next/link';
 
-import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { useSmsPatientSummary } from '@/lib/queries/sms';
 
-import { currentJstMonth, formatJstDate } from '../smsLabels';
+import { currentJstMonth, formatJstDate, smsApiErrorMessage } from '../smsLabels';
 
 export function MonthPicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   return (
@@ -36,7 +35,7 @@ export function SmsPatientsTab() {
     <div className="space-y-3" data-testid="sms-patients-tab">
       <MonthPicker value={month} onChange={setMonth} />
       {q.isError ? (
-        <p className="text-sm text-red-700">読み込めませんでした: {apiErrorMessage(q.error)}</p>
+        <p className="text-sm text-red-700">読み込めませんでした: {smsApiErrorMessage(q.error)}</p>
       ) : q.isLoading ? (
         <p className="text-sm text-text-secondary">読み込んでいます…</p>
       ) : items.length === 0 ? (

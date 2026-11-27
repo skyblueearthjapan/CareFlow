@@ -15,12 +15,11 @@ import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/lib/api-client';
-import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { useResendPreview, useResendSmsMessage, useSmsStatus } from '@/lib/queries/sms';
 import type { SmsResendPlan } from '@/lib/schemas/sms';
 
 import { SendConfirmPanel } from './SendConfirmPanel';
-import { SMS_SEND_UNKNOWN_MESSAGE } from './smsLabels';
+import { SMS_SEND_UNKNOWN_MESSAGE, smsApiErrorMessage } from './smsLabels';
 
 export interface SmsResendPanelProps {
   messageId: string;
@@ -44,7 +43,7 @@ export function SmsResendPanel({ messageId, onDone }: SmsResendPanelProps) {
       setPlan(await previewMut.mutateAsync(messageId));
     } catch (e) {
       setPlan(null);
-      setError(apiErrorMessage(e, 'もう一度送る中身を作れませんでした'));
+      setError(smsApiErrorMessage(e, 'もう一度送る中身を作れませんでした'));
     }
   };
 
@@ -69,7 +68,7 @@ export function SmsResendPanel({ messageId, onDone }: SmsResendPanelProps) {
       const msg =
         !(e instanceof ApiError) || e.status >= 500
           ? SMS_SEND_UNKNOWN_MESSAGE
-          : apiErrorMessage(e, '送れませんでした');
+          : smsApiErrorMessage(e, '送れませんでした');
       setError(msg);
       toast.error(msg);
       setPlan(null);

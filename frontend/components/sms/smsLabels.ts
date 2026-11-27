@@ -3,6 +3,8 @@
  * 状態の言い方は docs/plans/sms-notify-api-contract-2026-11-16.md §11 に合わせる。
  * 分からない値が来たときも、記号のまま出さずに「分かりません」などのふつうの言葉にする。
  */
+import { ApiError } from '@/lib/api-client';
+import { apiErrorMessage } from '@/lib/api/errorMessage';
 
 export const SMS_STATUS_LABEL: Record<string, string> = {
   queued: '送る順番を待っています',
@@ -242,3 +244,61 @@ export const SMS_LIST_REFRESHED_MESSAGE = '一覧が新しくなりました。�
 /** 送れたかどうか分からないとき (通信が切れた・サーバーの 5xx) の言葉。 */
 export const SMS_SEND_UNKNOWN_MESSAGE =
   '送れたかどうか分かりません。一覧が新しくなったら「送信済み」を確かめてください';
+
+// ─── 英語・記号の言葉を、ふつうの言葉にする (golive D) ─────────────────────
+
+/** ひらがな・カタカナ・漢字が 1 文字でもあるか (サーバーの日本語の文か)。 */
+export function hasJapanese(text: string): boolean {
+  return /[぀-ヿ㐀-鿿]/.test(text);
+}
+
+/**
+ * SMS の画面で出す、通信の失敗の言葉。
+ * 管理者でない (403 の「Insufficient role」など) や、英語だけの文は、ふつうの言葉にする。
+ */
+export function smsApiErrorMessage(error: unknown, fallback = '読み込めませんでした'): string {
+  if (error instanceof ApiError) {
+    if (error.status === 403) return 'この操作は、管理者だけができます';
+    if (error.status === 401) return 'ログインの期限が切れました。ログインし直してください';
+  }
+  const msg = apiErrorMessage(error, fallback);
+  return hasJapanese(msg) ? msg : fallback;
+}
+
+/** 経過の補足 (サーバーの短い印) の言葉。 */
+const SMS_EVENT_DETAIL_LABEL: Record<string, string> = {
+  retry: 'しばらくしてから送り直します',
+  needs_human: '担当の方の確かめが要ります',
+  stuck_sending: '送ったか分からないまま時間が過ぎました',
+  poll_exhausted: '3 日たっても、届いたか分かりませんでした',
+  exception: '送るときに思わぬ失敗がありました',
+  config: '送る設定が足りません',
+  timeout: '送ったあと返事が途切れました',
+  bad_phone: '番号の形が正しくありません',
+  unsupported_char: 'SMS で送れない文字がありました',
+};
+
+/**
+ * 経過の補足 (「retry http_503」「stuck_sending」「expired」など) を、ふつうの言葉にする。
+ * 知らない印は、お問い合わせのときのために「（記録: …）」として小さく添える形にする。
+ */
+export function smsEventDetailLabel(detail: string | null | undefined): string | null {
+  const raw = (detail ?? '').trim();
+  if (!raw) return null;
+  if (hasJapanese(raw)) return raw;
+  const words: string[] = [];
+  const unknown: string[] = [];
+  for (const part of raw.split(/\s+/)) {
+    const known = SMS_EVENT_DETAIL_LABEL[part] ?? SMS_SKIP_REASON_LABEL[part];
+    if (known) {
+      if (!words.includes(known)) words.push(known);
+    } else if (/^http_\d{3}$/.test(part)) {
+      words.push(`通信の返事 ${part.slice(5)}`);
+    } else {
+      unknown.push(part);
+    }
+  }
+  const head = words.join('・');
+  if (unknown.length === 0) return head;
+  return `${head}${head ? ' ' : ''}（記録: ${unknown.join(' ')}）`;
+}

@@ -6,10 +6,9 @@
  */
 import Link from 'next/link';
 
-import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { useSmsAttentionNumbers } from '@/lib/queries/sms';
 
-import { formatJstDateTime } from '../smsLabels';
+import { formatJstDateTime, smsApiErrorMessage } from '../smsLabels';
 
 export function SmsAttentionTab() {
   const q = useSmsAttentionNumbers(true);
@@ -21,7 +20,7 @@ export function SmsAttentionTab() {
         お知らせが届かない番号です。患者様の画面で連絡先を確かめ、合わせてください。
       </p>
       {q.isError ? (
-        <p className="text-sm text-red-700">読み込めませんでした: {apiErrorMessage(q.error)}</p>
+        <p className="text-sm text-red-700">読み込めませんでした: {smsApiErrorMessage(q.error)}</p>
       ) : q.isLoading ? (
         <p className="text-sm text-text-secondary">読み込んでいます…</p>
       ) : items.length === 0 ? (

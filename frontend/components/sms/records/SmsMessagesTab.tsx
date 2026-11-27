@@ -10,7 +10,6 @@
 import { useState } from 'react';
 
 import { Button } from '@/components/ui/button';
-import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { usePatients } from '@/lib/queries/patients';
 import { useSmsMessages } from '@/lib/queries/sms';
 
@@ -22,6 +21,7 @@ import {
   SMS_STATUS_OPTIONS,
   SMS_UNDELIVERED_FILTER,
   formatJstDateTime,
+  smsApiErrorMessage,
   smsCarrierLabel,
   smsKindLabel,
   smsStatusLabel,
@@ -188,7 +188,7 @@ export function SmsMessagesTab({
       </div>
 
       {q.isError ? (
-        <p className="text-sm text-red-700">読み込めませんでした: {apiErrorMessage(q.error)}</p>
+        <p className="text-sm text-red-700">読み込めませんでした: {smsApiErrorMessage(q.error)}</p>
       ) : q.isLoading ? (
         <p className="text-sm text-text-secondary">読み込んでいます…</p>
       ) : (q.data?.items.length ?? 0) === 0 ? (

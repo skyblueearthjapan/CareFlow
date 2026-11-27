@@ -12,7 +12,6 @@ import { Download, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
-import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { useDownloadSmsSummaryExcel, useSmsStatus, useSmsSummary } from '@/lib/queries/sms';
 
 import {
@@ -21,6 +20,7 @@ import {
   currentJstMonth,
   formatYen,
   formatYmdShort,
+  smsApiErrorMessage,
   smsCarrierLabel,
   smsKindLabel,
 } from '../smsLabels';
@@ -117,7 +117,7 @@ export function SmsSummaryTab() {
       a.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
     } catch (e) {
-      toast.error(`Excel を出せませんでした: ${apiErrorMessage(e)}`);
+      toast.error(`Excel を出せませんでした: ${smsApiErrorMessage(e)}`);
     }
   };
 
@@ -155,7 +155,7 @@ export function SmsSummaryTab() {
       ) : null}
 
       {q.isError ? (
-        <p className="text-sm text-red-700">読み込めませんでした: {apiErrorMessage(q.error)}</p>
+        <p className="text-sm text-red-700">読み込めませんでした: {smsApiErrorMessage(q.error)}</p>
       ) : !s ? (
         <p className="text-sm text-text-secondary">読み込んでいます…</p>
       ) : (

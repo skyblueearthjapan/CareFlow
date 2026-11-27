@@ -21,7 +21,6 @@ import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/lib/api-client';
-import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { useSendWeekNotices, useWeekNoticePreview } from '@/lib/queries/sms';
 import { weekRowPatientIds } from '@/lib/schemas/sms';
 import type { SmsStatus, WeekNoticeRow } from '@/lib/schemas/sms';
@@ -36,6 +35,7 @@ import {
   formatJstDateTime,
   formatYen,
   formatYmdShort,
+  smsApiErrorMessage,
   smsNotSendableLabel,
 } from './smsLabels';
 
@@ -208,10 +208,10 @@ export function WeekNoticeTab({
         setOverrides({});
         setKnownIds(null);
       } else if (e.status === 409) {
-        msg = `${apiErrorMessage(e)}（一覧を開き直しました。もう一度確かめてください）`;
+        msg = `${smsApiErrorMessage(e)}（一覧を開き直しました。もう一度確かめてください）`;
         freezeKnown();
       } else {
-        msg = apiErrorMessage(e, '送れませんでした');
+        msg = smsApiErrorMessage(e, '送れませんでした');
       }
       setError(msg);
       toast.error(msg);
@@ -256,7 +256,7 @@ export function WeekNoticeTab({
     return (
       <div className="space-y-2 py-6 text-center">
         <p className="text-sm text-red-700" data-testid="sms-week-error">
-          一覧を読み込めませんでした: {apiErrorMessage(preview.error)}
+          一覧を読み込めませんでした: {smsApiErrorMessage(preview.error)}
         </p>
         <Button type="button" variant="outline" size="sm" onClick={() => void preview.refetch()}>
           もう一度読み込む

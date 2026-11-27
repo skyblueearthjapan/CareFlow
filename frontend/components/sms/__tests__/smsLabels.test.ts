@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
+import { ApiError } from '@/lib/api-client';
 import { smsPendingListSchema, weekNoticePreviewSchema } from '@/lib/schemas/sms';
 
 import {
@@ -13,6 +14,8 @@ import {
   formatPhone,
   formatWaiting,
   smsCarrierLabel,
+  smsApiErrorMessage,
+  smsEventDetailLabel,
   smsNotSendableLabel,
   smsStatusWithReason,
 } from '../smsLabels';
@@ -145,5 +148,29 @@ describe('番号と時刻の出し方', () => {
     expect(formatHm('09:00')).toBe('9:00');
     expect(formatHm('14:30')).toBe('14:30');
     expect(formatHm('9:30')).toBe('9:30');
+  });
+});
+
+describe('英語・記号の言葉をふつうの言葉に (golive D)', () => {
+  it('管理者でない 403 (Insufficient role) は日本語にする', () => {
+    const e = new ApiError('API 403', 403, { detail: 'Insufficient role' });
+    expect(smsApiErrorMessage(e)).toBe('この操作は、管理者だけができます');
+  });
+
+  it('日本語の文はそのまま・英語だけの文は決めた言葉にする', () => {
+    const ja = new ApiError('API 409', 409, { detail: '一覧を開き直してください' });
+    expect(smsApiErrorMessage(ja)).toBe('一覧を開き直してください');
+    const en = new ApiError('API 422', 422, { detail: 'Field required' });
+    expect(smsApiErrorMessage(en, '送れませんでした')).toBe('送れませんでした');
+  });
+
+  it('経過の補足の印を言いかえ、知らない印は「記録」として添える', () => {
+    expect(smsEventDetailLabel('retry http_503')).toBe(
+      'しばらくしてから送り直します・通信の返事 503',
+    );
+    expect(smsEventDetailLabel('stuck_sending')).toBe('送ったか分からないまま時間が過ぎました');
+    expect(smsEventDetailLabel('expired')).toBe('送る前に時間が過ぎたため');
+    expect(smsEventDetailLabel('MGW123')).toBe('（記録: MGW123）');
+    expect(smsEventDetailLabel(null)).toBeNull();
   });
 });

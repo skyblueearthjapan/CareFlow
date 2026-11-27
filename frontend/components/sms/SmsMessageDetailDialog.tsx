@@ -15,7 +15,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { useSmsMessageDetail } from '@/lib/queries/sms';
 
 import { SmsResendPanel } from './SmsResendPanel';
@@ -24,10 +23,13 @@ import {
   SMS_MOCK_LABEL,
   formatJstDateTime,
   formatPhone,
+  hasJapanese,
+  smsApiErrorMessage,
   smsCarrierLabel,
   smsKindLabel,
   smsStatusLabel,
   smsStatusTone,
+  smsEventDetailLabel,
   smsStatusWithReason,
 } from './smsLabels';
 
@@ -59,7 +61,9 @@ export function SmsMessageDetailDialog({ messageId, onClose }: SmsMessageDetailD
           </DialogDescription>
         </DialogHeader>
         {q.isError ? (
-          <p className="text-sm text-red-700">読み込めませんでした: {apiErrorMessage(q.error)}</p>
+          <p className="text-sm text-red-700">
+            読み込めませんでした: {smsApiErrorMessage(q.error)}
+          </p>
         ) : !m ? (
           <p className="text-sm text-text-secondary">読み込んでいます…</p>
         ) : (
@@ -92,7 +96,11 @@ export function SmsMessageDetailDialog({ messageId, onClose }: SmsMessageDetailD
               <Row label="キャリア">{smsCarrierLabel(m.carrier)}</Row>
               {m.status === 'failed' || m.fail_reason_raw || m.error_message ? (
                 <Row label="届かなかった理由">
-                  {m.error_message ?? '理由は分かりません'}
+                  {m.error_message && hasJapanese(m.error_message)
+                    ? m.error_message
+                    : m.error_message
+                      ? `送る窓口で受け付けられませんでした（記録: ${m.error_message}）`
+                      : '理由は分かりません'}
                   {m.fail_reason_raw ? (
                     <span className="ml-1 text-xs text-text-secondary">
                       （KDDI の値: {m.fail_reason_raw}）
@@ -128,7 +136,9 @@ export function SmsMessageDetailDialog({ messageId, onClose }: SmsMessageDetailD
                     <li key={i} className="flex flex-wrap gap-x-3">
                       <span className="tnum text-text-secondary">{formatJstDateTime(e.at)}</span>
                       <span className="text-text-primary">{smsStatusLabel(e.status)}</span>
-                      {e.detail ? <span className="text-text-secondary">{e.detail}</span> : null}
+                      {smsEventDetailLabel(e.detail) ? (
+                        <span className="text-text-secondary">{smsEventDetailLabel(e.detail)}</span>
+                      ) : null}
                     </li>
                   ))}
                 </ol>

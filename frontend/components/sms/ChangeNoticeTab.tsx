@@ -19,7 +19,6 @@ import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/lib/api-client';
-import { apiErrorMessage } from '@/lib/api/errorMessage';
 import {
   useResolveChange,
   useSendChangeNotices,
@@ -42,6 +41,7 @@ import {
   formatJstDateTime,
   formatWaiting,
   formatYen,
+  smsApiErrorMessage,
   smsNotSendableLabel,
 } from './smsLabels';
 
@@ -167,9 +167,9 @@ export function ChangeNoticeTab({ active, sendBlocked = false, status }: ChangeN
         msg = SMS_SEND_UNKNOWN_MESSAGE;
         setChecked({});
       } else if (e.status === 409) {
-        msg = `${apiErrorMessage(e)}（一覧を開き直しました。もう一度確かめてください）`;
+        msg = `${smsApiErrorMessage(e)}（一覧を開き直しました。もう一度確かめてください）`;
       } else {
-        msg = apiErrorMessage(e, '送れませんでした');
+        msg = smsApiErrorMessage(e, '送れませんでした');
       }
       setError(msg);
       toast.error(msg);
@@ -192,7 +192,7 @@ export function ChangeNoticeTab({ active, sendBlocked = false, status }: ChangeN
     return (
       <div className="space-y-2 py-6 text-center">
         <p className="text-sm text-red-700">
-          一覧を読み込めませんでした: {apiErrorMessage(pending.error)}
+          一覧を読み込めませんでした: {smsApiErrorMessage(pending.error)}
         </p>
         <Button type="button" variant="outline" size="sm" onClick={() => void pending.refetch()}>
           もう一度読み込む
@@ -422,7 +422,7 @@ function ResolvedTodaySection({ active }: { active: boolean }) {
       });
       toast.success(`${it.patient_name} 様を「お知らせ待ち」に戻しました`);
     } catch (e) {
-      const msg = apiErrorMessage(e, '元に戻せませんでした');
+      const msg = smsApiErrorMessage(e, '元に戻せませんでした');
       setError(msg);
       toast.error(msg);
     }
@@ -521,9 +521,9 @@ function ResolveForm({ item, onDone }: { item: SmsPendingItem; onDone: () => voi
       if (!(e instanceof ApiError) || e.status >= 500) {
         msg = '済みにできたかどうか分かりません。一覧が新しくなったら確かめてください';
       } else if (e.status === 409) {
-        msg = `${apiErrorMessage(e)}（一覧を開き直しました。もう一度確かめてください）`;
+        msg = `${smsApiErrorMessage(e)}（一覧を開き直しました。もう一度確かめてください）`;
       } else {
-        msg = apiErrorMessage(e, '済みにできませんでした');
+        msg = smsApiErrorMessage(e, '済みにできませんでした');
       }
       setError(msg);
       toast.error(msg);
