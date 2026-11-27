@@ -325,16 +325,32 @@ def _message_out(
 
 
 async def _group_names(db, msgs) -> dict[uuid.UUID, str]:
-    """まとめた 1 通 (同じ番号の方々) の、宛てた方のお名前を「・」でつないだもの."""
+    """まとめた 1 通 (同じ番号の方々) の、宛てた方のお名前を「・」でつないだもの.
+
+    並びは週の一覧と同じ (ふりがな → お名前の順)。
+    """
     members = await notices.members_by_message(db, msgs)
     ids = {pid for pids in members.values() for pid in pids}
     if not ids:
         return {}
-    names = dict(
-        (await db.execute(select(Patient.id, Patient.name).where(Patient.id.in_(ids)))).all()
-    )
+    people = {
+        pid: (name or "", kana)
+        for pid, name, kana in (
+            await db.execute(
+                select(Patient.id, Patient.name, Patient.kana).where(Patient.id.in_(ids))
+            )
+        ).all()
+    }
+
+    def order(pid: uuid.UUID) -> tuple[str, str]:
+        name, kana = people[pid]
+        return (kana or name, name)
+
     return {
-        mid: "・".join(names[pid] for pid in pids if pid in names) for mid, pids in members.items()
+        mid: "・".join(
+            people[pid][0] for pid in sorted((p for p in pids if p in people), key=order)
+        )
+        for mid, pids in members.items()
     }
 
 
