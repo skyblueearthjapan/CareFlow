@@ -260,14 +260,14 @@ async def test_returned_to_told_state_clears_pending(db, base) -> None:
     v = await _visit(db, p, date(2026, 12, 1), time(11))
     # 最初に見た回はベルを出さない (5 分そのままになるのを待つ)。
     out = await sms_changes.run_detect(db, NOW)
-    assert out == {"pending": 1, "urgent": 0, "new": 1, "bells": 0}
+    assert out == {"pending": 1, "urgent": 0, "new": 1, "bells": 0, "week_reminder": 0}
     await db.refresh(notice)
     assert notice.pending_signature and sms_notices.aware(notice.pending_since) == NOW
 
     v.start_time = time(10)
     await db.commit()
     out = await sms_changes.run_detect(db, NOW + timedelta(minutes=5))
-    assert out == {"pending": 0, "urgent": 0, "new": 0, "bells": 0}
+    assert out == {"pending": 0, "urgent": 0, "new": 0, "bells": 0, "week_reminder": 0}
     await db.refresh(notice)
     # 30 分は気づいた時刻を残す (取込の途中で消えて戻ることがある)。
     assert sms_notices.aware(notice.pending_cleared_at) == NOW + timedelta(minutes=5)
@@ -559,7 +559,7 @@ async def test_bells_after_stable_60min_gap_and_no_duplicate(db, base) -> None:
     q = await _patient(db, "C-2", "見本 二郎")
     await _told(db, q, WEEK, [(date(2026, 12, 4), time(9))])
     out = await sms_changes.run_detect(db, NOW + timedelta(minutes=70))
-    assert out == {"pending": 2, "urgent": 0, "new": 1, "bells": 0}
+    assert out == {"pending": 2, "urgent": 0, "new": 1, "bells": 0, "week_reminder": 0}
     assert (await sms_changes.run_detect(db, NOW + timedelta(minutes=75)))["bells"] == 0
     assert (await sms_changes.run_detect(db, NOW + timedelta(minutes=80)))["bells"] == 1
     bells = await _bells(db)
@@ -615,7 +615,7 @@ async def test_urgent_bell_every_15_minutes(db, base) -> None:
     # 明日 (11/26) の訪問がお休みに。
     await _told(db, p, THIS_WEEK, [(date(2026, 11, 26), time(10))])
     out = await sms_changes.run_detect(db, NOW)
-    assert out == {"pending": 1, "urgent": 1, "new": 1, "bells": 0}
+    assert out == {"pending": 1, "urgent": 1, "new": 1, "bells": 0, "week_reminder": 0}
     assert (await sms_changes.run_detect(db, NOW + timedelta(minutes=5)))["bells"] == 1
     (bell,) = await _bells(db)
     assert "お電話でもお伝えください" in bell.body
@@ -641,6 +641,7 @@ async def test_cron_endpoints_and_flag_off(client, db, base) -> None:
         "urgent": 0,
         "new": 1,
         "bells": 0,
+        "week_reminder": 0,
     }
     res = await client.post(f"{API}/send-due/run", headers=h)
     assert res.json() == {"sent": 0, "stuck_fixed": 0}
