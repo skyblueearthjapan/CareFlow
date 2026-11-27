@@ -324,36 +324,6 @@ def _message_out(
     }
 
 
-async def _group_names(db, msgs) -> dict[uuid.UUID, str]:
-    """まとめた 1 通 (同じ番号の方々) の、宛てた方のお名前を「・」でつないだもの.
-
-    並びは週の一覧と同じ (ふりがな → お名前の順)。
-    """
-    members = await notices.members_by_message(db, msgs)
-    ids = {pid for pids in members.values() for pid in pids}
-    if not ids:
-        return {}
-    people = {
-        pid: (name or "", kana)
-        for pid, name, kana in (
-            await db.execute(
-                select(Patient.id, Patient.name, Patient.kana).where(Patient.id.in_(ids))
-            )
-        ).all()
-    }
-
-    def order(pid: uuid.UUID) -> tuple[str, str]:
-        name, kana = people[pid]
-        return (kana or name, name)
-
-    return {
-        mid: "・".join(
-            people[pid][0] for pid in sorted((p for p in pids if p in people), key=order)
-        )
-        for mid, pids in members.items()
-    }
-
-
 async def _run_send_due() -> None:
     await notices.send_due_messages()
 
@@ -619,7 +589,7 @@ async def list_messages(
         )
     ).all()
     names = await _user_names(db, {m.created_by_user_id for m, _ in rows})
-    groups = await _group_names(db, [m for m, _ in rows])
+    groups = await reports.group_names(db, [m for m, _ in rows])
     return MessageList(
         items=[MessageOut(**_message_out(m, groups.get(m.id, pname), names)) for m, pname in rows],
         total=total,
@@ -642,7 +612,7 @@ async def get_message(message_id: uuid.UUID, db: DbDep, _actor: AdminDep) -> Mes
         else None
     )
     names = await _user_names(db, {m.created_by_user_id})
-    pname = (await _group_names(db, [m])).get(m.id, pname)
+    pname = (await reports.group_names(db, [m])).get(m.id, pname)
     events = (
         await db.scalars(
             select(SmsStatusEvent)
@@ -1319,7 +1289,7 @@ async def patient_recent(
         )
     ).all()
     names = await _user_names(db, {m.created_by_user_id for m, _ in rows})
-    groups = await _group_names(db, [m for m, _ in rows])
+    groups = await reports.group_names(db, [m for m, _ in rows])
     return {
         "items": [
             MessageOut(**_message_out(m, groups.get(m.id, pname), names)).model_dump(mode="json")

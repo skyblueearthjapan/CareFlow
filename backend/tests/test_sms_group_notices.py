@@ -14,9 +14,11 @@
 
 from __future__ import annotations
 
+import io
 from datetime import UTC, date, datetime, time
 
 import pytest
+from openpyxl import load_workbook
 from sqlalchemy import select
 
 from app.models.sms import PatientNoticeEvent, PatientWeekNotice, SmsBatch
@@ -356,3 +358,33 @@ async def test_change_notice_uses_full_name_for_same_surname_on_one_number(
     # 番号を分け合う方がいなければ、いままでどおり姓だけ。
     assert items[str(other.id)]["body"].startswith("【見本ステーション】試験様 ")
     assert str(b.id) not in items
+
+
+@pytest.mark.asyncio
+async def test_group_message_in_reports_counts_once_and_lists_all_names(client, db, base) -> None:
+    """記録の Excel にはまとめた方全員のお名前・患者様ごとの通数の合計は実際の通数と同じ."""
+    a = await _person(db, "G-1", "見本 英子", [(TUE, time(10, 0))])
+    b = await _person(db, "G-2", "見本 梨紗", [(WED, time(14, 0))])
+    data = await _preview(client, base["admin"])
+    (row,) = data["rows"]
+    names = [m["patient_name"] for m in row["members"]]
+    res = await _send_rows(client, base["admin"], [row])
+    assert res.status_code == 200, res.text
+    (msg,) = await _messages(db)
+    msg.status = "delivered"
+    msg.status_decided_at = NOW
+    await db.commit()
+
+    h = _bearer(base["admin"])
+    res = await client.get("/api/v1/sms/patients/summary?month=2026-11", headers=h)
+    items = {i["patient_id"]: i for i in res.json()["items"]}
+    assert set(items) == {str(a.id), str(b.id)}
+    assert sum(i["messages"] for i in items.values()) == 1
+    assert sum(i["segments"] for i in items.values()) == msg.segments_est
+    assert sum(i["delivered"] for i in items.values()) == 1
+    assert all(i["last_delivered_at"] is not None for i in items.values())
+
+    res = await client.get("/api/v1/sms/summary/export?month=2026-11", headers=h)
+    assert res.status_code == 200
+    rows = list(load_workbook(io.BytesIO(res.content)).active.iter_rows(values_only=True))
+    assert len(rows) == 2 and rows[1][1] == "・".join(names)

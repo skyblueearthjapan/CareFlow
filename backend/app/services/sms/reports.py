@@ -218,15 +218,52 @@ async def _patient_names(db: AsyncSession, ids: set[uuid.UUID | None]) -> dict[u
     }
 
 
+async def group_names(db: AsyncSession, msgs: Sequence[SmsMessage]) -> dict[uuid.UUID, str]:
+    """まとめた 1 通 (同じ番号の方々) の、宛てた方のお名前を「・」でつないだもの.
+
+    並びは週の一覧と同じ (ふりがな → お名前の順)。
+    """
+    members = await members_by_message(db, msgs)
+    ids = {pid for pids in members.values() for pid in pids}
+    if not ids:
+        return {}
+    people = {
+        pid: (name or "", kana)
+        for pid, name, kana in (
+            await db.execute(
+                select(Patient.id, Patient.name, Patient.kana).where(Patient.id.in_(ids))
+            )
+        ).all()
+    }
+
+    def order(pid: uuid.UUID) -> tuple[str, str]:
+        name, kana = people[pid]
+        return (kana or name, name)
+
+    return {
+        mid: "・".join(
+            people[pid][0] for pid in sorted((p for p in pids if p in people), key=order)
+        )
+        for mid, pids in members.items()
+    }
+
+
+def _note_delivered(r: dict[str, Any], m: SmsMessage) -> None:
+    """届いた 1 通なら「最後に届いた日」を進める."""
+    if m.status != "delivered":
+        return
+    at = aware(m.status_decided_at) or aware(m.created_at)
+    if at is not None and (r["last_delivered_at"] is None or at > r["last_delivered_at"]):
+        r["last_delivered_at"] = at
+
+
 def _count_message(r: dict[str, Any], m: SmsMessage) -> None:
     r["messages"] += 1
     if m.status != "skipped":
         r["segments"] += segments_of(m)
     if m.status == "delivered":
         r["delivered"] += 1
-        at = aware(m.status_decided_at) or aware(m.created_at)
-        if at is not None and (r["last_delivered_at"] is None or at > r["last_delivered_at"]):
-            r["last_delivered_at"] = at
+        _note_delivered(r, m)
     elif m.status == "failed":
         r["failed"] += 1
 
@@ -249,13 +286,18 @@ async def build_patients_summary(db: AsyncSession, rng: MonthRange) -> dict[str,
             },
         )
 
-    # まとめた 1 通 (同じ番号の方々) は、宛てた方お一人ずつの行に数える。
+    # まとめた 1 通 (同じ番号の方々) の回数・通数・届いた・届かなかったは、その 1 通の
+    # ``patient_id`` の方 (まとめた行の先頭の方) に 1 回だけ数える。お一人ずつに数えると、
+    # 患者様ごとの通数の合計が、実際に送った (費用のかかる) 通数より多くなるため。
+    # 「最後に届いた日」は費用に関わらないので、宛てた方全員に入れる。
     groups = await members_by_message(db, msgs)
     for m in msgs:
         if m.patient_id is None:
             continue
-        for pid in groups.get(m.id, [m.patient_id]):
-            _count_message(row(pid), m)
+        _count_message(row(m.patient_id), m)
+        for pid in groups.get(m.id, []):
+            if pid != m.patient_id:
+                _note_delivered(row(pid), m)
     for e in events:
         row(e.patient_id)["told_by_phone"] += 1
 
@@ -374,6 +416,8 @@ async def build_export(db: AsyncSession, rng: MonthRange) -> bytes:
     """その月の 1 通ごとの一覧 (本文は入れない)."""
     msgs = await month_messages(db, rng)
     patients = await _patient_names(db, {m.patient_id for m in msgs})
+    # まとめた 1 通は、記録の画面と同じく宛てた方全員のお名前 (1 通は 1 行のまま)。
+    groups = await group_names(db, msgs)
     user_ids = [u for u in {m.created_by_user_id for m in msgs} if u is not None]
     users = (
         {
@@ -394,7 +438,8 @@ async def build_export(db: AsyncSession, rng: MonthRange) -> bytes:
         ws.append(
             [
                 created.astimezone(JST).strftime("%Y-%m-%d %H:%M") if created else "",
-                patients[m.patient_id].name if m.patient_id in patients else "",
+                groups.get(m.id)
+                or (patients[m.patient_id].name if m.patient_id in patients else ""),
                 RELATION_LABEL.get(m.relation, m.relation) if m.relation else "",
                 mask_phone(m.phone) or "",
                 labels.KIND_LABEL.get(m.kind, m.kind),
