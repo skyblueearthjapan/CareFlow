@@ -677,8 +677,9 @@ UNDO_GONE_MESSAGE: Final = (
 
 
 def _jst_day_start(now: datetime) -> datetime:
+    """今日 (日本時間) の 0 時を UTC で (SQLite は時差を落として持つので、DB とは UTC で比べる)."""
     local = now.astimezone(JST)
-    return datetime.combine(local.date(), time(0), tzinfo=JST)
+    return datetime.combine(local.date(), time(0), tzinfo=JST).astimezone(UTC)
 
 
 @dataclass

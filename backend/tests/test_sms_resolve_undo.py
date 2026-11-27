@@ -131,3 +131,27 @@ async def test_undo_not_after_the_day_ends(client, db, base, _clock) -> None:
     assert res.status_code == 409 and "元に戻せません" in res.json()["detail"]
     notice = await db.scalar(select(PatientWeekNotice).execution_options(populate_existing=True))
     assert notice.told_version == 2 and notice.last_channel == "phone"
+
+
+@pytest.mark.asyncio
+async def test_undo_works_early_morning_jst(client, db, base, _clock) -> None:
+    """日本時間の 0〜9 時 (UTC ではまだ前の日) に済ませたものも、その日のうちは戻せる.
+
+    DB とは UTC で比べる (SQLite は時差を落として持つ・PostgreSQL と同じ結果にする)。
+    """
+    # 11/26 8:00 JST = 11/25 23:00 UTC。
+    _clock["now"] = datetime(2026, 11, 25, 23, 0, tzinfo=UTC)
+    p = await _patient(db, "U-1", "見本 一郎")
+    await _told_with_event(db, p, [(date(2026, 12, 3), time(14))])
+    await _contact(db, p)
+    await _resolve(client, base, p)
+    (item,) = (await client.get(TODAY_LIST, headers=base["h"])).json()["items"]
+    assert item["patient_id"] == str(p.id) and item["version"] == 2
+    # 同じ日の 9:30 JST (UTC では日が替わった後) でも、まだ今日の分なので戻せる。
+    _clock["now"] = datetime(2026, 11, 26, 0, 30, tzinfo=UTC)  # 9:30 JST
+    res = await client.post(
+        UNDO,
+        json={"patient_id": str(p.id), "week_start": WEEK.isoformat(), "version": 2},
+        headers=base["h"],
+    )
+    assert res.status_code == 200, res.text
