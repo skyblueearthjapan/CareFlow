@@ -233,6 +233,77 @@ describe('お知らせの記録', () => {
     });
   });
 
+  it('届かなかった行に［もう一度送る］: 中身を確かめてから送り、送るのは印と件数だけ', async () => {
+    const base = (fetcher as Mock).getMockImplementation()!;
+    (fetcher as Mock).mockImplementation(async (path: string, init?: { method?: string }) => {
+      if (path === '/api/v1/sms/messages/m2/resend/preview') {
+        return {
+          message_id: 'm2',
+          kind: 'week',
+          week_start: '2026-11-30',
+          within_send_hours: true,
+          send_hours: '8:00〜20:00',
+          items: [
+            {
+              patient_ids: ['p1'],
+              patient_name: '見本 太郎',
+              body: '作り直した本文',
+              destinations: [
+                {
+                  contact_id: 'c1',
+                  relation: 'self',
+                  relation_label: 'ご本人',
+                  phone_last4: '0009',
+                },
+              ],
+              char_count: 20,
+              segments_est: 1,
+              message_count: 1,
+              est_yen: 11,
+              token: 'tok-r1',
+            },
+          ],
+          totals: { people: 1, messages: 1, segments: 1, yen: 11 },
+        };
+      }
+      if (path === '/api/v1/sms/messages/m2/resend') {
+        return { batch_id: 'b9', patient_count: 1, message_count: 1, segments_est_total: 1 };
+      }
+      if (path.startsWith('/api/v1/sms/messages/m2')) {
+        return { ...(await base(path, init)), resendable: true };
+      }
+      if (path.startsWith('/api/v1/sms/messages')) {
+        const list = await base(path, init);
+        return {
+          ...list,
+          items: list.items.map((it: { id: string }) =>
+            it.id === 'm2' ? { ...it, resendable: true } : it,
+          ),
+        };
+      }
+      return base(path, init);
+    });
+    renderPage();
+    fireEvent.click(await screen.findByTestId('sms-message-resend-m2'));
+    expect(screen.queryByTestId('sms-message-resend-m1')).toBeNull();
+    fireEvent.click(await screen.findByTestId('sms-resend-open'));
+    expect(await screen.findByTestId('sms-resend-body')).toHaveTextContent('作り直した本文');
+    const plan = screen.getByTestId('sms-resend-plan');
+    expect(plan).toHaveTextContent('末尾 0009');
+    expect(plan).toHaveTextContent('送ったあとは取り消せません');
+    expect(screen.getByTestId('sms-resend-confirm-yen')).toHaveTextContent('11 円');
+    fireEvent.click(screen.getByTestId('sms-resend-confirm-ok'));
+    await waitFor(() => expect(screen.getByTestId('sms-resend-done')).toBeInTheDocument());
+    const calls = (fetcher as Mock).mock.calls.filter(
+      (c) => c[0] === '/api/v1/sms/messages/m2/resend',
+    );
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse((calls[0]![1] as { body: string }).body)).toEqual({
+      tokens: { p1: 'tok-r1' },
+      expected_count: 1,
+    });
+  });
+
   it('管理者でなければダッシュボードへ戻し、記録は読まない', async () => {
     (useSession as Mock).mockReturnValue({
       data: { user: { role: 'staff' } },

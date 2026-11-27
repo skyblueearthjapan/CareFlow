@@ -47,7 +47,7 @@ from app.models.sms import SmsBatch, SmsMessage, SmsStatusEvent
 from app.models.user import User
 from app.services.contacts import RELATION_LABEL, db_error_label
 from app.services.sms import changes as sms_changes
-from app.services.sms import composer, delivery, labels, notices, reports
+from app.services.sms import composer, delivery, labels, notices, reports, resend
 from app.services.sms.provider import provider_ok, provider_setting
 
 logger = logging.getLogger(__name__)
@@ -220,6 +220,8 @@ class MessageOut(BaseModel):
     sent_at: datetime | None
     accepted_at: datetime | None
     status_decided_at: datetime | None
+    #: 記録の画面に［もう一度送る］を出す 1 通 (届かなかった・分からない・時間が過ぎたなど)。
+    resendable: bool = False
 
 
 class MessageList(BaseModel):
@@ -315,6 +317,7 @@ def _message_out(
         "sent_at": notices.aware(m.sent_at),
         "accepted_at": notices.aware(m.accepted_at),
         "status_decided_at": notices.aware(m.status_decided_at),
+        "resendable": resend.resendable(m),
     }
 
 
@@ -645,6 +648,146 @@ async def get_message(message_id: uuid.UUID, db: DbDep, _actor: AdminDep) -> Mes
             )  # type: ignore[arg-type]
             for e in events
         ],
+    )
+
+
+# ---------------------------------------------------------------------------
+# もう一度送る (golive 設計 §3-2 B)
+# ---------------------------------------------------------------------------
+
+
+class ResendItemOut(BaseModel):
+    patient_ids: list[uuid.UUID]
+    patient_name: str
+    body: str
+    destinations: list[DestinationOut]
+    char_count: int
+    segments_est: int
+    message_count: int
+    est_yen: int
+    #: 見た内容の印 (送るときに、この行の方全員の ID に付けて返す)。
+    token: str
+
+
+class ResendPreviewOut(BaseModel):
+    message_id: uuid.UUID
+    kind: str
+    week_start: date
+    within_send_hours: bool
+    send_hours: str
+    items: list[ResendItemOut]
+    totals: Totals
+
+
+class ResendRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tokens: dict[uuid.UUID, str]
+    #: 画面で確かめた通数。サーバーで数えた数と違えば 409。
+    expected_count: int = Field(ge=0)
+
+
+class ResendResultOut(BaseModel):
+    batch_id: uuid.UUID
+    patient_count: int
+    message_count: int
+    segments_est_total: int
+
+
+@router.post(
+    "/messages/{message_id}/resend/preview",
+    response_model=ResendPreviewOut,
+    summary="もう一度送る中身 (いまの送り先・いまの予定・admin only)",
+)
+async def resend_preview(message_id: uuid.UUID, db: DbDep, _actor: AdminDep) -> ResendPreviewOut:
+    await _require_enabled(db)
+    settings = get_settings()
+    now = notices._now()
+    try:
+        plan = await resend.plan_resend(db, message_id, now)
+    except notices.SmsNoticeError as exc:
+        raise _raise(exc) from None
+    items = [
+        ResendItemOut(
+            patient_ids=i.patient_ids,
+            patient_name=i.patient_name,
+            body=i.body,
+            destinations=[
+                DestinationOut(
+                    contact_id=d.contact_id,
+                    relation=d.relation,
+                    relation_label=d.relation_label,
+                    phone_last4=notices.mask_phone(d.phone) or "",
+                )
+                for d in i.destinations
+            ],
+            char_count=i.char_count,
+            segments_est=i.segments_est,
+            message_count=i.message_count,
+            est_yen=i.est_yen,
+            token=i.token,
+        )
+        for i in plan.items
+    ]
+    return ResendPreviewOut(
+        message_id=plan.message.id,
+        kind=plan.kind,
+        week_start=plan.week_start,
+        within_send_hours=notices.within_send_hours(now, settings.sms_send_hours),
+        send_hours=notices.send_hours_label(settings.sms_send_hours),
+        items=items,
+        totals=Totals(
+            people=sum(len(i.patient_ids) for i in plan.items),
+            messages=plan.message_count,
+            segments=sum(i.segments_est * i.message_count for i in plan.items),
+            yen=sum(i.est_yen for i in plan.items),
+        ),
+    )
+
+
+@router.post(
+    "/messages/{message_id}/resend",
+    response_model=ResendResultOut,
+    summary="届かなかったお知らせを、もう一度送る (admin only・旗 sms_notify)",
+)
+async def resend_message(
+    message_id: uuid.UUID,
+    payload: ResendRequest,
+    background: BackgroundTasks,
+    db: DbDep,
+    actor: AdminDep,
+) -> ResendResultOut:
+    await _require_enabled(db)
+    settings = get_settings()
+    now = notices._now()
+    if not notices.within_send_hours(now, settings.sms_send_hours):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, _outside_hours_message(settings.sms_send_hours)
+        )
+    try:
+        result = await resend.execute_resend(
+            db,
+            message_id=message_id,
+            tokens=payload.tokens,
+            expected_count=payload.expected_count,
+            user_id=actor.id,
+            now=now,
+        )
+        await db.commit()
+    except notices.SmsNoticeError as exc:
+        await db.rollback()
+        raise _raise(exc) from None
+    except IntegrityError as exc:
+        # 二度押し・同時の送信 (二重送信を防ぐ鍵・版の UNIQUE)。番号は出さない。
+        await db.rollback()
+        logger.info("sms resend conflict: %s", db_error_label(exc))
+        raise HTTPException(status.HTTP_409_CONFLICT, notices.CONFLICT_MESSAGE) from None
+    background.add_task(_run_send_due)
+    return ResendResultOut(
+        batch_id=result.batch_id,
+        patient_count=result.patient_count,
+        message_count=result.message_count,
+        segments_est_total=result.segments_est_total,
     )
 
 

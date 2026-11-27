@@ -5,6 +5,7 @@
  * 期間・状態・種類・キャリア・患者様で絞る (すべてサーバーで絞る・1 ページ 50 件)。
  * 状態の「届いていないもの」はサーバーへ `undelivered=true` で渡す。`status` はカンマで複数も渡せる。
  * 模擬の窓口 (provider=mock) の行には「模擬（実際には送っていません）」を添える (決まり §13-4)。
+ * 届かなかった行には［もう一度送る］(詳細を開き、中身を確かめてから送る・golive B)。
  */
 import { useState } from 'react';
 
@@ -250,6 +251,19 @@ export function SmsMessagesTab({
                       >
                         {SMS_MOCK_LABEL}
                       </span>
+                    ) : null}
+                    {m.resendable ? (
+                      <button
+                        type="button"
+                        className="ml-1 whitespace-nowrap rounded-md border border-brand-primary px-2 py-0.5 text-xs font-bold text-brand-primary hover:bg-bg-muted"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOpenId(m.id);
+                        }}
+                        data-testid={`sms-message-resend-${m.id}`}
+                      >
+                        もう一度送る
+                      </button>
                     ) : null}
                   </td>
                   <td className="px-3 py-2 text-right tnum">{m.split_num ?? m.segments_est}</td>

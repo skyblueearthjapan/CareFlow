@@ -9,6 +9,7 @@
  *   POST /api/v1/sms/changes/resolve        body {patient_id, week_start, channel, reason, note, change_token}
  *   GET  /api/v1/sms/batches
  *   GET  /api/v1/sms/messages, /api/v1/sms/messages/{id}
+ *   POST /api/v1/sms/messages/{id}/resend/preview, /api/v1/sms/messages/{id}/resend  body {tokens, expected_count}
  *   GET  /api/v1/sms/summary?month=, /api/v1/sms/summary/export?month= (xlsx)
  *   GET  /api/v1/sms/patients/summary?month=, /api/v1/sms/patients/{id}/recent?limit=
  *   GET  /api/v1/sms/numbers/attention
@@ -40,6 +41,8 @@ import {
   smsPatientSummarySchema,
   smsPendingListSchema,
   smsRecentSchema,
+  smsResendPlanSchema,
+  smsResendResultSchema,
   smsStatusSchema,
   smsSummarySchema,
   weekNoticePreviewSchema,
@@ -55,6 +58,9 @@ import {
   type SmsMessageList,
   type SmsPatientSummary,
   type SmsPendingList,
+  type SmsResendPlan,
+  type SmsResendRequest,
+  type SmsResendResult,
   type SmsStatus,
   type SmsSummary,
   type WeekNoticePreview,
@@ -294,6 +300,45 @@ export function useSmsMessageDetail(
         refreshToken,
       });
       return smsMessageDetailSchema.parse(raw);
+    },
+  });
+}
+
+/** もう一度送る中身 (いまの送り先・いまの予定でサーバーが作り直す・POST だが読むだけ)。 */
+export function useResendPreview(): UseMutationResult<SmsResendPlan, Error, string> {
+  const { data: session } = useSession();
+  const { accessToken, refreshToken } = authPair(session);
+  return useMutation<SmsResendPlan, Error, string>({
+    mutationFn: async (messageId) => {
+      const raw = await fetcher<unknown>(
+        `${BASE}/messages/${encodeURIComponent(messageId)}/resend/preview`,
+        { method: 'POST', accessToken, refreshToken },
+      );
+      return smsResendPlanSchema.parse(raw);
+    },
+  });
+}
+
+/** 届かなかった 1 通を、もう一度送る (送るのは見た中身の印と件数だけ)。 */
+export function useResendSmsMessage(): UseMutationResult<
+  SmsResendResult,
+  Error,
+  { messageId: string; body: SmsResendRequest }
+> {
+  const qc = useQueryClient();
+  const { data: session } = useSession();
+  const { accessToken, refreshToken } = authPair(session);
+  return useMutation<SmsResendResult, Error, { messageId: string; body: SmsResendRequest }>({
+    mutationKey: [...SMS_SEND_MUTATION_KEY, 'resend'],
+    mutationFn: async ({ messageId, body }) => {
+      const raw = await fetcher<unknown>(
+        `${BASE}/messages/${encodeURIComponent(messageId)}/resend`,
+        { method: 'POST', body: JSON.stringify(body), accessToken, refreshToken },
+      );
+      return smsResendResultSchema.parse(raw);
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: SMS_KEY });
     },
   });
 }

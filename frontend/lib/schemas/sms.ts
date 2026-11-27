@@ -245,6 +245,12 @@ export const smsMessageSchema = z.object({
   sent_at: strOrNull(),
   accepted_at: strOrNull(),
   status_decided_at: strOrNull(),
+  /** ［もう一度送る］を出す 1 通 (届かなかった・分からない・時間が過ぎたなど)。 */
+  resendable: z
+    .boolean()
+    .nullish()
+    .catch(false)
+    .transform((v) => v ?? false),
 });
 export type SmsMessage = z.infer<typeof smsMessageSchema>;
 
@@ -276,6 +282,49 @@ export const smsMessageDetailSchema = smsMessageSchema.extend({
   events: arr(smsStatusEventSchema),
 });
 export type SmsMessageDetail = z.infer<typeof smsMessageDetailSchema>;
+
+// ─── POST /sms/messages/{id}/resend/preview・/resend (golive B) ────────────
+
+export const smsResendPlanSchema = z.object({
+  message_id: z.string(),
+  kind: z.string(),
+  week_start: z.string(),
+  within_send_hours: z.boolean(),
+  send_hours: str(),
+  items: arr(
+    z.object({
+      patient_ids: z.array(z.string()),
+      patient_name: str(),
+      body: str(),
+      destinations: arr(smsDestinationSchema),
+      char_count: num0(),
+      segments_est: num0(),
+      message_count: num0(),
+      est_yen: num0(),
+      token: z.string(),
+    }),
+  ),
+  totals: z.object({
+    people: num0(),
+    messages: num0(),
+    segments: num0(),
+    yen: num0(),
+  }),
+});
+export type SmsResendPlan = z.infer<typeof smsResendPlanSchema>;
+
+export interface SmsResendRequest {
+  tokens: Record<string, string>;
+  expected_count: number;
+}
+
+export const smsResendResultSchema = z.object({
+  batch_id: z.string(),
+  patient_count: z.number().int(),
+  message_count: z.number().int(),
+  segments_est_total: z.number().int(),
+});
+export type SmsResendResult = z.infer<typeof smsResendResultSchema>;
 
 export interface SmsMessageFilter {
   date_from?: string;

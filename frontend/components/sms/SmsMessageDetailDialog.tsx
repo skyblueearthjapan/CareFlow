@@ -4,6 +4,7 @@
  * お知らせの記録 — 1 通の詳細 (設計 §5-4 の 1)。
  * 本文・経過 (受け付けた → 届いた)・届かなかった理由・KDDI へ問い合わせるときの番号・番号の全桁。
  * 管理者だけの画面。中身はその場で見せるだけで、どこにも保存しない。
+ * 届かなかった 1 通には［もう一度送る］を出す (golive B・SmsResendPanel)。
  */
 import type { ReactNode } from 'react';
 
@@ -16,6 +17,8 @@ import {
 } from '@/components/ui/dialog';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { useSmsMessageDetail } from '@/lib/queries/sms';
+
+import { SmsResendPanel } from './SmsResendPanel';
 
 import {
   SMS_MOCK_LABEL,
@@ -105,6 +108,8 @@ export function SmsMessageDetailDialog({ messageId, onClose }: SmsMessageDetailD
                 </span>
               </Row>
             </dl>
+
+            {m.resendable ? <SmsResendPanel key={m.id} messageId={m.id} /> : null}
 
             <section className="space-y-1">
               <h3 className="text-base font-bold text-text-primary">本文</h3>
