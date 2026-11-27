@@ -34,7 +34,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Final
 
 from sqlalchemy import or_, select
@@ -64,6 +64,7 @@ from app.services.sms.notices import (
     admin_users,
     aware,
     body_reason,
+    build_week_preview,
     bump_notice_version,
     classify_destinations,
     clear_pending,
@@ -894,10 +895,80 @@ async def run_detect(db: AsyncSession, now: datetime) -> dict[str, Any]:
                 p.notice.last_bell_at = now
                 p.notice.bell_count = (p.notice.bell_count or 0) + 1
 
+    reminded = await remind_week_notice(db, now)
     await db.commit()
     return {
         "pending": len(pendings),
         "urgent": sum(1 for p in pendings if p.urgent),
         "new": new,
         "bells": bells,
+        "week_reminder": reminded,
     }
+
+
+# ---------------------------------------------------------------------------
+# 「来週のお知らせがまだ送られていません」のベル (golive 設計 §3-2 E)
+# ---------------------------------------------------------------------------
+
+NOTIFY_WEEK_REMINDER: Final = "sms_week_reminder"
+_WEEKDAYS: Final = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
+
+
+def parse_week_reminder(spec: str | None) -> tuple[int, time] | None:
+    """``"fri 15:00"`` → (4, 15:00)。空・形が違えば None (ベルを出さない)."""
+    parts = (spec or "").strip().lower().split()
+    if len(parts) != 2 or parts[0][:3] not in _WEEKDAYS:
+        return None
+    try:
+        hh, mm = (int(x) for x in parts[1].split(":"))
+        return _WEEKDAYS[parts[0][:3]], time(hh, mm)
+    except ValueError:
+        return None
+
+
+def week_reminder_window(now: datetime, spec: str | None) -> tuple[datetime, date] | None:
+    """いまがベルを出す間 (決めた曜日・時刻から、次の週の月曜 0 時の前まで) なら、
+    (決めた時刻, お知らせする週の月曜) を返す."""
+    rule = parse_week_reminder(spec)
+    if rule is None:
+        return None
+    weekday, at = rule
+    local = now.astimezone(JST)
+    day = local.date() - timedelta(days=(local.weekday() - weekday) % 7)
+    trigger = datetime.combine(day, at, tzinfo=JST)
+    target = day + timedelta(days=7 - day.weekday())
+    if not (trigger <= local < datetime.combine(target, time(0), tzinfo=JST)):
+        return None
+    return trigger, target
+
+
+async def remind_week_notice(db: AsyncSession, now: datetime) -> int:
+    """決めた曜日・時刻を過ぎても、来週のお知らせを既定で送る方が残っていれば、ベルを 1 回.
+
+    同じ週には 1 回だけ (決めた時刻より後に同じベルを出していれば出さない)。
+    数えるのは、来週の一覧で既定で印が付く方 (まだ送っていない・変わった・届いていない)。
+    出したら 1、出さなければ 0 (commit しない)。旗は cron の口で確かめる。
+    """
+    window = week_reminder_window(now, get_settings().sms_week_reminder)
+    if window is None:
+        return 0
+    trigger, target = window
+    # DB の時刻は UTC で比べる (SQLite は時差を落として持つ)。
+    if await last_bell_at(db, NOTIFY_WEEK_REMINDER, trigger.astimezone(UTC)) is not None:
+        return 0
+    try:
+        pv = await build_week_preview(db, target, now)
+    except SmsNoticeError:
+        return 0  # 事業所の情報が無いなど (一覧を作れない)。
+    people = pv.totals()["people"]
+    if people == 0:
+        return 0
+    await add_bell(
+        db,
+        type_=NOTIFY_WEEK_REMINDER,
+        title=f"来週のお知らせがまだ送られていません（{people} 名）",
+        body="［予定のお知らせ］の［週のお知らせ］で、来週の分を確かめて送ってください。",
+        now=now,
+        href=(f"/schedule?unit=staff&day=week&view=timeline&week={target.isoformat()}&sms=week"),
+    )
+    return 1

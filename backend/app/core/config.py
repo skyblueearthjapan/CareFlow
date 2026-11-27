@@ -166,6 +166,9 @@ class Settings(BaseSettings):
     sms_station_short_name: str = Field(default="")
     # 送ってよい時間帯 (日本時間・"HH:MM-HH:MM"・終わりの時刻は含まない)。
     sms_send_hours: str = Field(default="08:00-20:00")
+    # 「来週のお知らせがまだ送られていません」のベルを出す曜日と時刻 (日本時間・"fri 15:00")。
+    # 空なら出さない。変更の検知の cron (5 分おき) の中で見る (golive 設計 §3-2 E)。
+    sms_week_reminder: str = Field(default="fri 15:00")
 
     @field_validator("cors_origins")
     @classmethod

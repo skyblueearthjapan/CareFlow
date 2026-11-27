@@ -102,6 +102,20 @@ export function smsHrefFromNotice(n: {
   return href;
 }
 
+/** 「来週のお知らせがまだ送られていません」のベル (golive E・backend changes.remind_week_notice)。 */
+export const SMS_WEEK_REMINDER_TYPE = 'sms_week_reminder';
+
+/** SMS のベルのリンクの言葉。 */
+export function smsNoticeLinkLabel(n: {
+  type: string;
+  data?: Record<string, unknown> | null;
+}): string {
+  if (n.type === SMS_WEEK_REMINDER_TYPE) return '来週のお知らせを開く';
+  return smsHrefFromNotice(n)?.startsWith('/schedule')
+    ? '予定のお知らせを開く'
+    : 'お知らせの記録を開く';
+}
+
 interface HeaderProps {
   title?: string;
   onToggleSidebar: () => void;
@@ -253,9 +267,7 @@ function NotificationButton() {
                       data-testid={`notification-open-sms-${n.id}`}
                       className="mt-1 inline-flex items-center px-2 text-xs font-medium text-brand-primary underline-offset-2 hover:underline"
                     >
-                      {smsHrefFromNotice(n)?.startsWith('/schedule')
-                        ? '予定のお知らせを開く'
-                        : 'お知らせの記録を開く'}
+                      {smsNoticeLinkLabel(n)}
                     </Link>
                   )}
                 </li>

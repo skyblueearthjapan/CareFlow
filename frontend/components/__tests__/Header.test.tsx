@@ -35,6 +35,7 @@ import {
   leaveSheetHrefFromNotice,
   scheduleWeekHrefFromNotice,
   smsHrefFromNotice,
+  smsNoticeLinkLabel,
 } from '../Header';
 
 function setRole(role: 'admin' | 'manager' | 'staff') {
@@ -241,6 +242,23 @@ describe('smsHrefFromNotice (SMS のお知らせのベル)', () => {
     ).toBe('/schedule?sms=changes');
     expect(smsHrefFromNotice({ type: 'sms_delivery_failed', data: { href: '/sms-notices' } })).toBe(
       '/sms-notices',
+    );
+  });
+
+  it('来週のお知らせのベルは、来週の［週のお知らせ］を開く', () => {
+    const n = {
+      type: 'sms_week_reminder',
+      data: { href: '/schedule?unit=staff&day=week&view=timeline&week=2026-11-30&sms=week' },
+    };
+    expect(smsHrefFromNotice(n)).toBe(
+      '/schedule?unit=staff&day=week&view=timeline&week=2026-11-30&sms=week',
+    );
+    expect(smsNoticeLinkLabel(n)).toBe('来週のお知らせを開く');
+    expect(
+      smsNoticeLinkLabel({ type: 'sms_change_pending', data: { href: '/schedule?sms=changes' } }),
+    ).toBe('予定のお知らせを開く');
+    expect(smsNoticeLinkLabel({ type: 'sms_unsent', data: { href: '/sms-notices' } })).toBe(
+      'お知らせの記録を開く',
     );
   });
 
