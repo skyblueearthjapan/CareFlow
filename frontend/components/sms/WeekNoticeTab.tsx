@@ -5,6 +5,8 @@
  *
  * - 一覧はサーバーが作る (preview)。1 行 = 患者様 1 名。既定で全員に印、「送信済み」の方だけ外す。
  * - ［全員に印を付ける］［印を全部外す］は、選べる行 (送っている途中でない方) だけを変える (golive F)。
+ *   ［全員に印を付ける］は既定と同じく「送信済み (同じ内容をお伝え済み)」の方には付けない
+ *   (送信済みの方へもう一度送るときは、その行の印を 1 つずつ付ける)。
  * - 同じ番号へ送る方々は 1 行 (1 通) にまとまる。印はまとめて付け外しし、送るときは全員の ID に
  *   その行の印 (token) を付けて渡す (golive 設計 §3-2 A)。
  * - 「送っている途中」の方は選べず、送る中身にも入れない。「前回は届いていません」の方は既定で印を付け、
@@ -57,6 +59,10 @@ function selectable(row: WeekNoticeRow): boolean {
 function defaultChecked(row: WeekNoticeRow): boolean {
   return selectable(row) && row.state !== 'already_sent_same';
 }
+
+/** 行の人数 (まとめた行は宛てた方全員)。 */
+const peopleOf = (rows: ReadonlyArray<WeekNoticeRow>) =>
+  rows.reduce((s, r) => s + weekRowPatientIds(r).length, 0);
 
 const visitsText = (visits: ReadonlyArray<{ date: string; start: string }>) =>
   visits.map((v) => `${formatYmdShort(v.date)}${formatHm(v.start)}`).join('、');
@@ -127,7 +133,7 @@ export function WeekNoticeTab({
   };
   const selected = rows.filter(isChecked);
   const totals: Totals = {
-    people: selected.reduce((s, r) => s + weekRowPatientIds(r).length, 0),
+    people: peopleOf(selected),
     messages: selected.reduce((s, r) => s + r.message_count, 0),
     segments: selected.reduce((s, r) => s + r.segments_est * r.message_count, 0),
     yen: selected.reduce((s, r) => s + r.est_yen, 0),
@@ -162,11 +168,16 @@ export function WeekNoticeTab({
     setSnapshot(null);
   };
 
-  /** 選べる行 (送っている途中でない方) すべてに、印を付ける／外す。 */
+  /**
+   * 選べる行 (送っている途中でない方) に、印を付ける／外す。
+   * 付けるときは既定で印の付く方だけ (送信済みの方は外したまま・人が付けた印はそのまま)。
+   */
   const setAll = (value: boolean) => {
     freezeKnown();
     const next: Record<string, boolean> = {};
-    for (const r of rows) if (selectable(r)) next[r.patient_id] = value;
+    for (const r of rows) {
+      if (value ? defaultChecked(r) : selectable(r)) next[r.patient_id] = value;
+    }
     setOverrides((prev) => ({ ...prev, ...next }));
     setSnapshot(null);
   };
@@ -185,8 +196,9 @@ export function WeekNoticeTab({
       patientIds: selected.flatMap(weekRowPatientIds),
       tokens,
       totals,
-      resendCount: selected.filter((r) => r.state === 'already_sent_same').length,
-      notDeliveredCount: selected.filter((r) => r.state === 'not_delivered').length,
+      // 人数で数える (まとめた行は宛てた方全員)。
+      resendCount: peopleOf(selected.filter((r) => r.state === 'already_sent_same')),
+      notDeliveredCount: peopleOf(selected.filter((r) => r.state === 'not_delivered')),
       dataUpdatedAt: preview.dataUpdatedAt,
     });
   };

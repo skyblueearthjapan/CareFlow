@@ -416,10 +416,17 @@ describe('週のお知らせ', () => {
     openWeek();
     await screen.findByTestId('sms-week-tab');
     const box = (name: string) => screen.getByRole('checkbox', { name: `${name} 様に送る` });
+    fireEvent.click(screen.getByTestId('sms-week-uncheck-all'));
     fireEvent.click(screen.getByTestId('sms-week-check-all'));
     expect(box('見本 太郎')).toBeChecked();
-    expect(box('送済 次郎')).toBeChecked();
+    expect(box('試験 花子')).toBeChecked();
+    expect(box('送済 次郎')).not.toBeChecked(); // 送信済み (同じ内容をお伝え済み) には付けない
     expect(box('新規 五郎')).not.toBeChecked(); // 送っている途中は選べない
+    expect(screen.getByTestId('sms-week-totals')).toHaveTextContent('送る方 2 名・3 件');
+    // 人が付けた送信済みの方の印は、［全員に印を付ける］でもそのまま。
+    fireEvent.click(box('送済 次郎'));
+    fireEvent.click(screen.getByTestId('sms-week-check-all'));
+    expect(box('送済 次郎')).toBeChecked();
     expect(screen.getByTestId('sms-week-totals')).toHaveTextContent('送る方 3 名・4 件');
     fireEvent.click(screen.getByTestId('sms-week-uncheck-all'));
     expect(box('見本 太郎')).not.toBeChecked();
@@ -645,6 +652,49 @@ describe('送るときの守り', () => {
     expect(screen.getByTestId('sms-week-confirm-back')).toHaveFocus();
     expect(screen.getByTestId('sms-week-confirm-resend')).toHaveTextContent(
       '送信済みの方を 1 名ふくみます（もう一度送ります）',
+    );
+  });
+
+  it('送信済みの方の人数は、まとめた行の全員で数える', async () => {
+    const sentGroup = {
+      patient_id: P1,
+      patient_name: '増島 英子・増島 梨紗',
+      patient_ids: [P1, P5],
+      members: [
+        {
+          patient_id: P1,
+          patient_name: '増島 英子',
+          state: 'already_sent_same',
+          visits: [{ date: '2026-12-08', start: '10:00' }],
+        },
+        {
+          patient_id: P5,
+          patient_name: '増島 梨紗',
+          state: 'already_sent_same',
+          visits: [{ date: '2026-12-09', start: '14:00' }],
+        },
+      ],
+      surname: '',
+      state: 'already_sent_same',
+      destinations: [dest('0001', 'ご家族')],
+      visits: [],
+      body: '見本 です。増島 英子様・増島 梨紗様の来週のご訪問予定をお知らせします。',
+      char_count: 90,
+      segments_est: 2,
+      message_count: 1,
+      est_yen: 22,
+      token: 'tok-g1',
+    };
+    handler = route({
+      '/api/v1/sms/week-notices/preview': () =>
+        preview({ rows: [sentGroup], not_sendable: [], totals: { people: 0, messages: 0 } }),
+    });
+    openWeek();
+    await screen.findByTestId('sms-week-tab');
+    fireEvent.click(screen.getByRole('checkbox', { name: '増島 英子 様・増島 梨紗 様に送る' }));
+    fireEvent.click(screen.getByTestId('sms-week-send'));
+    expect(screen.getByTestId('sms-week-confirm-resend')).toHaveTextContent(
+      '送信済みの方を 2 名ふくみます（もう一度送ります）',
     );
   });
 
