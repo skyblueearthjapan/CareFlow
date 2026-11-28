@@ -34,8 +34,9 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select
@@ -86,6 +87,9 @@ DAY_KM_CAUTION = 28.0
 DAY_KM_HEAVY = 36.0
 #: 「近所の連続」とみなす訪問間の区間の長さ (km 未満)。
 SHORT_LEG_KM = 1.0
+#: 持ち主でなく一緒に回った訪問の区分 (``DayVisit.companion``)。
+COMPANION_PAIR = "pair"  # 2 名訪問の 2 人目 (secondary_staff_id)・カイポケの「複」
+COMPANION_TRAINEE = "trainee"  # 新人の同行 (同行リンク・メンター)
 
 LatLng = tuple[float, float]
 
@@ -175,6 +179,9 @@ class DayVisit:
     departure_at: datetime | None = None
     #: 利用者の主の拠点 (``patients.primary_office_id``)。拠点の外の割合に使う。
     patient_office_id: UUID | None = None
+    #: 持ち主でなく一緒に回った訪問の区分。``"pair"`` = 2 名訪問の 2 人目 (複)・
+    #: ``"trainee"`` = 新人の同行 (同行リンク・メンター)。持ち主の訪問は None。
+    companion: str | None = None
 
 
 @dataclass
@@ -202,6 +209,9 @@ class DaySummary:
     #: 利用者と職員の拠点が両方わかる訪問の数と、そのうち拠点が違う数。
     office_known: int = 0
     outside: int = 0
+    #: うち 2 名訪問の 2 人目 (複)・新人の同行の件数。
+    pair_visits: int = 0
+    trainee_visits: int = 0
 
 
 def summarize_day(
@@ -281,6 +291,8 @@ def summarize_day(
         short_legs=short_legs,
         office_known=len(known),
         outside=sum(1 for v in known if v.patient_office_id != office_id),
+        pair_visits=sum(1 for v in vs if v.companion == COMPANION_PAIR),
+        trainee_visits=sum(1 for v in vs if v.companion == COMPANION_TRAINEE),
     )
 
 
@@ -332,6 +344,8 @@ def metrics_of(days: list[DaySummary]) -> PerformanceMetrics:
         short_leg_ratio=_r(
             _div(sum(d.short_legs for d in days), sum(d.between_legs for d in days)), 3
         ),
+        pair_visits=sum(d.pair_visits for d in days),
+        trainee_visits=sum(d.trainee_visits for d in days),
     )
 
 
@@ -354,14 +368,18 @@ def team_metrics_of(people: list[PerformanceMetrics], days: list[DaySummary]) ->
     """チーム平均 = 訪問のあった人の平均 (§3)。いちばん遠いお宅の最大と、線を超えた日数は
     全員の日から出す (最大・合計)。
 
-    件数・日数などの数は合計。実績の平均だけは、1 人ずつの平均 (5 件未満は出ない) を
-    並べると記録の多い人に偏らないため、全員の揃った訪問を合わせて 5 件以上のとき出す。
+    件数・日数などの数は合計。``days`` は持ち主の訪問だけの日 (2 名訪問・新人の同行を
+    二重に数えないため・1 回 = 1 件)。``people`` は個人の数 (複・新人の同行を含む) で、
+    1 日あたりなどの平均はこちらから出す。実績の平均だけは、1 人ずつの平均 (5 件未満は
+    出ない) を並べると記録の多い人に偏らないため、全員の揃った訪問を合わせて 5 件以上のとき出す。
     """
     active = [m for m in people if m.visits > 0]
     base = metrics_of(days).model_copy(
         update={
             "accompany_days": sum(m.accompany_days for m in people),
             "accompany_visits": sum(m.accompany_visits for m in people),
+            "pair_visits": sum(m.pair_visits for m in people),
+            "trainee_visits": sum(m.trainee_visits for m in people),
         }
     )
     values: dict[str, float | None] = {}
@@ -406,6 +424,9 @@ class StaffDays:
     events_by_day: dict[tuple[UUID, date], list[tuple[int, int]]]
     #: 職員 → 同行した日 → 件数 (副担当・メンター・同行リンク。持ち主本人は除く)。
     accompany: dict[UUID, dict[date, int]]
+    #: 職員 → 日 → 一緒に回った訪問 (``companion`` 付き)。``days_of(with_companions=True)``
+    #: のときだけ個人の数に入れる (ダッシュボード・松岡さん 2026-11-28)。
+    companion_by_staff_day: dict[UUID, dict[date, list[DayVisit]]] = field(default_factory=dict)
 
     def staff_ids(self) -> set[UUID]:
         """訪問か同行が 1 件以上ある職員。"""
@@ -415,10 +436,20 @@ class StaffDays:
         staff = self.staff_by_id[sid]
         return self.office_by_id.get(staff.primary_office_id) if staff.primary_office_id else None
 
-    def days_of(self, sid: UUID) -> list[DaySummary]:
-        """1 人の日ごとの集計 (件数・距離・1 日の内訳)。日付順。"""
+    def days_of(self, sid: UUID, *, with_companions: bool = False) -> list[DaySummary]:
+        """1 人の日ごとの集計 (件数・距離・1 日の内訳)。日付順。
+
+        ``with_companions`` = 2 名訪問の 2 人目 (複)・新人の同行も、その人の訪問として数える
+        (件数・出勤日数・時間・距離。内訳は ``pair_visits`` / ``trainee_visits``)。
+        """
         office = self.office_of(sid)
         office_point = _point(office.lat, office.lng) if office is not None else None
+        by_day: dict[date, list[DayVisit]] = {
+            d: list(vs) for d, vs in self.by_staff_day.get(sid, {}).items()
+        }
+        if with_companions:
+            for d, vs in self.companion_by_staff_day.get(sid, {}).items():
+                by_day.setdefault(d, []).extend(vs)
         return [
             summarize_day(
                 d,
@@ -428,7 +459,8 @@ class StaffDays:
                 self.speed_kmh,
                 office_id=office.id if office is not None else None,
             )
-            for d, vs in sorted(self.by_staff_day.get(sid, {}).items())
+            for d, vs in sorted(by_day.items())
+            if vs
         ]
 
     def sort_key(self, sid: UUID) -> tuple:
@@ -522,12 +554,20 @@ async def load_staff_days(
     # 持ち主本人は除く。件数・出勤日数・距離・時間には入れず、別に数える。
     accompaniment_by_visit = await resolve_accompaniment_by_visit(db, list(visit_rows))  # type: ignore[arg-type]
     companions: list[tuple[UUID, date]] = []
+    # (職員, 訪問の行, 区分)。2 人目 (secondary) は「複」、それ以外 (メンター・同行リンク) は
+    # 新人の同行。
+    companion_rows: list[tuple[UUID, Any, str]] = []
     for owner, r in owned_all:
         ids = {r.secondary_staff_id, r.mentor_staff_id}
         ids.update(e.staff_id for e in accompaniment_by_visit.get(r.id, []))
         ids.discard(None)
         ids.discard(owner)
         companions.extend((sid, r.visit_date) for sid in ids if sid is not None)
+        for sid in ids:
+            if sid is None:
+                continue
+            kind = COMPANION_PAIR if sid == r.secondary_staff_id else COMPANION_TRAINEE
+            companion_rows.append((sid, r, kind))
 
     staff_by_id: dict[UUID, Staff] = {}
     staff_ids = {sid for sid, _ in owned} | {sid for sid, _ in companions}
@@ -543,11 +583,14 @@ async def load_staff_days(
     for sid, d in companions:
         if sid in staff_by_id:
             accompany[sid][d] += 1
+    companion_rows = [(sid, r, kind) for sid, r, kind in companion_rows if sid in staff_by_id]
 
     offices = (await db.scalars(select(Office))).all()
     office_by_id = {o.id: o for o in offices}
 
-    actuals = await load_actuals(db, [r.id for _, r in owned])
+    actuals = await load_actuals(
+        db, list(dict.fromkeys([r.id for _, r in owned] + [r.id for _, r, _ in companion_rows]))
+    )
 
     # 休みの正典: 週だけの休み (staff_weekly_overrides) → 無ければ週間シフトの休み
     # (staff_shifts.is_on = False)。``staff_event_defaults._load_off_keys`` と同じ正典で、
@@ -628,9 +671,7 @@ async def load_staff_days(
                     )
                 d += timedelta(days=1)
 
-    # 職員 × 日 → 訪問。
-    by_staff_day: dict[UUID, dict[date, list[DayVisit]]] = defaultdict(lambda: defaultdict(list))
-    for sid, r in owned:
+    def day_visit(r: Any, companion: str | None = None) -> DayVisit:
         a = actuals.get(r.id)
         actual_min: int | None = None
         arrival_only = False
@@ -640,21 +681,30 @@ async def load_staff_days(
                 actual_min = stay_minutes(a.arrival.at, a.departure.at)
             else:
                 arrival_only = True
-        by_staff_day[sid][r.visit_date].append(
-            DayVisit(
-                start=_minute_of_day(r.start_time),
-                end=_minute_of_day(r.end_time),
-                patient_id=r.patient_id,
-                point=_point(r.lat, r.lng),
-                actual_min=actual_min,
-                arrival_only=arrival_only,
-                no_show=no_show,
-                visit_id=r.id,
-                arrival_at=a.arrival.at if a is not None and a.arrival is not None else None,
-                departure_at=a.departure.at if a is not None and a.departure is not None else None,
-                patient_office_id=r.patient_office_id,
-            )
+        return DayVisit(
+            start=_minute_of_day(r.start_time),
+            end=_minute_of_day(r.end_time),
+            patient_id=r.patient_id,
+            point=_point(r.lat, r.lng),
+            actual_min=actual_min,
+            arrival_only=arrival_only,
+            no_show=no_show,
+            visit_id=r.id,
+            arrival_at=a.arrival.at if a is not None and a.arrival is not None else None,
+            departure_at=a.departure.at if a is not None and a.departure is not None else None,
+            patient_office_id=r.patient_office_id,
+            companion=companion,
         )
+
+    # 職員 × 日 → 訪問 (持ち主) と、一緒に回った訪問。
+    by_staff_day: dict[UUID, dict[date, list[DayVisit]]] = defaultdict(lambda: defaultdict(list))
+    for sid, r in owned:
+        by_staff_day[sid][r.visit_date].append(day_visit(r))
+    companion_by_staff_day: dict[UUID, dict[date, list[DayVisit]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for sid, r, kind in companion_rows:
+        companion_by_staff_day[sid][r.visit_date].append(day_visit(r, kind))
 
     return StaffDays(
         speed_kmh=speed,
@@ -664,6 +714,7 @@ async def load_staff_days(
         by_staff_day=by_staff_day,
         events_by_day=events_by_day,
         accompany=accompany,
+        companion_by_staff_day=companion_by_staff_day,
     )
 
 
@@ -679,6 +730,7 @@ async def build_staff_performance(
     speed = data.speed_kmh
     offices = data.offices
     weeks = week_ranges(date_from, date_to)
+    # チームの合計に使う、持ち主の訪問だけの日 (1 回 = 1 件)。
     all_days: list[DaySummary] = []
     rows: list[tuple[tuple, StaffPerformanceRow, list[DaySummary]]] = []
 
@@ -686,8 +738,9 @@ async def build_staff_performance(
         staff = data.staff_by_id[sid]
         office = data.office_of(sid)
         acc = data.accompany.get(sid, {})
-        days = data.days_of(sid)
-        all_days.extend(days)
+        # 個人の数は 2 名訪問の 2 人目 (複)・新人の同行を含む (松岡さん 2026-11-28)。
+        days = data.days_of(sid, with_companions=True)
+        all_days.extend(data.days_of(sid))
         rows.append(
             (
                 data.sort_key(sid),
@@ -745,6 +798,8 @@ async def build_staff_performance(
 
 
 __all__ = [
+    "COMPANION_PAIR",
+    "COMPANION_TRAINEE",
     "DAY_KM_CAUTION",
     "DAY_KM_HEAVY",
     "DAY_KM_TARGET",

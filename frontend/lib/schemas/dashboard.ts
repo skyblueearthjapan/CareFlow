@@ -31,6 +31,9 @@ export const performanceMetricsSchema = z.object({
   /** 同行した日数・件数 (副担当・メンター・同行リンク。訪問件数・出勤日数には入れない)。 */
   accompany_days: z.number().default(0),
   accompany_visits: z.number().default(0),
+  /** 訪問件数のうち 2 名訪問の 2 人目 (複)・新人の同行の件数 (個人の件数に入れている)。 */
+  pair_visits: z.number().default(0),
+  trainee_visits: z.number().default(0),
   /** 1 日の距離が注意の線・多いの線 (distance_lines) を超えた日数。 */
   days_over_caution: z.number().default(0),
   days_over_heavy: z.number().default(0),

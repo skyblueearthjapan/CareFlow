@@ -184,7 +184,7 @@ export function StaffPerformanceSection({ opsSummary }: StaffPerformanceSectionP
             team
               ? `${team.staff_count ?? 0} 人・のべ ${team.days} 日${
                   team.no_show_count > 0 ? `・うち不在 ${team.no_show_count} 件` : ''
-                }（2 名訪問はそれぞれに数えます）`
+                }（2 名訪問・新人の同行も 1 件と数えます）`
               : undefined
           }
         />

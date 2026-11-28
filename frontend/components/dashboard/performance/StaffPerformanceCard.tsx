@@ -62,6 +62,17 @@ export const KM_LEVEL_CLASS: Record<KmLevel, string> = {
   heavy: 'border-border-error bg-error-bg text-error',
 };
 
+/**
+ * 訪問件数のうち、持ち主でなく一緒に回った訪問の内訳 (松岡さん 2026-11-28)。
+ * 「うち 複 1 件・新人の同行 2 件」。どちらも 0 なら空。
+ */
+export function companionText(m: PerformanceMetrics): string {
+  const parts: string[] = [];
+  if (m.pair_visits > 0) parts.push(`複 ${m.pair_visits} 件`);
+  if (m.trainee_visits > 0) parts.push(`新人の同行 ${m.trainee_visits} 件`);
+  return parts.length > 0 ? `うち ${parts.join('・')}` : '';
+}
+
 /** 割合 (0〜1) → 「12%」。null は「—」。 */
 export function pct(ratio: number | null | undefined): string {
   return ratio == null ? '—' : `${Math.round(ratio * 100)}%`;
@@ -177,9 +188,9 @@ export function StaffPerformanceCard({
         ))}
         <Tag>出勤 {m.days} 日</Tag>
       </div>
-      {m.accompany_visits > 0 ? (
+      {companionText(m) ? (
         <p className="mt-1 text-xs tnum text-text-secondary" data-testid="perf-accompany">
-          同行 {m.accompany_days} 日・{m.accompany_visits} 件（訪問件数には入れていません）
+          訪問 {m.visits} 件の{companionText(m)}（2 名訪問の 2 人目と新人の同行も数えています）
         </p>
       ) : null}
       <div className="my-2.5 grid grid-cols-2 gap-2">

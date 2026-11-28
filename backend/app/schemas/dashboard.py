@@ -100,6 +100,16 @@ class PerformanceMetrics(BaseModel):
         description="同行した日数 (副担当・メンター・同行リンク。件数・出勤日数には入れない)",
     )
     accompany_visits: int = Field(0, ge=0, description="同行した訪問の件数")
+    pair_visits: int = Field(
+        0,
+        ge=0,
+        description="訪問件数のうち 2 名訪問の 2 人目 (複) の件数 (ダッシュボードの個人の数)",
+    )
+    trainee_visits: int = Field(
+        0,
+        ge=0,
+        description="訪問件数のうち新人の同行 (同行リンク・メンター) の件数 (ダッシュボードの個人の数)",
+    )
     days_over_caution: int = Field(
         0, ge=0, description="1 日の距離が注意の線 (distance_lines.caution_km) を超えた日数"
     )

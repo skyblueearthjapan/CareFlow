@@ -660,8 +660,9 @@ async def test_from_and_to_go_together(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_accompaniment_is_counted_separately(client, db) -> None:
-    """同行 (同行リンク・副担当) は別に数え、訪問件数・出勤日数・距離には入れない。取消は除く。"""
+async def test_companions_count_in_personal_visits(client, db) -> None:
+    """2 名訪問の 2 人目 (複)・新人の同行は、個人の件数・出勤日数・距離に入れる
+    (松岡さん 2026-11-28)。総件数は 1 回 = 1 件のまま。取消・削除は除く。"""
     from app.models.accompaniment import Accompaniment
 
     office = await _office(db)
@@ -683,16 +684,24 @@ async def test_accompaniment_is_counted_separately(client, db) -> None:
     body = await _get(client, await _admin(db), MON, tue)
     t = _row(body, trainee)["period"]
     assert (t["accompany_days"], t["accompany_visits"]) == (2, 3)
-    # 訪問件数・出勤日数・距離・1 日あたりには入れない。
-    assert (t["visits"], t["days"], t["km_total"], t["per_day"]) == (0, 0, 0.0, None)
-    assert [(w["accompany_days"], w["accompany_visits"]) for w in _row(body, trainee)["weeks"]] == [
-        (2, 3)
-    ]
+    # 個人の件数・出勤日数・1 日あたりに入れ、内訳 (複 = 2 人目・新人の同行) を返す。
+    assert (t["visits"], t["days"], t["per_day"]) == (3, 2, 1.5)
+    assert (t["pair_visits"], t["trainee_visits"]) == (1, 2)
+    assert t["km_total"] > 0
+    assert [
+        (w["visits"], w["pair_visits"], w["trainee_visits"]) for w in _row(body, trainee)["weeks"]
+    ] == [(3, 1, 2)]
     o = _row(body, owner)["period"]
-    assert (o["visits"], o["accompany_visits"]) == (3, 0)
+    assert (o["visits"], o["accompany_visits"], o["pair_visits"], o["trainee_visits"]) == (
+        3,
+        0,
+        0,
+        0,
+    )
     team = body["team"]["period"]
-    assert team["visits"] == 3
-    assert team["staff_count"] == 1  # 同行だけの人は平均に入れない
+    assert team["visits"] == 3  # 総件数は 1 回 = 1 件 (二重に数えない)
+    assert team["staff_count"] == 2  # 同行した人も訪問のあった人として平均に入る
+    assert (team["pair_visits"], team["trainee_visits"]) == (1, 2)
     assert team["accompany_visits"] == 3
 
 

@@ -12,7 +12,15 @@ import type { PerformanceMetrics, StaffPerformanceResponse } from '@/lib/schemas
 import { cn } from '@/lib/utils';
 
 import { PERF_COLORS } from './colors';
-import { KM_LEVEL_CLASS, Tag, actualText, kmLevel, pct, roleTags } from './StaffPerformanceCard';
+import {
+  KM_LEVEL_CLASS,
+  Tag,
+  actualText,
+  companionText,
+  kmLevel,
+  pct,
+  roleTags,
+} from './StaffPerformanceCard';
 import { WeeklyLineChart } from './WeeklyLineChart';
 
 const SELF = { key: 'self', name: 'この人', color: PERF_COLORS.self };
@@ -127,6 +135,7 @@ export function StaffDeepView({ data, staffId, onSelect, onBack }: StaffDeepView
             {m.no_show_count > 0
               ? `・うち不在 ${m.no_show_count} 件（訪問件数に含めています）`
               : ''}
+            {companionText(m) ? `・${companionText(m)}（訪問件数に含めています）` : ''}
           </p>
         </div>
       </Card>
@@ -268,7 +277,7 @@ export function StaffDeepView({ data, staffId, onSelect, onBack }: StaffDeepView
                 '訪問',
                 'うち不在',
                 '利用者',
-                '同行',
+                'うち 複・新人',
                 '1 日あたり',
                 '1 回あたり（予定）',
                 '実績（QR）',
@@ -302,7 +311,9 @@ export function StaffDeepView({ data, staffId, onSelect, onBack }: StaffDeepView
                   `${w.visits} 件`,
                   w.no_show_count > 0 ? `${w.no_show_count} 件` : '—',
                   `${w.patients} 名`,
-                  w.accompany_visits > 0 ? `${w.accompany_days} 日・${w.accompany_visits} 件` : '—',
+                  w.pair_visits + w.trainee_visits > 0
+                    ? `複 ${w.pair_visits}・新人 ${w.trainee_visits}`
+                    : '—',
                   r1(w.per_day),
                   has(w) ? `${r0(w.plan_min)} 分` : '—',
                   w.actual_min != null ? `${r0(w.actual_min)} 分（${w.actual_samples} 件）` : '—',

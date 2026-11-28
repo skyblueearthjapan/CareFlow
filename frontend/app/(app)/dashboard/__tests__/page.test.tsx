@@ -61,6 +61,8 @@ function metrics(over: Partial<PerformanceMetrics> = {}): PerformanceMetrics {
     no_show_count: 0,
     accompany_days: 0,
     accompany_visits: 0,
+    pair_visits: 0,
+    trainee_visits: 0,
     days_over_caution: 0,
     days_over_heavy: 0,
     farthest_km_avg: 6.2,
@@ -137,10 +139,19 @@ const PERF: StaffPerformanceResponse = {
         no_show_count: 2,
         accompany_days: 2,
         accompany_visits: 3,
+        pair_visits: 1,
+        trainee_visits: 2,
       }),
       weeks: [
-        metrics({ per_day: 4, no_show_count: 2, accompany_days: 1, accompany_visits: 2 }),
-        metrics({ days: 0, visits: 0, per_day: null, accompany_days: 1, accompany_visits: 1 }),
+        metrics({
+          per_day: 4,
+          no_show_count: 2,
+          accompany_days: 1,
+          accompany_visits: 2,
+          pair_visits: 1,
+          trainee_visits: 1,
+        }),
+        metrics({ days: 0, visits: 0, per_day: null }),
       ],
     },
   ],
@@ -206,7 +217,7 @@ describe('管理者', () => {
     expect(screen.getByText('QR で時間が取れた訪問')).toBeInTheDocument();
     // 上段: 不在の件数 (訪問件数には含めたまま)。
     expect(
-      screen.getByText('2 人・のべ 8 日・うち不在 2 件（2 名訪問はそれぞれに数えます）'),
+      screen.getByText('2 人・のべ 8 日・うち不在 2 件（2 名訪問・新人の同行も 1 件と数えます）'),
     ).toBeInTheDocument();
     // 管理者の画面では 7 日のトレンドを呼ばない。
     expect(useDashboardTrend).toHaveBeenLastCalledWith(7, { enabled: false });
@@ -247,8 +258,10 @@ describe('管理者', () => {
     // 不在は 訪問 の横に、N > 0 のときだけ。
     expect(second.getByText('利用者 12 名・うち不在 2 件')).toBeInTheDocument();
     expect(first.queryByText(/うち不在/)).not.toBeInTheDocument();
-    // 同行は別の行に、N > 0 のときだけ (訪問件数には入れない)。
-    expect(second.getByTestId('perf-accompany')).toHaveTextContent('同行 2 日・3 件');
+    // 複 (2 名訪問の 2 人目)・新人の同行は訪問件数に入れ、内訳を N > 0 のときだけ出す。
+    expect(second.getByTestId('perf-accompany')).toHaveTextContent(
+      '訪問 20 件のうち 複 1 件・新人の同行 2 件（2 名訪問の 2 人目と新人の同行も数えています）',
+    );
     expect(first.queryByTestId('perf-accompany')).not.toBeInTheDocument();
     // 距離の見張り: 注意の線を超えた日数と 3 項目。1 日 30 km は注意の色。
     expect(first.getByTestId('perf-distance-watch')).toHaveTextContent(
@@ -296,6 +309,7 @@ describe('管理者', () => {
     expect(breakdown).toHaveTextContent('訪問の合間 1:00');
     expect(breakdown).toHaveTextContent('時速 20km');
     expect(deep).toHaveTextContent('うち不在 2 件（訪問件数に含めています）');
+    expect(deep).toHaveTextContent('うち 複 1 件・新人の同行 2 件（訪問件数に含めています）');
     expect(within(deep).getByText('会議・研修など（週計）')).toBeInTheDocument();
     // 移動距離の見張り (3 項目と定義)・推移の目安の線の凡例。
     const distance = screen.getByTestId('perf-distance');
@@ -310,14 +324,13 @@ describe('管理者', () => {
     expect(rows).toHaveLength(3);
     expect(rows[2]).toHaveTextContent('9/7 の週');
     expect(rows[2]).toHaveTextContent('—');
-    // 週ごとの不在と同行 (同行は訪問の無い週でも出す)。
+    // 週ごとの不在と、うち 複・新人。
     const head = within(rows[0]!)
       .getAllByRole('columnheader')
       .map((th) => th.textContent);
-    expect(head).toEqual(expect.arrayContaining(['うち不在', '同行']));
+    expect(head).toEqual(expect.arrayContaining(['うち不在', 'うち 複・新人']));
     expect(rows[1]).toHaveTextContent('2 件');
-    expect(rows[1]).toHaveTextContent('1 日・2 件');
-    expect(rows[2]).toHaveTextContent('1 日・1 件');
+    expect(rows[1]).toHaveTextContent('複 1・新人 1');
 
     fireEvent.click(screen.getByRole('button', { name: /全員のカードに戻る/ }));
     expect(screen.queryByTestId('perf-deep-view')).not.toBeInTheDocument();
