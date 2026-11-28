@@ -701,6 +701,7 @@ async def test_companions_count_in_personal_visits(client, db) -> None:
     team = body["team"]["period"]
     assert team["visits"] == 3  # 総件数は 1 回 = 1 件 (二重に数えない)
     assert team["staff_count"] == 2  # 同行した人も訪問のあった人として平均に入る
+    assert team["days"] == 4  # のべ日数は人 × 日 (持ち主 2 日 + 同行した人 2 日)
     assert (team["pair_visits"], team["trainee_visits"]) == (1, 2)
     assert team["accompany_visits"] == 3
 

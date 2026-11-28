@@ -190,7 +190,7 @@ export function StaffPerformanceCard({
       </div>
       {companionText(m) ? (
         <p className="mt-1 text-xs tnum text-text-secondary" data-testid="perf-accompany">
-          訪問 {m.visits} 件の{companionText(m)}（2 名訪問の 2 人目と新人の同行も数えています）
+          {companionText(m)}（訪問 {m.visits} 件に含めています）
         </p>
       ) : null}
       <div className="my-2.5 grid grid-cols-2 gap-2">

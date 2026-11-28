@@ -28,7 +28,7 @@ export const performanceMetricsSchema = z.object({
   meeting_min_total: z.number(),
   /** 不在 = no_show の打刻がある訪問の件数 (訪問件数には数えたまま)。 */
   no_show_count: z.number().default(0),
-  /** 同行した日数・件数 (副担当・メンター・同行リンク。訪問件数・出勤日数には入れない)。 */
+  /** 同行した日数・件数 (副担当・メンター・同行リンク)。画面は pair_visits / trainee_visits を使う。 */
   accompany_days: z.number().default(0),
   accompany_visits: z.number().default(0),
   /** 訪問件数のうち 2 名訪問の 2 人目 (複)・新人の同行の件数 (個人の件数に入れている)。 */

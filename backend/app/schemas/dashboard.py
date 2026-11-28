@@ -97,7 +97,7 @@ class PerformanceMetrics(BaseModel):
     accompany_days: int = Field(
         0,
         ge=0,
-        description="同行した日数 (副担当・メンター・同行リンク。件数・出勤日数には入れない)",
+        description="同行した日数 (副担当・メンター・同行リンク)。ダッシュボードの個人の件数・出勤日数には pair_visits / trainee_visits として含む。月の実績の看護師別では件数に入れない",
     )
     accompany_visits: int = Field(0, ge=0, description="同行した訪問の件数")
     pair_visits: int = Field(

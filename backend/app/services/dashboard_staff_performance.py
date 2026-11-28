@@ -364,18 +364,29 @@ _MEAN_FIELDS = (
 )
 
 
-def team_metrics_of(people: list[PerformanceMetrics], days: list[DaySummary]) -> PerformanceMetrics:
+def team_metrics_of(
+    people: list[PerformanceMetrics],
+    days: list[DaySummary],
+    person_days: list[DaySummary] | None = None,
+) -> PerformanceMetrics:
     """チーム平均 = 訪問のあった人の平均 (§3)。いちばん遠いお宅の最大と、線を超えた日数は
     全員の日から出す (最大・合計)。
 
-    件数・日数などの数は合計。``days`` は持ち主の訪問だけの日 (2 名訪問・新人の同行を
-    二重に数えないため・1 回 = 1 件)。``people`` は個人の数 (複・新人の同行を含む) で、
-    1 日あたりなどの平均はこちらから出す。実績の平均だけは、1 人ずつの平均 (5 件未満は
-    出ない) を並べると記録の多い人に偏らないため、全員の揃った訪問を合わせて 5 件以上のとき出す。
+    件数などの数は合計。``days`` は持ち主の訪問だけの日 (2 名訪問・新人の同行を
+    二重に数えないため・1 回 = 1 件)。``person_days`` は個人の日 (複・新人の同行を含む) で、
+    「人 × 日」で数える のべ日数・線を超えた日数・いちばん遠いお宅の最大はこちらから出す
+    (省くと ``days``)。``people`` は個人の数で、1 日あたりなどの平均はこちらから出す。
+    実績の平均だけは、1 人ずつの平均 (5 件未満は出ない) を並べると記録の多い人に偏らない
+    ため、全員の揃った訪問を合わせて 5 件以上のとき出す。
     """
     active = [m for m in people if m.visits > 0]
+    per_person = metrics_of(person_days if person_days is not None else days)
     base = metrics_of(days).model_copy(
         update={
+            "days": per_person.days,
+            "days_over_caution": per_person.days_over_caution,
+            "days_over_heavy": per_person.days_over_heavy,
+            "farthest_km_max": per_person.farthest_km_max,
             "accompany_days": sum(m.accompany_days for m in people),
             "accompany_visits": sum(m.accompany_visits for m in people),
             "pair_visits": sum(m.pair_visits for m in people),
@@ -765,13 +776,16 @@ async def build_staff_performance(
         )
     rows.sort(key=lambda x: x[0])
     staff_rows = [row for _, row, _ in rows]
+    # 個人の日 (複・新人の同行を含む)。のべ日数・線を超えた日数はこちらで数える。
+    person_days = [d for _, _, ds in rows for d in ds]
 
     team = StaffPerformanceTeam(
-        period=team_metrics_of([row.period for row in staff_rows], all_days),
+        period=team_metrics_of([row.period for row in staff_rows], all_days, person_days),
         weeks=[
             team_metrics_of(
                 [row.weeks[i] for row in staff_rows],
                 [d for d in all_days if ws <= d.day <= we],
+                [d for d in person_days if ws <= d.day <= we],
             )
             for i, (ws, we) in enumerate(weeks)
         ],

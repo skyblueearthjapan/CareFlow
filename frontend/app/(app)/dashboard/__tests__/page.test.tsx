@@ -260,7 +260,7 @@ describe('管理者', () => {
     expect(first.queryByText(/うち不在/)).not.toBeInTheDocument();
     // 複 (2 名訪問の 2 人目)・新人の同行は訪問件数に入れ、内訳を N > 0 のときだけ出す。
     expect(second.getByTestId('perf-accompany')).toHaveTextContent(
-      '訪問 20 件のうち 複 1 件・新人の同行 2 件（2 名訪問の 2 人目と新人の同行も数えています）',
+      'うち 複 1 件・新人の同行 2 件（訪問 20 件に含めています）',
     );
     expect(first.queryByTestId('perf-accompany')).not.toBeInTheDocument();
     // 距離の見張り: 注意の線を超えた日数と 3 項目。1 日 30 km は注意の色。
