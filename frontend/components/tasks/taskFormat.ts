@@ -136,3 +136,33 @@ export function taskActionErrorMessage(err: unknown): string {
   }
   return apiErrorMessage(err);
 }
+
+/**
+ * 一覧で探すための形にそろえる：全角／半角をそろえ、空白を除き、
+ * ひらがなをカタカナにする (ふりがなはカタカナで入っているため)。
+ */
+export function normalizeForTaskSearch(text: string): string {
+  return text
+    .normalize('NFKC')
+    .replace(/\s+/g, '')
+    .replace(/[ぁ-ゖゝゞ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 0x60))
+    .toLowerCase();
+}
+
+/**
+ * 探す文字が、患者様の名前・ふりがな・やることの名前・伝言の中身のどれかに入っているか。
+ * 空の探す文字はすべて当てはまる。
+ */
+export function matchesTaskSearch(
+  t: Pick<
+    PatientTaskRead,
+    'patient_name' | 'patient_kana' | 'item_type_name' | 'is_message' | 'memo'
+  >,
+  query: string,
+): boolean {
+  const q = normalizeForTaskSearch(query);
+  if (!q) return true;
+  return [t.patient_name, t.patient_kana, taskTitle(t), t.memo].some(
+    (v) => !!v && normalizeForTaskSearch(v).includes(q),
+  );
+}

@@ -95,6 +95,8 @@ class PatientTaskRead(BaseModel):
     id: UUID
     patient_id: UUID
     patient_name: str | None
+    #: 患者様のふりがな (一覧で探すため)。
+    patient_kana: str | None = None
     start_date: date
     #: いつまでに (任意)。null は期日なし。
     due_date: date | None = None

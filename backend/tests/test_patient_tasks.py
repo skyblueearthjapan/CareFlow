@@ -978,3 +978,20 @@ def test_migration_0103_upgrade_downgrade(tmp_path: Path) -> None:
     _run_migration(engine, "downgrade")
     tables = set(inspect(engine).get_table_names())
     assert not ({"task_item_types", "patient_tasks"} & tables)
+
+
+@pytest.mark.asyncio
+async def test_list_returns_patient_kana_for_search(client, db) -> None:
+    """一覧で名前とふりがなの両方で探せるよう、患者様のふりがなを返す."""
+    admin = await _user(db, "adm", "admin")
+    p = await _patient(db, "P1", "大髙　美穂")
+    p.kana = "オオタカ　ミホ"
+    q = await _patient(db, "P2", "青木")
+    await db.commit()
+    await _create(client, admin, p, T, memo="ふりがなあり")
+    await _create(client, admin, q, T, memo="ふりがななし")
+
+    rows = {r["memo"]: r for r in (await client.get("/api/v1/tasks", headers=_h(admin))).json()}
+    assert rows["ふりがなあり"]["patient_name"] == "大髙　美穂"
+    assert rows["ふりがなあり"]["patient_kana"] == "オオタカ　ミホ"
+    assert rows["ふりがななし"]["patient_kana"] is None

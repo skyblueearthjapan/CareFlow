@@ -248,3 +248,36 @@ describe('TasksPage の預かり中', () => {
     expect(cell.textContent).toContain('11/4（水）の訪問から・今日から');
   });
 });
+
+describe('TasksPage の探す欄', () => {
+  beforeEach(() => {
+    useTasksMock.mockImplementation(() => ({
+      data: [
+        makeTask({ id: 'x', patient_name: '大髙 美穂', patient_kana: 'オオタカ　ミホ' }),
+        makeTask({ id: 'y', patient_name: '青木 さくら', item_type_name: 'GAF 入力' }),
+      ],
+      isLoading: false,
+      isError: false,
+    }));
+  });
+  afterEach(() => useTasksMock.mockReset());
+
+  it('名前・ふりがな・やることの名前で絞り、件数も合わせる', () => {
+    render(<TasksPage />);
+    const box = screen.getByTestId('tasks-search');
+    const table = () => within(screen.getByTestId('tasks-table'));
+    expect(table().getAllByRole('row')).toHaveLength(3);
+
+    fireEvent.change(box, { target: { value: 'おおたか' } });
+    expect(table().getByText('大髙 美穂')).toBeTruthy();
+    expect(table().queryByText('青木 さくら')).toBeNull();
+    expect(screen.getByText('1 件')).toBeTruthy();
+
+    fireEvent.change(box, { target: { value: 'gaf' } });
+    expect(table().getByText('青木 さくら')).toBeTruthy();
+    expect(table().queryByText('大髙 美穂')).toBeNull();
+
+    fireEvent.change(box, { target: { value: '該当なし' } });
+    expect(screen.getByText('該当するやることはありません。')).toBeTruthy();
+  });
+});

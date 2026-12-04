@@ -33,6 +33,7 @@ import {
   taskActionErrorMessage,
   taskDoneLabel,
   heldSinceLabel,
+  matchesTaskSearch,
   taskDueState,
   taskMdWd,
   taskTitle,
@@ -88,6 +89,7 @@ export default function TasksPage() {
   const doneFrom = addDays(today, -DONE_LOOKBACK_DAYS);
   const [statusFilter, setStatusFilter] = useState<TaskListStatus>('open');
   const [staffId, setStaffId] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
   const [addOpen, setAddOpen] = useState(false);
   const [tab, setTab] = useState<'list' | 'recurring'>('list');
 
@@ -102,7 +104,14 @@ export default function TasksPage() {
     },
     { enabled: isAdmin },
   );
-  const rows = useMemo(() => sortByUrgency(rowsQuery.data ?? [], today), [rowsQuery.data, today]);
+  const rows = useMemo(
+    () =>
+      sortByUrgency(
+        (rowsQuery.data ?? []).filter((t) => matchesTaskSearch(t, searchQuery)),
+        today,
+      ),
+    [rowsQuery.data, today, searchQuery],
+  );
   const stats = {
     open: openAll.data?.length ?? 0,
     overdue: (openAll.data ?? []).filter((t) => t.overdue).length,
@@ -224,6 +233,15 @@ export default function TasksPage() {
                   </option>
                 ))}
               </select>
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="患者様・やることで探す"
+                aria-label="患者様の名前・ふりがな・やることで探す"
+                className="h-9 w-56 rounded-md border border-border-default bg-bg-base px-2 text-sm"
+                data-testid="tasks-search"
+              />
               <span className="text-xs text-text-muted">{rows.length} 件</span>
             </div>
 

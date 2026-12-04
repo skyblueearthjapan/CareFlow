@@ -84,6 +84,8 @@ export const patientTaskReadSchema = z.object({
   id: z.string().uuid(),
   patient_id: z.string().uuid(),
   patient_name: z.string().nullable(),
+  /** 患者様のふりがな (一覧で探すため・古い応答には無い)。 */
+  patient_kana: z.string().nullable().optional(),
   /** この日から出す (YYYY-MM-DD)。 */
   start_date: z.string(),
   item_type_id: z.string().uuid().nullable(),

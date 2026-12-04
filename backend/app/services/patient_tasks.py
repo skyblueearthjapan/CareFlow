@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import bisect
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Final
 from uuid import UUID
@@ -558,6 +558,8 @@ class TaskNames:
     item_types: dict[UUID, tuple[str, int]]
     users: dict[UUID, str]
     staff: dict[UUID, str]
+    #: 患者様のふりがな (一覧で名前とふりがなの両方で探すため)。
+    patient_kana: dict[UUID, str | None] = field(default_factory=dict)
 
 
 async def load_task_names(db: AsyncSession, tasks: list[PatientTask]) -> TaskNames:
@@ -567,12 +569,15 @@ async def load_task_names(db: AsyncSession, tasks: list[PatientTask]) -> TaskNam
     staff_ids = {t.done_by_staff_id for t in tasks if t.done_by_staff_id is not None}
 
     patients: dict[UUID, str] = {}
+    patient_kana: dict[UUID, str | None] = {}
     if patient_ids:
-        patients = dict(
-            (await db.execute(select(Patient.id, Patient.name).where(Patient.id.in_(patient_ids))))
-            .tuples()
-            .all()
-        )
+        for pid, pname, pkana in (
+            await db.execute(
+                select(Patient.id, Patient.name, Patient.kana).where(Patient.id.in_(patient_ids))
+            )
+        ).all():
+            patients[pid] = pname
+            patient_kana[pid] = pkana
     item_types: dict[UUID, tuple[str, int]] = {}
     if item_ids:
         for iid, name, order in (
@@ -600,7 +605,13 @@ async def load_task_names(db: AsyncSession, tasks: list[PatientTask]) -> TaskNam
             .tuples()
             .all()
         )
-    return TaskNames(patients=patients, item_types=item_types, users=users, staff=staff)
+    return TaskNames(
+        patients=patients,
+        item_types=item_types,
+        users=users,
+        staff=staff,
+        patient_kana=patient_kana,
+    )
 
 
 def task_sort_key(task: PatientTask, names: TaskNames) -> tuple:
@@ -632,6 +643,7 @@ def serialize_task(
         "id": task.id,
         "patient_id": task.patient_id,
         "patient_name": names.patients.get(task.patient_id),
+        "patient_kana": names.patient_kana.get(task.patient_id),
         "start_date": task.start_date,
         "due_date": task.due_date,
         "visit_round": visit_round,
