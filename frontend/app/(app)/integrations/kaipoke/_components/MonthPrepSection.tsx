@@ -5,14 +5,16 @@
  *
  * 一番上で月を選び、手順の札を 1・2・3 と並べる。月はページが持つ (上の 1 行の札の決め方と合わせるため)。
  *   1 展開する          … ExpandMonthPanel (variant="step")。来月〜いまの月＋3 か月だけ
- *   2 月の予定を送る    … 段階 1 は週ごとの行 (WeeklyApplyControls)。段階 2 で「まとめて送る」に替わる
+ *   2 月の予定を送る    … ［N月の予定をまとめて送る］(MonthSendPanel・段階 2)。週ごとの行
+ *                          (WeeklyApplyControls) は［週ごとに送る（詳しく）］の中に残す
  *   3 この月の同期を始める … DailySyncMonthsCard (旗 kaipoke_daily_sync が ON の拠点があるときだけ)
  * 月の欄ではいまの月も選べる (PO 12/5)。いまの月は 2 で送るだけで、1 は「対象外」にする
  * (月をまたぐ週のいまの月の分や、いまの月の週をここから送れるように)。
  *
  * 札の状態は、分かることだけを出す：
  *   - 1：展開の記録が済んでいれば「済み」
- *   - 2：送り終えたかは安く分からないので「済み」にはしない。1 が済むまで畳む (カイポケで先に展開したときは開ける)
+ *   - 2：その月の最後のまとめて送るが、失敗・結果不明なしで終わり、その後に予定を変えていなければ「済み」
+ *        (BE の step)。それ以外は最後に送った日時を出す。1 が済むまで畳む (カイポケで先に展開したときは開ける)
  *   - 3：この月の同期を始めていれば「済み」。1 が済むまでは中身 (ボタン) を出さない
  * 動いている操作の進み具合と［止める］は、その操作の札の中に出す。
  */
@@ -23,10 +25,12 @@ import { Card } from '@/components/ui/card';
 import { isAdminRole } from '@/lib/rbac';
 import { useDailySyncMonths, useDailySyncOffices } from '@/lib/queries/dailySync';
 import { useExpandStatus } from '@/lib/queries/integrations';
+import { isMonthSendActive, useMonthSend } from '@/lib/queries/monthSend';
 import type { LiveSnapshot } from '@/lib/schemas/integration';
 
 import { DailySyncMonthsCard } from './DailySyncMonthsCard';
 import { ExpandMonthPanel } from './ExpandMonthPanel';
+import { fmtWhen, MonthSendPanel } from './MonthSendPanel';
 import { currentMonth, monthLabel, prepMonths } from './expandMonth';
 import { RunningProgress, runningTarget } from './RunningProgress';
 import { WeeklyApplyCalendar } from './WeeklyApplyCalendar';
@@ -87,9 +91,16 @@ export function MonthPrepSection({
   const syncMonths = useDailySyncMonths(dailySyncOn ? (syncOffice?.id ?? null) : null);
   const syncStarted = Boolean(syncMonths.data?.months.find((x) => x.month === month)?.started);
 
+  const monthSend = useMonthSend(month).data;
+  const sendStep = monthSend?.step;
+  const ownSendActive = isMonthSendActive(monthSend?.active) && monthSend?.active?.month === month;
+  const monthSendActive = isMonthSendActive(monthSend?.active);
+
   const step1: StepState = isCurrent ? 'skip' : expandDone ? 'done' : 'now';
-  const sendOpen = isCurrent || expandDone || forceSend;
-  const step2: StepState = sendOpen ? 'now' : 'todo';
+  const sendOpen =
+    isCurrent || expandDone || forceSend || ownSendActive || Boolean(sendStep?.last_sent_at);
+  const step2: StepState = sendStep?.state === 'done' ? 'done' : sendOpen ? 'now' : 'todo';
+  const lastSent = fmtWhen(sendStep?.last_sent_at);
   const step3: StepState = syncStarted ? 'done' : sendOpen ? 'now' : 'todo';
 
   useEffect(() => {
@@ -181,7 +192,12 @@ export function MonthPrepSection({
         title="月の予定を送る"
         state={step2}
         note={
-          step2 === 'todo' ? (
+          step2 === 'done' ? (
+            <>
+              {lastSent} に{monthLabel(month)}
+              の予定をまとめて送りました。その後に変えた予定はありません。
+            </>
+          ) : step2 === 'todo' ? (
             <span className="inline-flex flex-wrap items-center gap-2">
               1 が済むと開きます。
               <button
@@ -192,24 +208,50 @@ export function MonthPrepSection({
                 カイポケで先に展開したときは、ここを開く
               </button>
             </span>
+          ) : lastSent ? (
+            <>
+              最後にまとめて送ったのは {lastSent} です。
+              {sendStep?.changed_after
+                ? 'その後に予定を変えているので、もう一度送ってください。'
+                : '送れなかった予定か、結果の分からない予定があります。下の結果を見てください。'}
+            </>
           ) : isCurrent ? (
             <>
-              いまの月の週を、週ごとに送ります。今日と過ぎた日は送れないので、カイポケで手で合わせてください。
+              いまの月の明日からの予定を送ります。今日と過ぎた日は送れないので、カイポケで手で合わせてください。
             </>
           ) : (
-            <>いまは週ごとに送ります。週を選び、カイポケを読んで確かめてから送ります。</>
+            <>月の予定をまとめて送ります。送る直前に、週ごとにカイポケを読み直して比べます。</>
           )
         }
       >
         {sendOpen && (
           <>
-            {runningBlock('prep-send')}
-            <SendStep
+            <MonthSendPanel
               month={month}
-              running={running}
+              busy={running}
               credentialsConfigured={credentialsConfigured}
-              onWeekChange={onWeekChange}
             />
+            <details
+              className="rounded-md border border-border-default px-3 py-2"
+              data-testid="prep-send-weekly"
+            >
+              <summary className="cursor-pointer text-sm text-text-secondary">
+                週ごとに送る（詳しく）
+              </summary>
+              <div className="mt-3 space-y-3">
+                <p className="text-xs text-text-muted">
+                  1
+                  週ずつ、カイポケを読んで確かめてから送ります。結果の分からない予定をカイポケで確かめた後などに使います。
+                </p>
+                {!monthSendActive && runningBlock('prep-send')}
+                <SendStep
+                  month={month}
+                  running={running || monthSendActive}
+                  credentialsConfigured={credentialsConfigured}
+                  onWeekChange={onWeekChange}
+                />
+              </div>
+            </details>
           </>
         )}
       </StepCard>
@@ -252,7 +294,7 @@ export function MonthPrepSection({
             <ul className="mt-1 list-disc space-y-1 pl-5">
               <li>らく助で次の月の予定を作り終える（スケジュールの画面）</li>
               <li>上で月を選び、1［この月を展開する］（15〜20 分・ほかの操作は待つ）</li>
-              <li>2 週ごとに、カイポケを読んで確かめてから［⇧ 送る］</li>
+              <li>2［N月の予定をまとめて送る］（夜なら［今夜 22 時に送る］）</li>
               <li>
                 月をまたぐ週のいまの月の分や、いまの月の週を送るときは、月の欄でいまの月を選んで 2
                 で送る

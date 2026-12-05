@@ -17,6 +17,10 @@ const state = vi.hoisted(() => ({
   weeklyArgs: [] as unknown[],
   expandProps: [] as unknown[],
   syncProps: [] as unknown[],
+  monthSend: null as null | {
+    active: { month: string; state: string } | null;
+    step: { state: string; last_sent_at: string | null; changed_after: boolean };
+  },
 }));
 
 vi.mock('next-auth/react', () => ({
@@ -30,6 +34,17 @@ vi.mock('@/lib/queries/dailySync', () => ({
   useDailySyncMonths: (id: string | null) => ({
     data: id ? { months: state.syncMonths } : undefined,
   }),
+}));
+vi.mock('@/lib/queries/monthSend', () => ({
+  useMonthSend: () => ({ data: state.monthSend ?? undefined }),
+  isMonthSendActive: (run: { state: string } | null | undefined) =>
+    run?.state === 'running' || run?.state === 'scheduled',
+}));
+vi.mock('../_components/MonthSendPanel', () => ({
+  MonthSendPanel: (props: { month: string }) => (
+    <div data-testid="month-send-panel">{props.month}</div>
+  ),
+  fmtWhen: (iso: string | null | undefined) => (iso ? '12/5 10:31' : null),
 }));
 vi.mock('../_components/ExpandMonthPanel', () => ({
   ExpandMonthPanel: (props: { month: string; variant: string }) => {
@@ -99,6 +114,7 @@ function renderPrep(
 
 beforeEach(() => {
   state.expand = {};
+  state.monthSend = null;
   state.offices = [];
   state.syncMonths = [];
   state.weeklyArgs = [];
@@ -150,6 +166,49 @@ describe('MonthPrepSection', () => {
     expect(screen.getByTestId('prep-step-1')).toHaveAttribute('data-state', 'done');
     expect(screen.getByTestId('prep-step-2')).toHaveAttribute('data-state', 'now');
     expect(state.weeklyArgs.at(-1)).toMatchObject({ targetMonth: FIRST });
+  });
+
+  it('2 はまとめて送る札を出し、週ごとに送るは［詳しく］の中に残す', () => {
+    state.expand[FIRST] = { expanded: true, jobStatus: 'completed' };
+    renderPrep();
+    const step2 = screen.getByTestId('prep-step-2');
+    expect(within(step2).getByTestId('month-send-panel')).toHaveTextContent(FIRST);
+    const weekly = within(step2).getByTestId('prep-send-weekly');
+    expect(weekly.tagName).toBe('DETAILS');
+    expect(weekly).not.toHaveAttribute('open');
+    expect(weekly).toHaveTextContent('週ごとに送る（詳しく）');
+  });
+
+  it('まとめて送った後に変えていなければ 2 は「済み」、変えていれば送った日時を出す', () => {
+    state.expand[FIRST] = { expanded: true, jobStatus: 'completed' };
+    state.monthSend = {
+      active: null,
+      step: { state: 'done', last_sent_at: '2026-12-05T10:31:00+09:00', changed_after: false },
+    };
+    const { unmount } = renderPrep();
+    expect(screen.getByTestId('prep-step-2')).toHaveAttribute('data-state', 'done');
+    expect(screen.getByTestId('prep-step-2')).toHaveTextContent('12/5 10:31 に');
+    unmount();
+
+    state.monthSend = {
+      active: null,
+      step: { state: 'not_done', last_sent_at: '2026-12-05T10:31:00+09:00', changed_after: true },
+    };
+    renderPrep();
+    const step2 = screen.getByTestId('prep-step-2');
+    expect(step2).toHaveAttribute('data-state', 'now');
+    expect(step2).toHaveTextContent('最後にまとめて送ったのは 12/5 10:31 です。');
+    expect(step2).toHaveTextContent('その後に予定を変えている');
+  });
+
+  it('この月をまとめて送っている間は、1 が済んでいなくても 2 を開く', () => {
+    state.monthSend = {
+      active: { month: FIRST, state: 'running' },
+      step: { state: 'running', last_sent_at: null, changed_after: false },
+    };
+    renderPrep();
+    expect(screen.getByTestId('prep-step-2')).toHaveAttribute('data-state', 'now');
+    expect(screen.getByTestId('month-send-panel')).toBeInTheDocument();
   });
 
   it('展開が動いている間は 1 を「済み」にしない', () => {

@@ -8,8 +8,10 @@
  *   - この月の同期：今日の同期の月の状態 (旗が ON の拠点があるときだけ・3 の札と同じ問い合わせ)
  *   - 最近送った・取り込んだ：連携の記録の最近 20 件 (「仕組みのようす」と同じ問い合わせ)。
  *     20 件の中に無いときは「まだ」と言わず、「最近 20 件の記録の中にはありません」と書く。
- * 未送信の件数 (unsent-summary) は、知らせを作る副作用があるため、ここでは読まない。
- * 未送信・カイポケとの違い・今日の取り込み・今日の実績の送信 (§3-3) は段階 2 で足す。
+ *   - 未送信 (明日から)・カイポケとの違い (今日まで)・最後に読んだ時刻：GET /integrations/month-status
+ *     (段階 2・保存済みのカイポケの写しで数えるだけ。カイポケは読まず、シートも知らせも作らない。
+ *     知らせを作る unsent-summary は使わない)
+ *   - 月の予定をまとめて送る：GET /integrations/month-send (送っている・予約・最後に送った)
  * 書く操作のボタンは置かず、スケジュールの帯のその週を開くリンクだけを付ける。
  */
 import Link from 'next/link';
@@ -20,9 +22,16 @@ import { jobOp } from '@/lib/kaipokeOps';
 import { isAdminRole } from '@/lib/rbac';
 import { useDailySyncMonths, useDailySyncOffices } from '@/lib/queries/dailySync';
 import { useExpandStatus, useKaipokeJobs } from '@/lib/queries/integrations';
+import {
+  useMonthSend,
+  useMonthStatus,
+  type MonthSendOverview,
+  type MonthStatus,
+} from '@/lib/queries/monthSend';
 import type { KaipokeJob } from '@/lib/schemas/integration';
 
 import { monthLabel } from './expandMonth';
+import { weekLabel } from './MonthSendPanel';
 
 /** JST の今月と来月 ("YYYY-MM")。 */
 export function currentAndNextMonth(now: Date = new Date()): [string, string] {
@@ -73,6 +82,7 @@ export function MonthStatusCard() {
   const none = `最近 ${RECENT_LIMIT} 件の記録の中にはありません`;
   const lastSent = lastDone(jobs, SEND_OPS);
   const lastIn = lastDone(jobs, INBOUND_OPS);
+  const monthCounts = useMonthStatus([thisMonth, nextMonth]);
 
   return (
     <Card className="space-y-3 p-5" data-testid="month-status">
@@ -87,6 +97,9 @@ export function MonthStatusCard() {
           <MonthRow
             key={m}
             month={m}
+            isCurrent={m === thisMonth}
+            counts={monthCounts.data?.months.find((x) => x.month === m)}
+            countsError={monthCounts.isError}
             sync={
               office
                 ? (overview.data?.months.find((x) => x.month === m)?.started ?? null)
@@ -108,15 +121,23 @@ export function MonthStatusCard() {
 
 function MonthRow({
   month,
+  isCurrent,
+  counts,
+  countsError,
   sync,
 }: {
   month: string;
+  isCurrent: boolean;
+  /** 未送信・違い (読み込み中は undefined)。 */
+  counts: MonthStatus | undefined;
+  countsError: boolean;
   /** この月の同期を始めたか。undefined = 旗が OFF (出さない)・null = 分からない。 */
   sync: boolean | null | undefined;
 }) {
   const expand = useExpandStatus(month);
   const expanded = expand.data?.expanded;
   const at = fmtWhen(expand.data?.expandedAt);
+  const send = useMonthSend(month).data;
   return (
     <li className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2 text-sm">
       <span className="w-28 font-bold text-text-primary">{monthLabel(month)}</span>
@@ -129,6 +150,10 @@ function MonthRow({
             : expanded
               ? `済み${at ? `（${at}）` : ''}`
               : 'まだです'}
+      </span>
+      <UnsentText counts={counts} error={countsError} isCurrent={isCurrent} />
+      <span className="text-text-secondary" data-testid="month-status-send">
+        月の予定を送る：{sendText(send)}
       </span>
       {sync !== undefined && (
         <span className="text-text-secondary">
@@ -143,4 +168,74 @@ function MonthRow({
       </Link>
     </li>
   );
+}
+
+function UnsentText({
+  counts,
+  error,
+  isCurrent,
+}: {
+  counts: MonthStatus | undefined;
+  error: boolean;
+  isCurrent: boolean;
+}) {
+  if (error) return <span className="text-text-secondary">まだ送っていない：読めませんでした</span>;
+  if (!counts) return <span className="text-text-muted">まだ送っていない：数えています…</span>;
+  const weeks = counts.weeks.filter((w) => (w.unsent ?? 0) > 0);
+  const read = fmtWhen(counts.read_at);
+  return (
+    <>
+      <span className="text-text-secondary" data-testid="month-status-unsent">
+        まだ送っていない（明日から）：
+        <b className={counts.unsent > 0 ? 'text-warning-strong' : 'text-text-primary'}>
+          {counts.unsent} 件
+        </b>
+        {weeks.length > 0 && (
+          <span className="ml-1 text-xs text-text-muted">
+            （{weeks.map((w) => `${weekLabel(w.week_start)} ${w.unsent}`).join('・')}）
+          </span>
+        )}
+        {counts.blocked > 0 && (
+          <span className="ml-1 text-xs text-text-muted">
+            ほかに担当なしなどで送れない {counts.blocked} 件
+          </span>
+        )}
+        {counts.unread_weeks > 0 && (
+          <span className="ml-1 text-xs text-text-muted">
+            まだカイポケを読んでいない週 {counts.unread_weeks}
+          </span>
+        )}
+      </span>
+      {isCurrent && (
+        <span className="text-text-secondary" data-testid="month-status-diff">
+          カイポケとの違い（今日まで）：<b className="text-text-primary">{counts.past_diff} 件</b>
+        </span>
+      )}
+      <span className="text-xs text-text-muted">
+        {read ? `カイポケを最後に読んだ：${read}` : 'この月のカイポケはまだ読んでいません'}
+      </span>
+    </>
+  );
+}
+
+/** 月の予定をまとめて送るのようす。 */
+export function sendText(send: MonthSendOverview | undefined): string {
+  if (!send) return '—';
+  const active = send.active && send.active.month === send.month ? send.active : null;
+  if (active?.state === 'running') {
+    const t = active.totals;
+    return `送っています（送った ${t.sent + t.failed + t.unknown} 件）`;
+  }
+  if (active?.state === 'scheduled') return '今夜 22 時に送ります';
+  const when = fmtWhen(send.step.last_sent_at);
+  if (send.step.state === 'done') return `済み${when ? `（${when}）` : ''}`;
+  const latest = send.latest;
+  if (!latest || !when) return 'まだです';
+  const t = latest.totals;
+  const left = [
+    t.failed > 0 ? `失敗 ${t.failed}` : null,
+    t.unknown > 0 ? `結果不明 ${t.unknown}` : null,
+    t.week_errors > 0 ? `送れなかった週 ${t.week_errors}` : null,
+  ].filter(Boolean);
+  return `最後に送った ${when}${left.length ? `（${left.join('・')}）` : '（その後に予定を変えています）'}`;
 }

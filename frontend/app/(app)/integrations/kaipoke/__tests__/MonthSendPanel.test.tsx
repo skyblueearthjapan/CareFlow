@@ -1,0 +1,397 @@
+/**
+ * 2「月の予定を送る」の［N月の予定をまとめて送る］(renkei-page-redesign §3-2・§15)。
+ *
+ * - 押す前：送る週と件数 (めやす)・月をまたぐ週はその月の日だけ・［まとめて送る］と［今夜 22 時に送る］。
+ * - 夕方 (17〜18 時) に［すぐ送る］を押すと、確かめの窓に注意を出す。
+ * - 予約中：時刻と［予約を取り消す］。送っている途中：週ごとの状態・失敗と結果不明の行・［止める］。
+ * - 終わった後：［失敗した週だけもう一度送る］(結果不明だけの週は BE が入れない)。
+ * - ほかの月を送っている間は押せない。画面に機械の言葉を出さない。
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+
+import type { MonthSendOverview, MonthSendRun, MonthSendWeek } from '@/lib/queries/monthSend';
+
+const state = vi.hoisted(() => ({
+  overview: undefined as unknown,
+  status: undefined as unknown,
+  start: vi.fn(),
+  stop: vi.fn(),
+  retry: vi.fn(),
+}));
+
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('@/lib/queries/monthSend', () => ({
+  useMonthSend: () => ({ data: state.overview, isLoading: false }),
+  useMonthStatus: () => ({ data: state.status }),
+  useStartMonthSend: () => ({ mutateAsync: state.start, isPending: false }),
+  useStopMonthSend: () => ({ mutate: state.stop, isPending: false }),
+  useRetryMonthSend: () => ({ mutateAsync: state.retry, isPending: false }),
+}));
+
+import { MonthSendPanel, weekStateText } from '../_components/MonthSendPanel';
+
+const MONTH = '2027-01';
+
+function statusWeek(ws: string, from: string, to: string, unsent: number | null, crosses = false) {
+  return {
+    week_start: ws,
+    date_from: from,
+    date_to: to,
+    crosses_month: crosses,
+    unsent,
+    blocked: 0,
+    past_diff: 0,
+    read_at: null,
+  };
+}
+
+function week(over: Partial<MonthSendWeek> = {}): MonthSendWeek {
+  return {
+    week_start: '2027-01-04',
+    date_from: '2027-01-04',
+    date_to: '2027-01-10',
+    crosses_month: false,
+    state: 'waiting',
+    apply_job_id: null,
+    processed: null,
+    total: null,
+    counts: null,
+    excluded: {},
+    failures: [],
+    note: null,
+    attention: false,
+    error: null,
+    retried: false,
+    ...over,
+  };
+}
+
+function run(over: Partial<MonthSendRun> = {}): MonthSendRun {
+  return {
+    id: 'run-1',
+    month: MONTH,
+    state: 'running',
+    mode: 'now',
+    scheduled_at: null,
+    started_at: '2026-12-05T10:31:00+09:00',
+    finished_at: null,
+    stop_requested: false,
+    retry_of: null,
+    error: null,
+    weeks: [],
+    totals: {
+      sent: 0,
+      failed: 0,
+      unknown: 0,
+      excluded: 0,
+      planned: 0,
+      processed: 0,
+      week_errors: 0,
+    },
+    retry_weeks: [],
+    created_by: '事務A',
+    ...over,
+  };
+}
+
+function overview(over: Partial<MonthSendOverview> = {}): MonthSendOverview {
+  return {
+    month: MONTH,
+    active: null,
+    latest: null,
+    step: { state: 'none', last_sent_at: null, changed_after: false },
+    evening_warning: null,
+    ...over,
+  };
+}
+
+function renderPanel(busy = false) {
+  return render(<MonthSendPanel month={MONTH} busy={busy} credentialsConfigured />);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-05T10:00:00+09:00'));
+  state.overview = overview();
+  state.status = {
+    months: [
+      {
+        month: MONTH,
+        unsent: 190,
+        blocked: 0,
+        past_diff: 0,
+        unread_weeks: 1,
+        read_at: null,
+        weeks: [
+          statusWeek('2026-12-28', '2027-01-01', '2027-01-03', 18, true),
+          statusWeek('2027-01-04', '2027-01-04', '2027-01-10', 172),
+          statusWeek('2027-01-11', '2027-01-11', '2027-01-17', null),
+        ],
+      },
+    ],
+  };
+  state.start.mockReset().mockResolvedValue(overview());
+  state.stop.mockReset();
+  state.retry.mockReset().mockResolvedValue(overview());
+});
+
+describe('MonthSendPanel', () => {
+  it('押す前は、週ごとの送る件数と合計・月をまたぐ週はその月の日だけを出す', () => {
+    renderPanel();
+    const table = screen.getByTestId('month-send-preview');
+    expect(table).toHaveTextContent('12/28 の週');
+    expect(table).toHaveTextContent('1月の日だけ（1/1〜1/3）');
+    expect(table).toHaveTextContent('172');
+    expect(table).toHaveTextContent('まだ読んでいません');
+    expect(table).toHaveTextContent('1月の合計190');
+    expect(screen.getByTestId('month-send-now')).toHaveTextContent('1月の予定をまとめて送る');
+    expect(screen.getByTestId('month-send-tonight')).toHaveTextContent('今夜 22 時に送る');
+  });
+
+  it('［今夜 22 時に送る］は確かめてから tonight で予約する', async () => {
+    renderPanel();
+    fireEvent.click(screen.getByTestId('month-send-tonight'));
+    expect(screen.getByRole('dialog')).toHaveTextContent('今夜 22 時に1月の予定を送りますか？');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('month-send-confirm'));
+    });
+    expect(state.start).toHaveBeenCalledWith({ month: MONTH, mode: 'tonight' });
+  });
+
+  it('夕方に［すぐ送る］を押すと、確かめの窓に今夜へ回す案内を出す', async () => {
+    state.overview = overview({ evening_warning: '夕方は…' });
+    renderPanel();
+    fireEvent.click(screen.getByTestId('month-send-now'));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByTestId('month-send-evening')).toHaveTextContent('今夜');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('month-send-confirm'));
+    });
+    expect(state.start).toHaveBeenCalledWith({ month: MONTH, mode: 'now' });
+  });
+
+  it('夕方でなければ、確かめの窓に注意を出さない', () => {
+    renderPanel();
+    fireEvent.click(screen.getByTestId('month-send-now'));
+    expect(screen.queryByTestId('month-send-evening')).toBeNull();
+  });
+
+  it('予約中は時刻と［予約を取り消す］を出し、送るボタンを出さない', () => {
+    state.overview = overview({
+      active: run({
+        state: 'scheduled',
+        mode: 'tonight',
+        scheduled_at: '2026-12-05T22:00:00+09:00',
+        started_at: null,
+      }),
+    });
+    renderPanel();
+    expect(screen.getByTestId('month-send-scheduled')).toHaveTextContent(
+      '今夜 22:00 に1月の予定を送ります',
+    );
+    expect(screen.queryByTestId('month-send-now')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '予約を取り消す' }));
+    expect(state.stop).toHaveBeenCalledWith('run-1', expect.anything());
+  });
+
+  it('送っている途中は週ごとの状態・失敗と結果不明の行・［止める］を出す', () => {
+    state.overview = overview({
+      active: run({
+        weeks: [
+          week({
+            week_start: '2026-12-28',
+            date_from: '2027-01-01',
+            date_to: '2027-01-03',
+            crosses_month: true,
+            state: 'done',
+            counts: { sent: 18, failed: 0, unknown: 0, excluded: 0, past: 0 },
+          }),
+          week({
+            state: 'failed',
+            counts: { sent: 170, failed: 1, unknown: 1, excluded: 0, past: 0 },
+            failures: [
+              {
+                date: '2027-01-06',
+                start: '10:00',
+                user_name: '利用者B',
+                staff_name: '看護師A',
+                action: 'add',
+                outcome: 'failed',
+                reason: 'カイポケに利用者様が見つかりません（名前の書き方の違いなど）',
+              },
+              {
+                date: '2027-01-08',
+                start: '14:30',
+                user_name: '利用者C',
+                staff_name: '看護師D',
+                action: 'edit',
+                outcome: 'unknown',
+                reason: '書けたか分からない（カイポケの画面で確かめてください）',
+              },
+            ],
+          }),
+          week({ week_start: '2027-01-11', state: 'sending', processed: 96, total: 168 }),
+          week({ week_start: '2027-01-18' }),
+        ],
+        totals: {
+          sent: 188,
+          failed: 1,
+          unknown: 1,
+          excluded: 0,
+          planned: 0,
+          processed: 0,
+          week_errors: 0,
+        },
+      }),
+    });
+    renderPanel(true);
+    const box = screen.getByTestId('month-send-running');
+    expect(box).toHaveTextContent('1月の予定を送っています（送った 190 件）');
+    const weeks = screen.getByTestId('month-send-weeks');
+    expect(weeks).toHaveTextContent('済み 18');
+    expect(weeks).toHaveTextContent('済み 170・失敗 1');
+    expect(weeks).toHaveTextContent('送っています 96 / 168');
+    expect(weeks).toHaveTextContent('待ち');
+    const fails = screen.getByTestId('month-send-failures');
+    expect(fails).toHaveTextContent('送れなかった予定 1 件');
+    expect(fails).toHaveTextContent('1/6 10:00');
+    expect(fails).toHaveTextContent('結果不明（要目視） 1 件');
+    expect(within(box).getByRole('button', { name: '止める' })).toBeInTheDocument();
+  });
+
+  it('［止める］は確かめてから、この 1 回を止める', () => {
+    state.overview = overview({ active: run({ weeks: [week({ state: 'sending' })] }) });
+    renderPanel(true);
+    fireEvent.click(
+      within(screen.getByTestId('month-send-running')).getByRole('button', { name: '止める' }),
+    );
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '止める' }));
+    expect(state.stop).toHaveBeenCalledWith('run-1', expect.anything());
+  });
+
+  it('終わった後は結果と［失敗した週だけもう一度送る］を出し、押すと送り直す', async () => {
+    state.overview = overview({
+      latest: run({
+        state: 'completed',
+        finished_at: '2026-12-05T11:00:00+09:00',
+        weeks: [
+          week({
+            state: 'failed',
+            error: 'カイポケのほかの送信・取り込みが動いていたため、送れませんでした',
+          }),
+        ],
+        totals: {
+          sent: 500,
+          failed: 0,
+          unknown: 0,
+          excluded: 0,
+          planned: 0,
+          processed: 0,
+          week_errors: 1,
+        },
+        retry_weeks: ['2027-01-04'],
+      }),
+      step: { state: 'not_done', last_sent_at: '2026-12-05T11:00:00+09:00', changed_after: false },
+    });
+    renderPanel();
+    const last = screen.getByTestId('month-send-last');
+    expect(last).toHaveAttribute('open');
+    expect(last).toHaveTextContent('送れなかった週 1');
+    fireEvent.click(screen.getByTestId('month-send-retry'));
+    expect(screen.getByRole('dialog')).toHaveTextContent('1/4 の週');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('month-send-confirm'));
+    });
+    expect(state.retry).toHaveBeenCalledWith({ id: 'run-1', mode: 'now' });
+  });
+
+  it('結果不明だけが残った 1 回は、送り直しのボタンを出さず、カイポケで確かめる案内を出す', () => {
+    state.overview = overview({
+      latest: run({
+        state: 'completed',
+        finished_at: '2026-12-05T11:00:00+09:00',
+        weeks: [
+          week({
+            state: 'done',
+            counts: { sent: 3, failed: 0, unknown: 1, excluded: 0, past: 0 },
+            failures: [
+              {
+                date: '2027-01-08',
+                start: '14:30',
+                user_name: '利用者C',
+                staff_name: '',
+                action: 'edit',
+                outcome: 'unknown',
+                reason: '書けたか分からない（カイポケの画面で確かめてください）',
+              },
+            ],
+          }),
+        ],
+        totals: {
+          sent: 3,
+          failed: 0,
+          unknown: 1,
+          excluded: 0,
+          planned: 0,
+          processed: 0,
+          week_errors: 0,
+        },
+        retry_weeks: [],
+      }),
+    });
+    renderPanel();
+    expect(screen.queryByTestId('month-send-retry')).toBeNull();
+    expect(screen.getByTestId('month-send-failures')).toHaveTextContent(
+      'カイポケの画面で確かめてください',
+    );
+  });
+
+  it('ほかの月を送っている間は、この月を押せない', () => {
+    state.overview = overview({ active: run({ month: '2026-12' }) });
+    renderPanel(true);
+    expect(screen.getByTestId('month-send')).toHaveTextContent('いま12月の予定を送っています');
+    expect(screen.getByTestId('month-send-now')).toBeDisabled();
+    expect(screen.getByTestId('month-send-tonight')).toBeDisabled();
+  });
+
+  it('画面に機械の言葉や「直す」を出さない', () => {
+    state.overview = overview({
+      latest: run({
+        state: 'failed',
+        error: '途中で止まりました',
+        finished_at: '2026-12-05T11:00:00+09:00',
+        weeks: [week({ state: 'not_sent' })],
+      }),
+    });
+    renderPanel();
+    fireEvent.click(screen.getByTestId('month-send-now'));
+    const text = document.body.textContent ?? '';
+    for (const word of [
+      'RPA',
+      'ジョブ',
+      'dry',
+      '反映',
+      '突合',
+      '修正',
+      '直す',
+      '楽スケ',
+      'ワークフロー',
+    ]) {
+      expect(text).not.toContain(word);
+    }
+  });
+
+  it('週の状態の言葉', () => {
+    expect(weekStateText(week({ state: 'reading' }))).toBe('カイポケを読み直しています');
+    expect(weekStateText(week({ state: 'not_sent' }))).toBe('送っていません');
+    expect(
+      weekStateText(
+        week({ state: 'done', counts: { sent: 5, failed: 0, unknown: 0, excluded: 2, past: 3 } }),
+      ),
+    ).toBe('済み 5・送らなかった 2');
+    expect(weekStateText(week({ state: 'done', note: '送る予定はありませんでした' }))).toBe(
+      '送る予定はありませんでした',
+    );
+  });
+});

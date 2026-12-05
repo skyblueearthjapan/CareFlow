@@ -7,6 +7,8 @@ import { render, screen } from '@testing-library/react';
 const state = vi.hoisted(() => ({
   offices: [] as Array<{ id: string; name: string }>,
   jobs: [] as unknown[],
+  monthStatus: undefined as unknown,
+  monthSend: {} as Record<string, unknown>,
 }));
 
 vi.mock('next-auth/react', () => ({
@@ -21,6 +23,10 @@ vi.mock('@/lib/queries/integrations', () => ({
     isError: false,
   }),
   useKaipokeJobs: () => ({ data: { items: state.jobs } }),
+}));
+vi.mock('@/lib/queries/monthSend', () => ({
+  useMonthStatus: () => ({ data: state.monthStatus, isError: false }),
+  useMonthSend: (month: string) => ({ data: state.monthSend[month] }),
 }));
 vi.mock('@/lib/queries/dailySync', () => ({
   useDailySyncOffices: () => state.offices,
@@ -41,6 +47,7 @@ import {
   currentAndNextMonth,
   lastDone,
   scheduleWeekDate,
+  sendText,
 } from '../_components/MonthStatusCard';
 import { jobMonths, runningText, runningTarget } from '../_components/RunningProgress';
 
@@ -51,6 +58,8 @@ function job(op: string, status: string, completed_at: string) {
 beforeEach(() => {
   state.offices = [];
   state.jobs = [];
+  state.monthStatus = undefined;
+  state.monthSend = {};
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-12-05T10:00:00+09:00'));
 });
@@ -113,6 +122,106 @@ describe('今月のようす', () => {
     const card = screen.getByTestId('month-status');
     expect(card).toHaveTextContent('この月の同期：始めました');
     expect(card).toHaveTextContent('この月の同期：まだです');
+  });
+
+  it('月ごとの未送信 (週の内訳)・今日までの違い・最後に読んだ時刻・まとめて送るのようすを出す', () => {
+    const week = (ws: string, unsent: number | null) => ({
+      week_start: ws,
+      date_from: ws,
+      date_to: ws,
+      crosses_month: false,
+      unsent,
+      blocked: 0,
+      past_diff: 0,
+      read_at: null,
+    });
+    state.monthStatus = {
+      months: [
+        {
+          month: '2026-12',
+          unsent: 3,
+          blocked: 1,
+          past_diff: 6,
+          unread_weeks: 0,
+          read_at: '2026-12-05T10:12:00+09:00',
+          weeks: [week('2026-12-07', 2), week('2026-12-14', 1), week('2026-12-21', 0)],
+        },
+        {
+          month: '2027-01',
+          unsent: 0,
+          blocked: 0,
+          past_diff: 0,
+          unread_weeks: 4,
+          read_at: null,
+          weeks: [week('2027-01-04', null)],
+        },
+      ],
+    };
+    state.monthSend = {
+      '2027-01': {
+        month: '2027-01',
+        active: {
+          month: '2027-01',
+          state: 'running',
+          totals: { sent: 350, failed: 2, unknown: 2 },
+        },
+        latest: null,
+        step: { state: 'running', last_sent_at: null },
+      },
+    };
+    render(<MonthStatusCard />);
+    const unsent = screen.getAllByTestId('month-status-unsent');
+    expect(unsent[0]).toHaveTextContent('まだ送っていない（明日から）：3 件');
+    expect(unsent[0]).toHaveTextContent('12/7 の週 2・12/14 の週 1');
+    expect(unsent[0]).not.toHaveTextContent('12/21 の週');
+    expect(unsent[0]).toHaveTextContent('担当なしなどで送れない 1 件');
+    expect(unsent[1]).toHaveTextContent('まだカイポケを読んでいない週 4');
+    // 今日までの違いは、いまの月だけ。
+    expect(screen.getAllByTestId('month-status-diff')).toHaveLength(1);
+    expect(screen.getByTestId('month-status-diff')).toHaveTextContent('6 件');
+    const send = screen.getAllByTestId('month-status-send');
+    expect(send[0]).toHaveTextContent('月の予定を送る：—');
+    expect(send[1]).toHaveTextContent('送っています（送った 354 件）');
+    expect(screen.queryAllByRole('button')).toHaveLength(0);
+  });
+
+  it('まとめて送るのようすの言葉', () => {
+    const base = { month: '2027-01', active: null, evening_warning: null };
+    expect(sendText(undefined)).toBe('—');
+    expect(
+      sendText({
+        ...base,
+        latest: null,
+        step: { state: 'none', last_sent_at: null, changed_after: false },
+      } as never),
+    ).toBe('まだです');
+    expect(
+      sendText({
+        ...base,
+        active: { month: '2027-01', state: 'scheduled' },
+        latest: null,
+        step: { state: 'scheduled', last_sent_at: null, changed_after: false },
+      } as never),
+    ).toBe('今夜 22 時に送ります');
+    const latest = {
+      state: 'completed',
+      finished_at: '2026-12-05T11:00:00+09:00',
+      totals: { sent: 690, failed: 2, unknown: 1, week_errors: 0 },
+    };
+    expect(
+      sendText({
+        ...base,
+        latest,
+        step: { state: 'not_done', last_sent_at: latest.finished_at, changed_after: false },
+      } as never),
+    ).toBe('最後に送った 12/5 11:00（失敗 2・結果不明 1）');
+    expect(
+      sendText({
+        ...base,
+        latest: { ...latest, totals: { sent: 690, failed: 0, unknown: 0, week_errors: 0 } },
+        step: { state: 'done', last_sent_at: latest.finished_at, changed_after: false },
+      } as never),
+    ).toBe('済み（12/5 11:00）');
   });
 });
 

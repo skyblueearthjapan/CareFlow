@@ -15,6 +15,8 @@ const state = vi.hoisted(() => ({
   credentials: { configured: true } as { configured: boolean },
   stopMutate: vi.fn(),
   dailySyncOffices: [] as Array<{ id: string; name: string }>,
+  monthSend: undefined as unknown,
+  stopMonthSend: vi.fn(),
 }));
 
 vi.mock('next-auth/react', () => ({
@@ -24,6 +26,10 @@ vi.mock('@/lib/queries/integrations', () => ({
   useKaipokeLive: () => ({ data: state.live, isLoading: false }),
   useKaipokeCredentials: () => ({ data: state.credentials, isSuccess: true }),
   useStopJob: () => ({ mutate: state.stopMutate, isPending: false }),
+}));
+vi.mock('@/lib/queries/monthSend', () => ({
+  useMonthSend: () => ({ data: state.monthSend }),
+  useStopMonthSend: () => ({ mutate: state.stopMonthSend, isPending: false }),
 }));
 vi.mock('@/lib/queries/dailySync', () => ({
   useDailySyncOffices: () => state.dailySyncOffices,
@@ -102,7 +108,77 @@ beforeEach(() => {
   state.credentials = { configured: true };
   state.dailySyncOffices = [];
   state.stopMutate.mockReset();
+  state.monthSend = undefined;
+  state.stopMonthSend.mockReset();
+  window.history.replaceState(null, '', '/integrations/kaipoke');
   Element.prototype.scrollIntoView = vi.fn();
+});
+
+describe('#印で開く・月をまとめて送る間の 1 行', () => {
+  it('#trouble で開くと「困ったとき」を開く (#system は「仕組みのようす」)', () => {
+    window.history.replaceState(null, '', '/integrations/kaipoke#trouble');
+    const { unmount } = render(<KaipokeIntegrationPage />);
+    const trouble = within(screen.getByTestId('fold-trouble')).getAllByRole('button')[0]!;
+    expect(trouble).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('trouble-tools')).toBeVisible();
+    const system = within(screen.getByTestId('fold-system')).getAllByRole('button')[0]!;
+    expect(system).toHaveAttribute('aria-expanded', 'false');
+    unmount();
+
+    window.history.replaceState(null, '', '/integrations/kaipoke#system');
+    render(<KaipokeIntegrationPage />);
+    expect(within(screen.getByTestId('fold-system')).getAllByRole('button')[0]!).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(within(screen.getByTestId('fold-trouble')).getAllByRole('button')[0]!).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+  });
+
+  it('#trouble-replace でも「困ったとき」を開き、あとから #trouble に変わっても開く', () => {
+    window.history.replaceState(null, '', '/integrations/kaipoke#trouble-replace');
+    const { unmount } = render(<KaipokeIntegrationPage />);
+    expect(within(screen.getByTestId('fold-trouble')).getAllByRole('button')[0]!).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    unmount();
+
+    render(<KaipokeIntegrationPage />);
+    const trouble = within(screen.getByTestId('fold-trouble')).getAllByRole('button')[0]!;
+    fireEvent.click(trouble); // 閉じる
+    expect(trouble).toHaveAttribute('aria-expanded', 'false');
+    window.history.replaceState(null, '', '/integrations/kaipoke#trouble');
+    fireEvent(window, new HashChangeEvent('hashchange'));
+    expect(trouble).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('月をまとめて送っている間は、上の 1 行がその 1 回を言い、［止める］はその 1 回を止める', () => {
+    state.live = liveRunning('apply');
+    state.monthSend = {
+      month: '2027-01',
+      active: {
+        id: 'run-1',
+        month: '2027-01',
+        state: 'running',
+        stop_requested: false,
+        totals: { sent: 350, failed: 2, unknown: 2 },
+      },
+      latest: null,
+      step: { state: 'running', last_sent_at: null, changed_after: false },
+      evening_warning: null,
+    };
+    render(<KaipokeIntegrationPage />);
+    expect(screen.queryByTestId('running-banner')).toBeNull();
+    const banner = screen.getByTestId('month-send-banner');
+    expect(banner).toHaveTextContent('いま1月の予定をまとめて送っています（送った 354 件）');
+    fireEvent.click(within(banner).getByRole('button', { name: '止める' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '止める' }));
+    expect(state.stopMonthSend).toHaveBeenCalledWith('run-1');
+    expect(state.stopMutate).not.toHaveBeenCalled();
+  });
 });
 
 describe('カイポケ連携の画面', () => {
