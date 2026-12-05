@@ -40,6 +40,9 @@ UnknownReason = Literal[
     "visit_missing",
     "relink_ambiguous",
     "kaipoke_ambiguous",
+    "month_start_differs",
+    "month_start_local_only",
+    "month_start_kaipoke_only",
 ]
 
 #: 触れない理由の画面の文言。
@@ -66,6 +69,9 @@ UNKNOWN_LABELS: Final[Mapping[str, str]] = {
     "visit_missing": "らく助の訪問が見つかりません",
     "relink_ambiguous": "同じ中身の訪問が複数あり、結び直せません",
     "kaipoke_ambiguous": "カイポケの行を 1 つに決められません",
+    "month_start_differs": "月の同期を始めたとき、らく助とカイポケの中身が違っていました",
+    "month_start_local_only": "月の同期を始めたとき、カイポケに同じ予定がありませんでした",
+    "month_start_kaipoke_only": "月の同期を始めたとき、らく助に同じ予定がありませんでした",
 }
 
 

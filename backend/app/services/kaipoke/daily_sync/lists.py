@@ -362,6 +362,17 @@ def _base_start(base: KaipokeSyncBaseRow) -> time | None:
     return None
 
 
+def _no_base_reason(base: KaipokeSyncBaseRow) -> guards.UnknownReason:
+    """片方の指紋が空の基準 (月の始まりの向き不明) の理由。"""
+    if base.local_fingerprint and base.kaipoke_row:
+        return "month_start_differs"
+    if base.local_fingerprint:
+        return "month_start_local_only"
+    if base.kaipoke_fingerprint:
+        return "month_start_kaipoke_only"
+    return "no_base"
+
+
 async def started_months(
     db: AsyncSession, office_id: uuid.UUID, months: Sequence[date]
 ) -> set[date]:
@@ -649,6 +660,9 @@ async def build_plan_list(
             kaipoke_now=entry.kp_fp,
             local_missing_reason=entry.unknown_reason or "visit_missing",
         )
+        if entry.cls.outcome == "unknown" and entry.cls.unknown_reason == "no_base":
+            # 月の始まりで向き不明として置いた基準 (``seed``): なぜかを分けて出す。
+            entry.cls = Classification("unknown", _no_base_reason(entry_base))
         if (
             entry.cls.outcome == "kaipoke_changed"
             and entry_base.held_kaipoke_fingerprint
@@ -970,6 +984,9 @@ async def build_actual_list(
             else None
         )
         after = {
+            # 画面に出す (誰の・どの訪問か)。指紋には入れない。
+            "patient": j.rk.patient,
+            "staff": list(j.rk.staff),
             "new_start": j.new_start,
             "new_end": j.new_end,
             "arrival": j.rk.arrival,

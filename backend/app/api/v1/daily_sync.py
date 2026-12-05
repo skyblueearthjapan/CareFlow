@@ -7,8 +7,13 @@
   ``kind`` = ``plan_import``・``plan_send``・``actual_send``。旗 ``kaipoke_daily_sync`` が
   その拠点で OFF なら 404。他のジョブが動いていれば 409。
 * ``GET /{kind}/read/{job_id}`` — 進み具合と、できていれば一覧。
+* ``PATCH /items/{item_id}`` — 一覧の行の印・向きを残す (``kaipoke_daily_sync_items`` だけ)。
+* ``GET /months`` — 連携の画面の［この月の同期を始める］の状態 (前の月〜3 か月先・実績)。
+* ``POST /months/{month}/start``・``GET /months/start/{job_id}`` — 月の予定の基準を置く
+  (カイポケの CSV を読むジョブ)。もう始めた月は ``reseed`` が無ければ状態だけ返す。
+* ``POST /actual/start`` — 実績の同期を始めた日 (押した日・JST) を置く。
 
-管理者だけ。らく助の訪問・イベント・実績とカイポケには書かない。
+管理者だけ。らく助の訪問・イベント・実績とカイポケには書かない (書くのは今日の同期の表だけ)。
 """
 
 from __future__ import annotations
@@ -22,6 +27,8 @@ from pydantic import BaseModel, ConfigDict
 
 from app.core.deps import DbDep, require_role
 from app.models.user import User
+from app.services.kaipoke.daily_sync import guards, seed
+from app.services.kaipoke.daily_sync import items as items_svc
 from app.services.kaipoke.daily_sync import read as svc
 from app.services.kaipoke.sources import RpaJobConflictError, evening_warning
 from app.services.kaipoke_client import KaipokeClient, get_kaipoke_client
@@ -98,5 +105,97 @@ async def start_read(
 async def get_read(kind: Kind, job_id: uuid.UUID, db: DbDep, _user: AdminDep) -> dict[str, Any]:
     try:
         return await svc.read_view(db, kind=kind, job_id=job_id)
+    except svc.DailySyncError as exc:
+        raise _raise(exc) from exc
+
+
+class ItemPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    checked: bool | None = None
+    #: 向きを選ぶ行 (両方で変えた・向き不明) だけ。``none`` = 向きを外す (印も外れる)。
+    direction: Literal["in", "out", "none"] | None = None
+
+
+@router.patch(
+    "/items/{item_id}",
+    summary="今日の同期: 一覧の行の印・向きを残す (admin・今日の同期の表だけに書く)",
+)
+async def patch_item(
+    item_id: uuid.UUID, body: ItemPatch, db: DbDep, _user: AdminDep
+) -> dict[str, Any]:
+    try:
+        item = await items_svc.update_item(
+            db, item_id, checked=body.checked, direction=body.direction
+        )
+    except svc.DailySyncError as exc:
+        raise _raise(exc) from exc
+    return svc.item_view(item)
+
+
+class StartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    office_id: uuid.UUID
+    #: もう始めた月・実績を、置き直すと人が確かめたときだけ True。
+    reseed: bool = False
+
+
+@router.get("/months", summary="今日の同期: 月の同期の状態 (前の月〜3 か月先・実績・admin)")
+async def get_months(office_id: uuid.UUID, db: DbDep, _user: AdminDep) -> dict[str, Any]:
+    try:
+        return await seed.overview(db, office_id, today=guards.jst_today(svc.utcnow()))
+    except svc.DailySyncError as exc:
+        raise _raise(exc) from exc
+
+
+@router.post(
+    "/months/{month}/start",
+    summary="今日の同期: この月の同期を始める (カイポケの予定を読んで基準を置く・admin)",
+)
+async def start_month(
+    month: str,
+    body: StartRequest,
+    background: BackgroundTasks,
+    db: DbDep,
+    user: AdminDep,
+    kaipoke: KaipokeDep,
+) -> dict[str, Any]:
+    try:
+        first = seed.parse_month(month)
+        started = await seed.start_plan(
+            db, office_id=body.office_id, first=first, user_id=user.id, reseed=body.reseed
+        )
+    except svc.DailySyncError as exc:
+        raise _raise(exc) from exc
+    except RpaJobConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if started["job_id"] is not None:
+        background.add_task(
+            seed.run_plan_seed_job, job_id=uuid.UUID(started["job_id"]), client=kaipoke
+        )
+    return {**started, "evening_warning": evening_warning()}
+
+
+@router.get(
+    "/months/start/{job_id}",
+    summary="今日の同期: この月の同期を始めるジョブの進み具合 (admin)",
+)
+async def get_month_start(job_id: uuid.UUID, db: DbDep, _user: AdminDep) -> dict[str, Any]:
+    try:
+        return await seed.seed_job_view(db, job_id)
+    except svc.DailySyncError as exc:
+        raise _raise(exc) from exc
+
+
+@router.post(
+    "/actual/start",
+    summary="今日の同期: 実績の同期を始める (押した日を始めた日にする・admin)",
+)
+async def start_actual(body: StartRequest, db: DbDep, user: AdminDep) -> dict[str, Any]:
+    try:
+        return await seed.start_actual(
+            db, office_id=body.office_id, user_id=user.id, reseed=body.reseed
+        )
     except svc.DailySyncError as exc:
         raise _raise(exc) from exc

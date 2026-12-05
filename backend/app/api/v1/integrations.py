@@ -3164,6 +3164,10 @@ async def trigger_apply_inbound(
             ],
         )
         sheet.status = "applied"
+        # 今日の同期の基準を、取り込んだ訪問の姿に進める (同じトランザクション・§4-3 Q7)。
+        from app.services.kaipoke.daily_sync.advance import advance_visits, applied_visit_ids
+
+        await advance_visits(db, applied_visit_ids(summary.results), now=now)
         # 失敗を含む決着は恒久通知も残す (実行者以外の管理者への周知・監査)。
         # 同期実行のため実行者は画面で結果を見るが、outbound apply と同じ基盤に揃える。
         # 打刻済みのため取消/移動を見送った item (2026-10-01) は「失敗」と分けて数える
@@ -4990,6 +4994,10 @@ async def replace_inbound(
         # dry-run は visits を mutate しない (job 記録も残さない)。明示 rollback。
         await db.rollback()
     else:
+        # 今日の同期の基準を、作り直した訪問の番号で置き直す (同じトランザクション・Q9)。
+        from app.services.kaipoke.daily_sync.advance import rebase_days
+
+        await rebase_days(db, result.per_day, now=now)
         if result.skipped or result.trainee_solo:
             from app.services.checkin.notify import (
                 _active_admin_manager_users,
@@ -6138,6 +6146,17 @@ async def smart_inbound_apply(
     if payload.dry_run:
         await db.rollback()
     else:
+        # 今日の同期の基準を進める (同じトランザクション・§4-3 Q7・Q9): 置換した日は
+        # 作り直した訪問で置き直し、差分の日は取り込んだ訪問の姿に進める。
+        from app.services.kaipoke.daily_sync.advance import (
+            advance_visits,
+            applied_visit_ids,
+            rebase_days,
+        )
+
+        if replace_plan is not None:
+            await rebase_days(db, replace_plan.per_day, now=now)
+        await advance_visits(db, applied_visit_ids(diff_item_results), now=now)
         job = KaipokeJob(
             job_type="fetch",
             week_start=week_start,
