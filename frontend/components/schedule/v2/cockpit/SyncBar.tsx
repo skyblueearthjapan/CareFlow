@@ -38,16 +38,17 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { buildMonthGroups } from '@/app/(app)/integrations/kaipoke/_components/useWeeklyApply';
 import {
   DailySyncDialog,
   OfficePicker,
   useDailySyncBand,
 } from '@/components/daily-sync/DailySyncBar';
 import { ApiError } from '@/lib/api-client';
+import { buildMonthGroups, looksUnexpanded } from '@/lib/kaipoke/monthGroups';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
 import {
   useCorrectionItems,
+  useExpandStatus,
   useSendEventsOutbound,
   useStartApply,
   useStartDiffLocal,
@@ -349,6 +350,10 @@ export function SyncBar({
   // 今日の同期 (旗が ON の拠点だけ・見るだけの一覧の入口)。
   const daily = useDailySyncBand(officeId);
   const [dailyOpen, setDailyOpen] = React.useState<'plan_import' | 'plan_send' | null>(null);
+  // 旗が OFF になったら (拠点を切り替えたなど) 開いていた一覧の窓も閉じる。
+  React.useEffect(() => {
+    if (!daily.on) setDailyOpen(null);
+  }, [daily.on]);
 
   // ─── ⇧ 送る: ●未送信 ───
   const unsentMut = useUnsentSummary();
@@ -425,6 +430,8 @@ export function SyncBar({
   React.useEffect(() => {
     if (!canEdit || reloadKey === 0) return;
     void loadUnsent();
+    // 盤面が変わった = 月をまたぐ週で読んだ結果はもう古い。そのまま送らせない。
+    invalidateCrossRef.current();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadKey]);
 
@@ -434,8 +441,12 @@ export function SyncBar({
     canEdit,
     staffIdByName,
     autoStart: autoStartReconcile,
-    // 同期確認＝カイポケの現況を見直した後なので、ここでだけ送信済みの印を落とす。
-    onReady: () => void loadUnsent({ keepSent: false }),
+    // 確かめる＝カイポケの現況を見直した後なので、ここでだけ送信済みの印を落とす。
+    // 月をまたぐ週で読んだ結果も、読み直した後は古いので捨てる。
+    onReady: () => {
+      void loadUnsent({ keepSent: false });
+      invalidateCrossRef.current();
+    },
   });
   const [inId, setInId] = React.useState<string | null>(null);
 
@@ -756,20 +767,59 @@ export function SyncBar({
   const monthCross = weekEndMonth !== weekMonth;
   const diffLocalMut = useStartDiffLocal();
   const [crossSheetId, setCrossSheetId] = React.useState<string | null>(null);
+  /** true = 読んだ後に盤面が変わったので、読んだ結果を捨てた (もう一度読んでもらう)。 */
+  const [crossStale, setCrossStale] = React.useState(false);
+  /** 読むたび・捨てるたびに 1 つ進める。読んでいる間に進んだら、届いた結果は使わない。 */
+  const crossGenRef = React.useRef(0);
+  /** 読んだ (または読んでいる) 結果があるか。捨てたときに「もう一度」と伝えるかを決める。 */
+  const crossActiveRef = React.useRef(false);
   const currentWeekRef = React.useRef(weekStartIso);
   currentWeekRef.current = weekStartIso;
   React.useEffect(() => {
+    crossGenRef.current += 1;
+    crossActiveRef.current = false;
     setCrossSheetId(null);
+    setCrossStale(false);
   }, [weekStartIso]);
+  /** 盤面が変わった・読み直したときに、月ごとに読んだ結果を捨てる (送れなくする)。 */
+  const invalidateCrossRef = React.useRef(() => {});
+  invalidateCrossRef.current = () => {
+    crossGenRef.current += 1;
+    if (crossActiveRef.current) {
+      crossActiveRef.current = false;
+      setCrossStale(true);
+    }
+    setCrossSheetId(null);
+    setArmedKey((cur) => (cur?.startsWith('__cross__') ? null : cur));
+  };
   const crossItemsQuery = useCorrectionItems(crossSheetId ?? undefined, { limit: 500 });
   const crossItems = crossItemsQuery.data?.items;
   const crossGroups = React.useMemo(() => {
     if (!crossSheetId || !crossItems) return [];
     const [y, m, d] = weekStartIso.split('-').map(Number);
-    return buildMonthGroups(crossItems, new Date(y as number, (m as number) - 1, d as number));
-  }, [crossSheetId, crossItems, weekStartIso]);
+    // 「今日」は BE の過去日ガードと同じ JST で決める (端末の時計の時差に左右されない)。
+    const [ty, tm, td] = todayIso.split('-').map(Number);
+    return buildMonthGroups(
+      crossItems,
+      new Date(y as number, (m as number) - 1, d as number),
+      new Date(ty as number, (tm as number) - 1, td as number),
+    );
+  }, [crossSheetId, crossItems, weekStartIso, todayIso]);
   const crossRead = monthCross && crossSheetId != null && crossItems != null;
   const crossPending = crossGroups.reduce((n, g) => n + g.pending, 0);
+  /** 送れない行のうち、カイポケで手で合わせるもの (月の境の移動・准看／一般・担当なし)。 */
+  const crossManual = crossRead
+    ? crossGroups.reduce((n, g) => n + g.boundaryMoves + g.unsupported + g.unassigned, 0)
+    : 0;
+  // その月の展開が済んでいるか (連携の画面 ④ の「展開を忘れていませんか」と同じ見方)。
+  const startExpand = useExpandStatus(crossRead ? weekMonth : null);
+  const endExpand = useExpandStatus(crossRead ? weekEndMonth : null);
+  const monthExpanded = (m: string): boolean | undefined =>
+    m === weekMonth
+      ? startExpand.data?.expanded
+      : m === weekEndMonth
+        ? endExpand.data?.expanded
+        : undefined;
 
   /** カイポケが前の操作で塞がっているときの 409 を、ふつうの言葉にする。 */
   const sendErrorMessage = (err: unknown, fallback: string): string => {
@@ -793,16 +843,22 @@ export function SyncBar({
   /** 月をまたぐ週: カイポケを読んで月ごとに分ける (連携の画面の 2 と同じ diff-local)。 */
   const readCrossMonths = async () => {
     const week = weekStartIso;
+    crossGenRef.current += 1;
+    const gen = crossGenRef.current;
+    crossActiveRef.current = true;
     setBusy('__cross_read__');
     setCrossSheetId(null);
+    setCrossStale(false);
     try {
       const res = await diffLocalMut.mutateAsync({
         month: weekMonth,
         weekStart: week,
         weekEnd: weekEndIso,
       });
-      // 読んでいる間に週を切り替えたら、前の週の結果は捨てる。
-      if (currentWeekRef.current === week) setCrossSheetId(res.sheetId);
+      // 読んでいる間に週を切り替えた・盤面が変わったら、届いた結果は捨てる。
+      if (currentWeekRef.current === week && crossGenRef.current === gen) {
+        setCrossSheetId(res.sheetId);
+      }
     } catch (err) {
       toast.error(sendErrorMessage(err, 'カイポケを読めませんでした'));
     } finally {
@@ -818,7 +874,7 @@ export function SyncBar({
     try {
       await startApplyMut.mutateAsync({ sheetId: crossSheetId, dryRun: false, month });
       toast.success(
-        `${group?.label ?? `${monthNo(month)} 月分`}をカイポケへ送り始めました（1件あたり約30〜60秒）。` +
+        `全拠点の${group?.label ?? `${monthNo(month)} 月分`}をカイポケへ送り始めました（1件あたり約30〜60秒）。` +
           'そのまま見守っていて大丈夫です',
       );
       // 送った行は送信済みになる。月ごとの件数を読み直す。
@@ -869,27 +925,61 @@ export function SyncBar({
   // 月をまたぐ週は、読んだ後なら月ごとの「送れる」件数も ⇧ に足す。読む前は分からない (?)。
   const outTotal = outCount + (crossRead ? crossPending : 0);
   const outUnknown = monthCross && !crossRead;
-  const statusKind: 'running' | 'cross' | 'unknown' | 'diff' | 'same' = running
-    ? 'running'
-    : outUnknown
-      ? 'cross'
-      : !monthCross && noSnapshot && rec.phase !== 'ready'
-        ? 'unknown'
-        : inCount + outTotal + needsCheckCount > 0
-          ? 'diff'
-          : 'same';
+  // 送っている間 (読む・数える・サービス内容を合わせる以外) は「送っています」と言う。
+  const sending =
+    busy != null &&
+    busy !== '__unsent_load__' &&
+    busy !== '__cross_read__' &&
+    !busy.startsWith('__svc__');
+  // 取り込む・詳しくの違いがあれば、月をまたぐ週で送る分が分からなくても ⚠ を先に出す。
+  const otherDiffs = inCount + needsCheckCount > 0;
+  const statusKind:
+    | 'sending'
+    | 'running'
+    | 'diffCross'
+    | 'cross'
+    | 'unknown'
+    | 'diff'
+    | 'manual'
+    | 'same' = sending
+    ? 'sending'
+    : running
+      ? 'running'
+      : outUnknown
+        ? otherDiffs
+          ? 'diffCross'
+          : 'cross'
+        : !monthCross && noSnapshot && rec.phase !== 'ready'
+          ? 'unknown'
+          : inCount + outTotal + needsCheckCount > 0
+            ? 'diff'
+            : crossManual > 0
+              ? 'manual'
+              : 'same';
   const statusText = {
+    sending: 'らく助が送っています…',
     running: 'らく助が読んでいます…',
+    diffCross: '⚠ 違いがあります・? 月をまたぐ週です',
     cross: '? 月をまたぐ週です',
     unknown: '? まだ読んでいません',
     diff: '⚠ 違いがあります',
+    manual: `⚠ カイポケで手で合わせる予定が ${crossManual} 件あります`,
     same: '✓ カイポケと同じ',
   }[statusKind];
+  const statusTitle =
+    statusKind === 'manual'
+      ? '月の境をまたぐ日の移動・准看護師／一般・担当なしの予定は、らく助から送れません。［⇧ カイポケへ送る］の欄で中身を見て、カイポケで手で合わせてください'
+      : statusKind === 'diffCross'
+        ? 'カイポケから取り込む違いがあります。送る分は、月をまたぐ週のため［⇧ カイポケへ送る］の欄で読むまで分かりません'
+        : undefined;
   const statusCls = {
+    sending: 'bg-brand-primary-50 text-brand-primary-hover',
     running: 'bg-brand-primary-50 text-brand-primary-hover',
+    diffCross: 'bg-warning-bg text-warning-strong',
     cross: 'bg-bg-base text-text-secondary',
     unknown: 'bg-bg-base text-text-secondary',
     diff: 'bg-warning-bg text-warning-strong',
+    manual: 'bg-warning-bg text-warning-strong',
     same: 'bg-success-bg text-success',
   }[statusKind];
 
@@ -907,23 +997,29 @@ export function SyncBar({
   };
 
   /** らく助の作業中演出 (同期確認/取り込む/送る の各パネル共通)。 */
+  // 月をまたぐ週を読んでいる間は、確かめるの段 (イベント・訪問…) と関係が無いので段を出さない。
+  const crossReading = busy === '__cross_read__';
   const workingBlock = running ? (
     <div className="mt-2 space-y-2" data-testid="sync-working">
       <RakusukeWorking
         message={workingLabel}
-        sub="約2〜3分。その間も盤面は見られます"
+        sub={
+          crossReading ? '約 1 分。その間も盤面は見られます' : '約2〜3分。その間も盤面は見られます'
+        }
         pose="calendar"
       />
-      <div className="flex flex-wrap gap-1.5" data-testid="sync-progress">
-        {progressSteps(rec.phase, rec.busyKey).map((s) => (
-          <span
-            key={s.label}
-            className={cn('rounded-full border px-2.5 py-0.5 text-[12px]', STEP_CLS[s.state])}
-          >
-            {s.label}
-          </span>
-        ))}
-      </div>
+      {crossReading ? null : (
+        <div className="flex flex-wrap gap-1.5" data-testid="sync-progress">
+          {progressSteps(rec.phase, rec.busyKey).map((s) => (
+            <span
+              key={s.label}
+              className={cn('rounded-full border px-2.5 py-0.5 text-[12px]', STEP_CLS[s.state])}
+            >
+              {s.label}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   ) : null;
 
@@ -959,11 +1055,18 @@ export function SyncBar({
             : '見るだけ。日・週・月の範囲で、まだ送っていない予定を読みます'}
         </span>
         <span className="flex-1" />
+        <OfficePicker
+          offices={daily.offices}
+          value={daily.officeId}
+          onChange={daily.setOfficeId}
+          label="一覧の拠点"
+          compact
+        />
         <Button
           type="button"
           size="sm"
           variant="outline"
-          className="h-7 px-2.5 text-[12px]"
+          className="h-8 px-3 text-[13px]"
           data-testid={`sync-daily-open-${kind === 'plan_import' ? 'in' : 'out'}`}
           onClick={() => setDailyOpen(kind)}
         >
@@ -991,6 +1094,7 @@ export function SyncBar({
             statusCls,
           )}
           data-testid="sync-status"
+          title={statusTitle}
         >
           {statusText}
           {checkedAt ? (
@@ -1000,14 +1104,6 @@ export function SyncBar({
             </small>
           ) : null}
         </span>
-        {daily.on ? (
-          <OfficePicker
-            offices={daily.offices}
-            value={daily.officeId}
-            onChange={daily.setOfficeId}
-          />
-        ) : null}
-
         <span className="flex-1" />
 
         <Button
@@ -1038,7 +1134,14 @@ export function SyncBar({
           }
           onClick={() => togglePanel('out')}
         >
-          ⇧ カイポケへ送る <span className="tnum">{outUnknown ? '?' : outTotal}</span>
+          ⇧ カイポケへ送る{' '}
+          {outUnknown ? (
+            <span className="tnum" aria-label="まだ数えていません" title="まだ数えていません">
+              ?
+            </span>
+          ) : (
+            <span className="tnum">{outTotal}</span>
+          )}
         </Button>
         <Button
           type="button"
@@ -1094,7 +1197,8 @@ export function SyncBar({
         ) : null}
       </div>
 
-      {rec.error ? (
+      {/* 取り込み済みの知らせは ⇩ の欄に出すので、帯の下には重ねて出さない。 */}
+      {rec.error && !(rec.sheetApplied && openPanel === 'in') ? (
         <p className="px-3 pb-2 text-[12px] text-error" data-testid="sync-error">
           {rec.error}
         </p>
@@ -1123,9 +1227,7 @@ export function SyncBar({
               className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-warning-bg px-2.5 py-2 text-[13px] text-warning-strong"
               data-testid="sync-in-sheet-applied"
             >
-              <span>
-                この違いはもう取り込みました。［確かめる］でもう一度カイポケを読んでください
-              </span>
+              <span>この違いはもう取り込みました。［確かめる］でもう一度読んでください</span>
               <Button
                 type="button"
                 size="sm"
@@ -1240,9 +1342,11 @@ export function SyncBar({
               title="違いをすべて、らく助へ取り込みます（カイポケに合わせる）"
               onClick={() => arm('__in_all__', () => void rec.applyAllDiffs())}
             >
-              {armedKey === '__in_all__'
-                ? `${inCount}件すべて取り込む？もう一度押す`
-                : `⇩ ${inCount}件すべて取り込む`}
+              <span aria-live="polite">
+                {armedKey === '__in_all__'
+                  ? `${inCount}件すべて取り込む？もう一度押す`
+                  : `⇩ ${inCount}件すべて取り込む`}
+              </span>
             </Button>
           </div>
         </div>
@@ -1272,7 +1376,7 @@ export function SyncBar({
             >
               <p className="text-[13px] text-text-primary">
                 この週は {monthNo(weekMonth)} 月と {monthNo(weekEndMonth)}{' '}
-                月にまたがります。カイポケを読んでから、月ごとに分けて送ります。
+                月にまたがります。カイポケを読んでから、月ごとに分けて送ります（すべての拠点の分をまとめて読み、送ります）。
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -1296,6 +1400,15 @@ export function SyncBar({
                 </Link>
               </div>
               {busy === '__cross_read__' ? workingBlock : null}
+              {crossStale && !crossSheetId && busy !== '__cross_read__' ? (
+                <p
+                  className="rounded bg-warning-bg px-2 py-1 text-[13px] font-bold text-warning-strong"
+                  role="status"
+                  data-testid="sync-out-cross-stale"
+                >
+                  盤面が変わりました。もう一度読んでください
+                </p>
+              ) : null}
               {crossSheetId && !crossItems ? (
                 <p className="text-[12px] text-text-muted">読んだ結果を数えています…</p>
               ) : null}
@@ -1303,6 +1416,23 @@ export function SyncBar({
                 <ul className="space-y-1.5">
                   {crossGroups.map((g) => {
                     const key = `__cross__${g.month}`;
+                    const breakdown = [
+                      g.adds > 0 ? `追加 ${g.adds}` : '',
+                      g.updates > 0 ? `変更 ${g.updates}` : '',
+                      g.deletes > 0 ? `取消 ${g.deletes}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join('・');
+                    const pastBlocked = g.blocked - g.boundaryMoves - g.unsupported - g.unassigned;
+                    const blockedReasons = [
+                      pastBlocked > 0 ? `今日と過去の日 ${pastBlocked}` : '',
+                      g.boundaryMoves > 0 ? `月の境をまたぐ日の移動 ${g.boundaryMoves}` : '',
+                      g.unsupported > 0 ? `准看・一般 ${g.unsupported}` : '',
+                      g.unassigned > 0 ? `担当なし ${g.unassigned}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join('・');
+                    const unexpanded = looksUnexpanded(g, monthExpanded(g.month));
                     return (
                       <li
                         key={g.month}
@@ -1310,9 +1440,10 @@ export function SyncBar({
                         data-testid={`sync-out-cross-month-${g.month}`}
                       >
                         <span className="font-bold text-text-primary">{g.label}</span>
-                        <span className="text-text-secondary">
+                        <span className="text-text-secondary" data-testid="sync-out-cross-counts">
                           送れる <b className="tnum">{g.pending}</b> 件
-                          {g.blocked > 0 ? `・送れない ${g.blocked} 件` : ''}
+                          {breakdown ? `（${breakdown}）` : ''}
+                          {g.blocked > 0 ? `・送れない ${g.blocked} 件（${blockedReasons}）` : ''}
                           {g.sent > 0 ? `・送った ${g.sent} 件` : ''}
                         </span>
                         <span className="flex-1" />
@@ -1323,18 +1454,30 @@ export function SyncBar({
                           className="h-8 px-3 text-[13px]"
                           disabled={actionsDisabled || g.pending === 0}
                           data-testid={`sync-out-cross-send-${g.month}`}
+                          title={`すべての拠点の ${monthNo(g.month)} 月分をまとめて送ります（連携の画面の［月末の準備］の 2 と同じ）`}
                           onClick={() => arm(key, () => void sendCrossMonth(g.month))}
                         >
-                          {armedKey === key
-                            ? `${monthNo(g.month)} 月分 ${g.pending}件を送る？もう一度押す`
-                            : `⇧ ${monthNo(g.month)} 月分を送る ${g.pending}`}
+                          <span aria-live="polite">
+                            {armedKey === key
+                              ? `全拠点の ${monthNo(g.month)} 月分 ${g.pending}件を送ります。もう一度押す`
+                              : `⇧ ${monthNo(g.month)} 月分を送る ${g.pending}`}
+                          </span>
                         </Button>
                         {g.blocked > 0 ? (
                           <small className="w-full text-[12px] text-text-muted">
-                            送れない行（今日と過去の日
-                            {g.boundaryMoves > 0 ? '・月の境をまたぐ日の移動' : ''}
-                            ）は、カイポケで手で合わせてください。
+                            送れない行（{blockedReasons}）は、カイポケで手で合わせてください。
                           </small>
+                        ) : null}
+                        {unexpanded ? (
+                          <p
+                            className="w-full rounded bg-warning-bg px-2 py-1 text-[12px] text-warning-strong"
+                            role="alert"
+                            data-testid={`sync-out-cross-unexpanded-${g.month}`}
+                          >
+                            <b>展開を忘れていませんか</b>　{monthNo(g.month)}{' '}
+                            月分は送る行がすべて「追加」です。カイポケにこの月の予定がまだ無いのかもしれません。連携の画面の［月末の準備］の
+                            1（展開）が済んでいるかを確かめてください。
+                          </p>
                         ) : null}
                       </li>
                     );
@@ -1468,9 +1611,11 @@ export function SyncBar({
                   arm('__unsent_all__', () => void sendUnsent(sendableRows, '__unsent_all__'))
                 }
               >
-                {armedKey === '__unsent_all__'
-                  ? `${sendableRows.length}件すべて送る？もう一度押す`
-                  : `⇧ ${sendableRows.length}件すべて送る`}
+                <span aria-live="polite">
+                  {armedKey === '__unsent_all__'
+                    ? `${sendableRows.length}件すべて送る？もう一度押す`
+                    : `⇧ ${sendableRows.length}件すべて送る`}
+                </span>
               </Button>
             )}
           </div>

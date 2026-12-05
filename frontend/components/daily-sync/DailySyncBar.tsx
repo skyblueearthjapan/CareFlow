@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/dialog';
 import { isAdminRole } from '@/lib/rbac';
 import { useDailySyncOffices, type DailySyncKind } from '@/lib/queries/dailySync';
+import { cn } from '@/lib/utils';
 
 import { DailySyncPanel } from './DailySyncPanel';
 
@@ -38,18 +39,27 @@ export function OfficePicker({
   offices,
   value,
   onChange,
+  label = '拠点',
+  compact = false,
 }: {
   offices: ReadonlyArray<{ id: string; name: string }>;
   value: string;
   onChange: (id: string) => void;
+  /** 欄の名前 (帯の中では「一覧の拠点」)。 */
+  label?: string;
+  /** 帯の中に置くとき (高さ h-8・文字 13px で帯のボタンにそろえる)。 */
+  compact?: boolean;
 }) {
   if (offices.length < 2) return null;
   return (
-    <label className="flex items-center gap-2 text-sm">
-      <span>拠点</span>
+    <label className={cn('flex items-center gap-2', compact ? 'text-[13px]' : 'text-sm')}>
+      <span>{label}</span>
       <select
-        aria-label="拠点"
-        className="h-9 rounded-md border border-border-default px-2 text-sm"
+        aria-label={label}
+        className={cn(
+          'rounded-md border border-border-default px-2',
+          compact ? 'h-8 text-[13px]' : 'h-9 text-sm',
+        )}
         value={value}
         onChange={(e) => onChange(e.target.value)}
       >
