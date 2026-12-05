@@ -6,6 +6,13 @@
  * 月は画面で選ぶ (来月〜いまの月＋3 か月)。展開は async で走り、結果 (状態ごとの利用者の
  * 一覧) は expand-status を読み直して出す。予定があるので飛ばした方 (rows_present) は、
  * 1 名ずつ［上書きして展開］できる (mode=overwrite・userIds=[その方])。
+ *
+ * 連携の画面の並べ直し (renkei-page-redesign §3-2・§3-4)：
+ * - variant="step"：「月末の準備」の 1。月は上の欄で選ぶ (month を渡す)。展開した月は「済み」にし、
+ *   月全体をもう一度展開する道は出さない。
+ * - variant="trouble"：「困ったとき」の［1 名だけもう一度展開する］。月をここで選び、1 名ずつの上書きと、
+ *   月全体をもう一度展開する道を出す。まだ展開していない月の展開ボタンは出さない。
+ * 月全体の展開の確かめでは、月の名前に印を付けるまで押せない。
  */
 import { useState } from 'react';
 import { toast } from 'sonner';
@@ -37,13 +44,25 @@ type Confirm = { kind: 'month'; again: boolean } | { kind: 'user'; user: ExpandU
 export function ExpandMonthPanel({
   busy,
   credentialsConfigured,
+  month: fixedMonth,
+  variant = 'trouble',
 }: {
   busy: boolean;
   credentialsConfigured: boolean;
+  /** 渡すと、その月に決める (月を選ぶ欄を出さない)。 */
+  month?: string;
+  variant?: 'step' | 'trouble';
 }) {
   const months = expandableMonths();
-  const [month, setMonth] = useState<string>(months[0] as string);
+  const [pickedMonth, setMonth] = useState<string>(months[0] as string);
+  const month = fixedMonth ?? pickedMonth;
   const [confirm, setConfirm] = useState<Confirm | null>(null);
+  // 月全体の展開は、月の名前に印を付けてから押す (元に戻せず、試しもできないため)。
+  const [monthChecked, setMonthChecked] = useState(false);
+  const openConfirm = (c: Confirm) => {
+    setMonthChecked(false);
+    setConfirm(c);
+  };
   const status = useExpandStatus(month);
   const expand = useStartExpand();
 
@@ -79,55 +98,69 @@ export function ExpandMonthPanel({
   return (
     <div className="space-y-3" data-testid="expand-month-panel">
       <div className="flex flex-wrap items-center gap-2">
-        <label htmlFor="expand-month" className="text-sm font-medium text-text-primary">
-          展開する月
-        </label>
-        <select
-          id="expand-month"
-          value={month}
-          onChange={(e) => setMonth(e.target.value)}
-          disabled={expand.isPending}
-          className="h-9 rounded-md border border-border-default bg-bg-base px-2 text-sm"
-        >
-          {months.map((m) => (
-            <option key={m} value={m}>
-              {monthLabel(m)}
-            </option>
-          ))}
-        </select>
+        {fixedMonth === undefined && (
+          <>
+            <label htmlFor="expand-month" className="text-sm font-medium text-text-primary">
+              展開する月
+            </label>
+            <select
+              id="expand-month"
+              value={month}
+              onChange={(e) => setMonth(e.target.value)}
+              disabled={expand.isPending}
+              className="h-9 rounded-md border border-border-default bg-bg-base px-2 text-sm"
+            >
+              {months.map((m) => (
+                <option key={m} value={m}>
+                  {monthLabel(m)}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
         {status.isLoading ? (
           <span className="text-sm text-text-muted">確かめています…</span>
         ) : status.isError ? (
           // 展開は元に戻せない書き込み。状況が分からないときは押させない。
           <span className="text-sm text-error">
-            展開の状況を読めませんでした。ページを読み込み直してください。
+            展開の状況を読めませんでした。もう一度ページを開いてください。
           </span>
         ) : mainRunning ? (
           <span className="text-sm font-medium text-brand-primary" role="status">
-            展開しています…（数秒ごとに読み直します）
+            展開しています…（数秒ごとに確かめます）
           </span>
         ) : data?.expanded ? (
           <>
             <span className="inline-flex items-center gap-1 rounded bg-success-bg px-2 py-1 text-xs font-medium text-success">
               ✓ 展開済み
+              {data.expandedAt ? `（${fmtWhen(data.expandedAt)}）` : ''}
             </span>
-            <button
-              type="button"
-              onClick={() => setConfirm({ kind: 'month', again: true })}
+            {variant === 'trouble' && (
+              <button
+                type="button"
+                onClick={() => openConfirm({ kind: 'month', again: true })}
+                disabled={blocked}
+                className="text-xs text-text-muted underline hover:text-error disabled:opacity-50"
+              >
+                月全体をもう一度展開
+              </button>
+            )}
+          </>
+        ) : variant === 'step' ? (
+          <>
+            <Button
+              size="sm"
+              onClick={() => openConfirm({ kind: 'month', again: Boolean(data?.interrupted) })}
               disabled={blocked}
-              className="text-xs text-text-muted underline hover:text-error disabled:opacity-50"
             >
-              月全体をもう一度展開
-            </button>
+              ⇧ この月を展開する
+            </Button>
+            <span className="text-xs text-text-muted">かかる時間の目安：15〜20 分</span>
           </>
         ) : (
-          <Button
-            size="sm"
-            onClick={() => setConfirm({ kind: 'month', again: Boolean(data?.interrupted) })}
-            disabled={blocked}
-          >
-            この月を展開する
-          </Button>
+          <span className="text-sm text-text-muted">
+            この月はまだ展開していません。上の「月末の準備」の 1 で展開します。
+          </span>
         )}
       </div>
       {data && !status.isError && !mainRunning && !data.expanded && data.interrupted && (
@@ -147,16 +180,18 @@ export function ExpandMonthPanel({
           {data.notStartedError ? `：${data.notStartedError}` : ''}
         </p>
       )}
-      <p className="text-xs text-text-muted">
-        選べるのは来月から 3 か月先までです。いまの月と過ぎた月は展開しません。
-      </p>
+      {fixedMonth === undefined && (
+        <p className="text-xs text-text-muted">
+          選べるのは来月から 3 か月先までです。いまの月と過ぎた月は展開しません。
+        </p>
+      )}
 
       {data && !status.isError && (
         <ExpandResult
           data={data}
           runningUserIds={runningUserIds}
           blocked={blocked}
-          onOverwrite={(user) => setConfirm({ kind: 'user', user })}
+          onOverwrite={(user) => openConfirm({ kind: 'user', user })}
         />
       )}
 
@@ -188,7 +223,7 @@ export function ExpandMonthPanel({
                       カイポケの週間パターンから、この月の予定を作ります。この月の予定がもうある方は飛ばし、終わった後に一覧でお知らせします（直接の送信のとき）。
                     </p>
                     <p className="text-warning-strong">
-                      ロボット（RPA）で動いているときは、予定がある方も上書きします。
+                      ロボットで動いているときは、予定がある方も上書きします。
                       {confirm?.kind === 'month' && confirm.again
                         ? data?.expanded
                           ? 'この月はもう展開しています。手で入れた予定や送った変更が消えることがあります。'
@@ -198,6 +233,15 @@ export function ExpandMonthPanel({
                     <p className="text-text-muted">
                       かかる時間の目安：直接の送信で 1 名 6 秒ほど、ロボットで 1 名 40 秒ほど。
                     </p>
+                    <label className="flex items-center gap-2 rounded-md border border-error bg-error-bg px-3 py-2 text-base font-bold text-text-primary">
+                      <input
+                        type="checkbox"
+                        checked={monthChecked}
+                        onChange={(e) => setMonthChecked(e.target.checked)}
+                        data-testid="expand-confirm-month-check"
+                      />
+                      {monthLabel(month)}を展開します（元に戻せません）
+                    </label>
                   </>
                 )}
               </div>
@@ -207,7 +251,11 @@ export function ExpandMonthPanel({
             <Button variant="outline" onClick={() => setConfirm(null)}>
               やめる
             </Button>
-            <Button variant="destructive" disabled={expand.isPending} onClick={() => void start()}>
+            <Button
+              variant="destructive"
+              disabled={expand.isPending || (confirm?.kind === 'month' && !monthChecked)}
+              onClick={() => void start()}
+            >
               {confirm?.kind === 'user' ? '上書きして展開する' : '展開する'}
             </Button>
           </DialogFooter>
@@ -215,6 +263,14 @@ export function ExpandMonthPanel({
       </Dialog>
     </div>
   );
+}
+
+function fmtWhen(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(
+    d.getMinutes(),
+  ).padStart(2, '0')}`;
 }
 
 function ExpandResult({

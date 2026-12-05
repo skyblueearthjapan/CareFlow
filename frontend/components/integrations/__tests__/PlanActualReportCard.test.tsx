@@ -228,7 +228,7 @@ describe('PlanActualReportCard', () => {
     expect(JSON.parse(opts.body)).toEqual({ month: '2026-07' });
     await waitFor(() => expect(toastMock.success).toHaveBeenCalledTimes(1));
     expect(String(toastMock.success.mock.calls[0][0])).toContain('2026年7月');
-    expect(String(toastMock.success.mock.calls[0][0])).toContain('約2分');
+    expect(String(toastMock.success.mock.calls[0][0])).toContain('2 分ほど');
   });
 
   it('開始後は短時間ロックして二度押しを防ぎ、15 秒で解ける', async () => {
@@ -259,16 +259,16 @@ describe('PlanActualReportCard', () => {
     render(wrap(<PlanActualReportCard />));
     await waitFor(() => expect(screen.getByTestId('plan-actual-start-button')).toBeDisabled());
     expect(screen.getByTestId('plan-actual-running').textContent).toContain(
-      '2026年7月の実績を取得中',
+      '2026年7月の実績を読んでいます',
     );
   });
 
-  it('対象月のジョブが running なら「取得中…」を出す (ジョブ行から)', async () => {
+  it('選んだ月のジョブが running なら「読んでいます…」を出す (ジョブ行から)', async () => {
     setup({ jobs: [planActualJob({ status: 'running', result_summary: null })] });
     render(wrap(<PlanActualReportCard />));
     await waitFor(() =>
       expect(screen.getByTestId('plan-actual-running').textContent).toContain(
-        '2026年8月の実績を取得中…（約2分）',
+        '2026年8月の実績を読んでいます…（2 分ほど）',
       ),
     );
     expect(screen.queryByTestId('plan-actual-summary')).toBeNull();
@@ -285,7 +285,9 @@ describe('PlanActualReportCard', () => {
     });
     render(wrap(<PlanActualReportCard />));
     await waitFor(() => expect(screen.getByTestId('plan-actual-start-button')).toBeDisabled());
-    expect(screen.getByTestId('plan-actual-running').textContent).toContain('他の処理が実行中です');
+    expect(screen.getByTestId('plan-actual-running').textContent).toContain(
+      'ほかの操作が動いています',
+    );
   });
 
   it('running → completed に変わるとリロードなしで件数が出る (ポーリング)', async () => {
@@ -334,12 +336,12 @@ describe('PlanActualReportCard', () => {
     expect(screen.queryByTestId('plan-actual-summary')).toBeNull();
   });
 
-  it('開始が 409 なら「別の処理が実行中です」', async () => {
+  it('開始が 409 なら「ほかの操作が動いています」', async () => {
     setup({ start: () => Promise.reject(new ApiError('API 409', 409, { detail: '実行中です' })) });
     render(wrap(<PlanActualReportCard />));
     fireEvent.click(screen.getByTestId('plan-actual-start-button'));
     await waitFor(() => expect(toastMock.warning).toHaveBeenCalledTimes(1));
-    expect(String(toastMock.warning.mock.calls[0][0])).toBe('別の処理が実行中です');
+    expect(String(toastMock.warning.mock.calls[0][0])).toBe('ほかの操作が動いています');
     expect(toastMock.error).not.toHaveBeenCalled();
   });
 
@@ -359,7 +361,7 @@ describe('PlanActualReportCard', () => {
     fireEvent.click(screen.getByTestId('plan-actual-start-button'));
     await waitFor(() => expect(toastMock.warning).toHaveBeenCalledTimes(1));
     expect(String(toastMock.warning.mock.calls[0][0])).toBe(
-      '応答が返りませんでしたが、取得は続いている可能性があります。しばらく待って「最新のレポートを開く」でご確認ください。',
+      '応答が返りませんでしたが、取得は続いている可能性があります。しばらく待って「前の A4 を開く」で確かめてください。',
     );
     expect(toastMock.error).not.toHaveBeenCalled();
     // 二度押し防止のロックもかける
@@ -395,7 +397,7 @@ describe('PlanActualReportCard', () => {
     await waitFor(() => expect(screen.queryByTestId('plan-actual-summary')).toBeNull());
   });
 
-  it('「最新のレポートを開く」は HTML を新しいタブへ開く', async () => {
+  it('「前の A4 を開く」は HTML を新しいタブへ開く', async () => {
     setup();
     render(wrap(<PlanActualReportCard />));
     fireEvent.click(screen.getByTestId('plan-actual-report-button'));

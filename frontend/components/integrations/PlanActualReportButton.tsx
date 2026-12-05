@@ -86,7 +86,7 @@ export function PlanActualReportButton({
       size={size}
       onClick={run}
       disabled={isPending}
-      title={`${monthLabel(month)}の予実比較（予定×実績）を印刷用 HTML（A4）で開きます（read-only）`}
+      title={`${monthLabel(month)}の予定と実績を見比べた A4 を開きます（読むだけ）`}
       data-testid="plan-actual-report-button"
       className={className}
     >

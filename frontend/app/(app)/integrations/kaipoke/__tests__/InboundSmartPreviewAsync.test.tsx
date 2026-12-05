@@ -145,7 +145,7 @@ describe('InboundControls — 訪問の読み込み (バックグラウンド)',
     const user = userEvent.setup();
     render(<Harness />);
 
-    expect(screen.getByText('訪問の取得に失敗しました')).toBeInTheDocument();
+    expect(screen.getByText('訪問を読めませんでした')).toBeInTheDocument();
     expect(screen.getByText(detail)).toBeInTheDocument();
     expect(screen.queryByText(/API 409/)).not.toBeInTheDocument();
 
@@ -176,7 +176,7 @@ describe('InboundControls — 訪問の読み込み (バックグラウンド)',
     expect(smartPreviewMutateAsync).not.toHaveBeenCalled();
     await waitFor(() => expect(eventsPreviewMutateAsync).toHaveBeenCalledTimes(1));
 
-    await user.click(screen.getByRole('button', { name: '読み込み直す' }));
+    await user.click(screen.getByRole('button', { name: 'もう一度読む' }));
     await waitFor(() =>
       expect(smartPreviewMutateAsync).toHaveBeenCalledWith({ weekStart: thisMonday() }),
     );

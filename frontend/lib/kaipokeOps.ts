@@ -33,22 +33,39 @@ export const KAIPOKE_OP_LABELS: Readonly<Record<string, string>> = {
   'plan-actual-compare': '予実比較（月）',
 };
 
-/** 連携コンソール「直近のジョブ履歴」用の言い回し。
- *  すぐ上の手順カード (WeeklyApplyControls) が Step 01/02/04・案内文が「①の…」「②で…」
- *  なので、履歴も同じ丸数字で対応が取れるようにする (2026-08-09 の表記を維持)。 */
-export const CONSOLE_OP_LABELS: Readonly<Record<string, string>> = {
-  expand: '①スケジュール展開',
-  diff: '②差分を計算',
-  apply: '④カイポケへ反映',
-  // 手順①〜④とは別立ての月次オペなので丸数字は付けない (正典と同じ言い回し)。
-  'plan-actual-compare': '予実比較（月）',
+/** 連携の画面「仕組みのようす」の「最近やったこと」の言い回し (設計 renkei-page-redesign §6 の言葉の表)。
+ *  書く操作には向きの記号 (⇧ カイポケへ・⇩ らく助へ) を付け、読むだけの操作には付けない。
+ *  「反映」「差分」「プレビュー」「RPA」などの言葉は使わない。 */
+export const RECORD_OP_LABELS: Readonly<Record<string, string>> = {
+  apply: '⇧ カイポケへ送る',
+  'events-outbound': '⇧ イベントをカイポケへ送る',
+  'apply-inbound': '⇩ カイポケから取り込む（変わった分）',
+  'smart-apply': '⇩ カイポケから取り込む',
+  'replace-inbound': '⇩ 入れ替えて取り込む',
+  'apply-events': '⇩ イベントを取り込む',
+  'diff-local': 'カイポケを読んで確かめる（送る前）',
+  'diff-inbound': 'カイポケを読んで確かめる（取り込む前）',
+  'events-preview': 'イベントを読んで確かめる',
+  'smart-preview': 'カイポケを読んで確かめる（取り込む前）',
+  export: 'カイポケの予定を読む',
+  expand: '⇧ 月を展開する',
+  diff: 'カイポケを読んで確かめる',
+  'login-test': '接続を確かめる',
+  'plan-actual-compare': '予定と実績を見比べる',
 };
 
-/** 「直近の取り込み」行の言い回し (取り込みカード内なので「取り込み（…）」で足りる)。 */
+/** 「最近やったこと」の 1 行の名前。辞書に無い op は「そのほかの操作」、op が無いジョブは向きだけ。 */
+export function recordOpLabel(job: KaipokeJobLike | null | undefined): string {
+  const op = jobOp(job);
+  if (op) return RECORD_OP_LABELS[op] ?? 'そのほかの操作';
+  return job?.job_type === 'push' ? '⇧ カイポケへ送る' : 'カイポケを読む';
+}
+
+/** 「入れ替えて取り込む」の札の中の取り込みの記録の言い回し。 */
 export const INBOUND_HISTORY_OP_LABELS: Readonly<Record<string, string>> = {
-  'smart-apply': '取り込み（自動判別）',
-  'replace-inbound': '取り込み（置換）',
-  'apply-inbound': '取り込み（差分）',
+  'smart-apply': '取り込み',
+  'replace-inbound': '入れ替えて取り込み',
+  'apply-inbound': '取り込み（変わった分）',
 };
 
 /** 連携結果レポートを出せる op (実書込の 6 op)。 */

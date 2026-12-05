@@ -145,6 +145,10 @@ async function fetchThenApply(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: /（訪問＋イベント）/ }));
   await waitFor(() => expect(screen.getByTestId('smart-apply-button')).toBeInTheDocument());
   await user.click(screen.getByTestId('smart-apply-button'));
+  // 確かめの窓：変わる件数を打ち込んでから押す (PO 12/5)
+  const expected = screen.queryByTestId('inbound-confirm-expected');
+  if (expected)
+    await user.type(screen.getByTestId('inbound-confirm-count'), expected.textContent ?? '');
   await user.click(screen.getByRole('button', { name: '取り込む' }));
 }
 
@@ -183,7 +187,7 @@ describe('InboundControls — ❸取り込みの失敗', () => {
     await waitFor(() => expect(screen.getByTestId('smart-apply-error')).toBeInTheDocument());
     expect(screen.getByTestId('smart-apply-button')).toBeDisabled();
     expect(screen.getByTestId('smart-apply-error').textContent).toContain(
-      '❶ プレビューを取り直してから再実行してください',
+      '［カイポケを読んで確かめる］をもう一度押してから、取り込んでください',
     );
   });
 
@@ -264,11 +268,15 @@ describe('InboundControls — ❸取り込みの失敗', () => {
     const text = screen.getByTestId('smart-apply-error').textContent ?? '';
     expect(text).toContain('何も取り込んでいません');
     expect(text).not.toContain('kaipoke busy');
-    expect(text).not.toContain('❶ プレビューを取り直して');
+    expect(text).not.toContain('もう一度押してから、取り込んでください');
     expect(applyEventsMutateAsync).not.toHaveBeenCalled();
     expect(screen.getByTestId('smart-apply-button')).toBeEnabled();
 
     await user.click(screen.getByTestId('smart-apply-button'));
+    // 確かめの窓：変わる件数を打ち込んでから押す (PO 12/5)
+    const expected = screen.queryByTestId('inbound-confirm-expected');
+    if (expected)
+      await user.type(screen.getByTestId('inbound-confirm-count'), expected.textContent ?? '');
     await user.click(screen.getByRole('button', { name: '取り込む' }));
     await waitFor(() => expect(applyEventsMutateAsync).toHaveBeenCalledTimes(1));
     expect(toastSuccess).toHaveBeenCalledTimes(1);

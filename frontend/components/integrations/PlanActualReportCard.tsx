@@ -39,7 +39,7 @@ const UNCONFIRMED_NOTE =
 
 /** 応答が返らなかったとき (5xx / 524 / ネットワーク断) の案内。ジョブは走っている可能性が高い。 */
 const AMBIGUOUS_START_NOTE =
-  '応答が返りませんでしたが、取得は続いている可能性があります。しばらく待って「最新のレポートを開く」でご確認ください。';
+  '応答が返りませんでしたが、取得は続いている可能性があります。しばらく待って「前の A4 を開く」で確かめてください。';
 
 /** 二度押し防止の保険 (ジョブ一覧に pending が現れるまでの空白を埋める)。 */
 const START_LOCK_MS = 15_000;
@@ -205,18 +205,18 @@ export function PlanActualReportCard({ credentialsConfigured = true }: PlanActua
       await start.mutateAsync({ month });
       lock();
       toast.success(
-        `${formatMonthLabel(month)}の実績取得を開始しました（約2分）。終わると「直近の結果」に件数が出ます。`,
+        `${formatMonthLabel(month)}の実績を読み始めました（2 分ほど）。終わると「前の結果」に件数が出ます。`,
       );
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
-        toast.warning('別の処理が実行中です');
+        toast.warning('ほかの操作が動いています');
         return;
       }
       if (e instanceof ApiError && e.status < 500) {
         // 4xx は BE の日本語 detail をそのまま見せる (無ければ定型文)。
         toast.error(
           planActualErrorDetail(e) ??
-            '実績の取得を開始できませんでした。時間をおいてもう一度お試しください。',
+            '実績を読み始められませんでした。少し待ってから、もう一度押してください。',
         );
         return;
       }
@@ -230,13 +230,13 @@ export function PlanActualReportCard({ credentialsConfigured = true }: PlanActua
   return (
     <div data-testid="plan-actual-card">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <h2 className="font-serif text-lg font-bold text-text-primary">予実比較（月）</h2>
-        <span className="text-sm text-text-secondary">カイポケの予定 × 実績</span>
+        <h3 className="text-base font-bold text-text-primary">予定と実績を見比べる</h3>
+        <span className="text-sm text-text-secondary">読むだけ（どちらにも書きません）</span>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
         <label htmlFor="plan-actual-month" className="text-sm text-text-secondary">
-          対象月
+          月
         </label>
         <select
           id="plan-actual-month"
@@ -260,37 +260,32 @@ export function PlanActualReportCard({ credentialsConfigured = true }: PlanActua
           disabled={busy || start.isPending}
           title={
             credentialsConfigured
-              ? 'カイポケから対象月の実績を取得し、らく助の予定と突き合わせます（約2分・RPA を使用）'
-              : '先に接続設定を完了してください'
+              ? 'カイポケからこの月の実績を読み、らく助の予定と見比べた A4 を作ります（2 分ほど）'
+              : '先に右上の［設定］→［接続設定］を済ませてください'
           }
           data-testid="plan-actual-start-button"
         >
-          {start.isPending ? '開始中…' : '実績を取得して比較'}
+          {start.isPending ? '始めています…' : 'カイポケを読んで見比べる'}
         </Button>
 
-        <PlanActualReportButton
-          month={month}
-          size="md"
-          label="最新のレポートを開く"
-          className="h-9"
-        />
+        <PlanActualReportButton month={month} size="md" label="前の A4 を開く" className="h-9" />
       </div>
 
       {/* 実行中の案内 (単一スロットなので他オペで塞がっていることもある) */}
       {(monthRunning || otherPlanActualRunning || liveRunning) && (
         <p className="mt-2 text-sm text-info" data-testid="plan-actual-running">
           {monthRunning
-            ? `${formatMonthLabel(month)}の実績を取得中…（約2分）`
+            ? `${formatMonthLabel(month)}の実績を読んでいます…（2 分ほど）`
             : otherPlanActualRunning
-              ? `${formatMonthLabel(otherMonth ?? '')}の実績を取得中…（約2分）`
-              : '他の処理が実行中です。終わってから実行してください。'}
+              ? `${formatMonthLabel(otherMonth ?? '')}の実績を読んでいます…（2 分ほど）`
+              : 'ほかの操作が動いています。終わってから押してください。'}
         </p>
       )}
 
       {/* 直近の結果 (完了ジョブの件数) */}
       {summaryLine && (
         <p className="mt-2 text-sm text-text-primary" data-testid="plan-actual-summary">
-          <span className="text-text-secondary">直近の結果：</span>
+          <span className="text-text-secondary">前の結果：</span>
           {summaryLine}
         </p>
       )}

@@ -75,7 +75,7 @@ export function SyncReportButton({
       size={size}
       onClick={run}
       disabled={isPending}
-      title="この連携ジョブの結果を印刷用 HTML（A4 縦）で開きます（read-only）"
+      title="この操作の結果を A4 で開きます（読むだけ）"
       data-testid="sync-report-button"
       className={className}
     >

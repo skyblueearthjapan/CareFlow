@@ -158,4 +158,24 @@ describe('DailySyncMonthsCard', () => {
     await user.click(screen.getByRole('button', { name: '実績の同期を始める' }));
     expect(state.actualMutate.mock.calls[0]?.[0]).toEqual({ officeId: 'o1', reseed: false });
   });
+
+  it('月末の準備の 3 (month を渡す) は選んだ月を前に出し、ほかの月と実績は［詳しく］の中', async () => {
+    const user = userEvent.setup();
+    render(<DailySyncMonthsCard month="2027-01" />);
+    expect(screen.queryByRole('heading', { name: '今日の同期を始める' })).toBeNull();
+    const details = screen.getByText('詳しく（ほかの月・実績の同期）').closest('details')!;
+    // 選んだ月の行は［詳しく］の外
+    const lists = screen.getAllByRole('list');
+    expect(within(lists[0]!).getByText('2027年1月')).toBeInTheDocument();
+    expect(within(lists[0]!).queryByText('2026年12月')).toBeNull();
+    // ほかの月と実績は［詳しく］の中に残す (いまの月もここから始められる)
+    expect(within(details).getByText('2026年12月')).toBeInTheDocument();
+    expect(within(details).getByRole('button', { name: '実績の同期を始める' })).toBeInTheDocument();
+    await user.click(within(lists[0]!).getByRole('button', { name: 'この月の同期を始める' }));
+    expect(state.monthMutate.mock.calls[0]?.[0]).toEqual({
+      officeId: 'o1',
+      month: '2027-01',
+      reseed: false,
+    });
+  });
 });

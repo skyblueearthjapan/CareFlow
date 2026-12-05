@@ -9,9 +9,13 @@
  *
  * ページ自体が admin 限定 (Sidebar strictAdmin + ページ内ガード + BE RBAC) なので
  * これは「権限の壁」ではなく「うっかり触る/肩越しに見える」を減らす配置上の工夫。
+ *
+ * 12/5 (renkei-page-redesign §8)：カイポケと関係のない「音声記録の使った量」と「地図の控え」
+ * (Geocoding) への道を、連携の画面の本文からこのメニューへ移した (行き先は /integrations)。
  */
 import { useState } from 'react';
-import { KeyRound, Settings } from 'lucide-react';
+import Link from 'next/link';
+import { BarChart3, KeyRound, MapPin, Settings } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -71,6 +75,18 @@ export function IntegrationSettingsMenu({
             {needsAttention && (
               <span className="ml-auto text-[10px] font-bold text-warning-strong">未設定</span>
             )}
+          </Button>
+          <Button type="button" variant="ghost" className="w-full justify-start text-sm" asChild>
+            <Link href="/integrations#voice-usage" onClick={() => setMenuOpen(false)}>
+              <BarChart3 className="mr-2 h-4 w-4" strokeWidth={1.75} />
+              使った量（音声記録）
+            </Link>
+          </Button>
+          <Button type="button" variant="ghost" className="w-full justify-start text-sm" asChild>
+            <Link href="/integrations#geocoding" onClick={() => setMenuOpen(false)}>
+              <MapPin className="mr-2 h-4 w-4" strokeWidth={1.75} />
+              地図の控え
+            </Link>
           </Button>
         </PopoverContent>
       </Popover>

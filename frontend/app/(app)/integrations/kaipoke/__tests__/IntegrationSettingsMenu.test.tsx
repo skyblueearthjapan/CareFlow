@@ -57,4 +57,17 @@ describe('IntegrationSettingsMenu', () => {
     fireEvent.click(screen.getByTestId('integration-settings-menu'));
     expect(await screen.findByText('未設定')).toBeInTheDocument();
   });
+
+  it('音声記録の使った量と地図の控えへの道は、この［設定］の中に置く (12/5 本文から移した)', async () => {
+    render(<IntegrationSettingsMenu />);
+    fireEvent.click(screen.getByTestId('integration-settings-menu'));
+    expect(await screen.findByRole('link', { name: /使った量（音声記録）/ })).toHaveAttribute(
+      'href',
+      '/integrations#voice-usage',
+    );
+    expect(screen.getByRole('link', { name: /地図の控え/ })).toHaveAttribute(
+      'href',
+      '/integrations#geocoding',
+    );
+  });
 });

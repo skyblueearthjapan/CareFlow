@@ -40,13 +40,17 @@ function job(over: Record<string, unknown>) {
   };
 }
 
-describe('KaipokeJobsList — 連携結果レポートボタン', () => {
+describe('KaipokeJobsList — 最近やったことの記録', () => {
   beforeEach(() => fetcherMock.mockReset());
 
-  it('op ラベルを表示し、完了 × 対象 op の行だけ 📄 レポートを出す', async () => {
+  it('ふつうの言葉で出し、完了 × 対象の行だけ A4 を出す・登録のボタンと英語の状態は出さない', async () => {
     fetcherMock.mockResolvedValue({
       items: [
-        job({ id: '00000000-0000-4000-8000-00000000000a', params: { op: 'apply' } }),
+        job({
+          id: '00000000-0000-4000-8000-00000000000a',
+          params: { op: 'apply' },
+          result_summary: { result: { success: 172, failed: 2 } },
+        }),
         job({
           id: '00000000-0000-4000-8000-00000000000b',
           job_type: 'fetch',
@@ -61,39 +65,42 @@ describe('KaipokeJobsList — 連携結果レポートボタン', () => {
         job({ id: '00000000-0000-4000-8000-00000000000d', job_type: 'fetch', params: {} }),
       ],
       total: 4,
-      limit: 50,
+      limit: 20,
       offset: 0,
     });
 
     render(wrap(<KaipokeJobsList />));
 
-    // op ラベル (raw な job_type ではなく現場の言葉・正典の表記)
-    expect(await screen.findByText('訪問をカイポケへ送信')).toBeInTheDocument();
-    expect(screen.getByText('カイポケから取込（自動判別）')).toBeInTheDocument();
-    expect(screen.getByText('取込プレビュー')).toBeInTheDocument();
-    // op を持たないジョブは job_type にフォールバック (フィルタの選択肢と混ざらないよう行内で見る)
-    const rows = screen.getAllByRole('row');
-    expect(within(rows[4]!).getByText('fetch')).toBeInTheDocument();
-    // 「種類」フィルタ (fetch/push) との対応は小さなヒントで残す
-    expect(screen.getAllByText('（送信）')).toHaveLength(1);
-    expect(screen.getAllByText('（取得）')).toHaveLength(3);
-    expect(screen.getByRole('columnheader', { name: '内容' })).toBeInTheDocument();
+    expect(await screen.findByText('⇧ カイポケへ送る')).toBeInTheDocument();
+    expect(screen.getByText('⇩ カイポケから取り込む')).toBeInTheDocument();
+    expect(screen.getByText('カイポケを読んで確かめる（取り込む前）')).toBeInTheDocument();
+    expect(screen.getByText('カイポケを読む')).toBeInTheDocument();
+    expect(screen.getByText('済み 172 件・失敗 2 件')).toBeInTheDocument();
+    expect(screen.getByText('動いています')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'やったこと' })).toBeInTheDocument();
 
-    // レポートボタンは apply (completed) の 1 行だけ
     await waitFor(() => expect(screen.getAllByTestId('sync-report-button')).toHaveLength(1));
-    // 「詳細」リンクは全行に残る
-    expect(screen.getAllByRole('link', { name: '詳細' })).toHaveLength(4);
+    expect(screen.getByTestId('sync-report-button')).toHaveTextContent('A4');
+    // 使っていない登録のボタン・英語の状態・ロボットの言葉は出さない
+    expect(screen.queryByText(/ジョブ登録/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/completed|running|fetch|push/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/もっと見る/)).not.toBeInTheDocument();
+    const rows = screen.getAllByRole('row');
+    expect(rows).toHaveLength(5);
+    expect(within(rows[1]!).getByText('済み 172 件・失敗 2 件')).toBeInTheDocument();
   });
 
-  it('失敗した対象ジョブにもレポートボタンを出す', async () => {
+  it('失敗した対象の行にも A4 を出し、20 件より多ければ［もっと見る］', async () => {
     fetcherMock.mockResolvedValue({
       items: [job({ status: 'failed', params: { op: 'events-outbound' } })],
-      total: 1,
-      limit: 50,
+      total: 30,
+      limit: 20,
       offset: 0,
     });
     render(wrap(<KaipokeJobsList />));
     expect(await screen.findByTestId('sync-report-button')).toBeInTheDocument();
-    expect(screen.getByText('イベントをカイポケへ送信')).toBeInTheDocument();
+    expect(screen.getByText('⇧ イベントをカイポケへ送る')).toBeInTheDocument();
+    expect(screen.getByText('失敗')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'もっと見る' })).toBeInTheDocument();
   });
 });

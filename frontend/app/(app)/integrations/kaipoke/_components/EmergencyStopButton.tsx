@@ -1,7 +1,7 @@
 'use client';
 
 /**
- * EmergencyStopButton — 非常停止（確認ダイアログ付き）。
+ * EmergencyStopButton — 動いている操作の［止める］（確認ダイアログ付き・設計 renkei-page-redesign §3-6）。
  *
  * kaipoke は単一スロットで、停止は「現在処理中の1件が完了してから」効く
  * グレースフル停止。旧 GAS の巨大赤ボタンを、CareFlow のトーンで落ち着いた
@@ -30,21 +30,27 @@ export function EmergencyStopButton({
 
   return (
     <>
-      <Button variant="destructive" onClick={() => setOpen(true)} disabled={pending}>
-        非常停止
+      <Button
+        variant="outline"
+        size="sm"
+        className="border-error text-error hover:bg-error-bg"
+        onClick={() => setOpen(true)}
+        disabled={pending}
+      >
+        止める
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>実行を停止しますか？</DialogTitle>
+            <DialogTitle>止めますか？</DialogTitle>
             <DialogDescription>
-              現在処理中の1件が完了した時点で、安全に停止します。すでにカイポケへ反映済みの
-              変更は取り消されません（この操作は Ctrl+Z の対象外です）。
+              いま動いている 1
+              件が終わったところで止めます。ここまで送った分は残ります。残りは送りません。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)}>
-              続行する
+              続ける
             </Button>
             <Button
               variant="destructive"
@@ -54,7 +60,7 @@ export function EmergencyStopButton({
                 setOpen(false);
               }}
             >
-              停止する
+              止める
             </Button>
           </DialogFooter>
         </DialogContent>
