@@ -168,6 +168,8 @@ class KaipokeCsvRow:
     secondary: StaffCell | None = None
     tertiary: StaffCell | None = None
     remarks: str = ""
+    # 元の訪問 (CSV には出さない)。今日の同期が訪問ごとの指紋を取るときに使う。
+    visit_id: uuid.UUID | None = None
 
 
 def _fmt_time(t: time) -> str:
@@ -468,6 +470,7 @@ async def resolve_month_rows(db: AsyncSession, opts: BuildOptions) -> list[Kaipo
                 # 備考列は常に空。転記すると内部文字列がカイポケを汚染し差分も濁るため
                 # 出さない (カイポケ向け備考が必要になれば専用フィールドを別途設ける)。
                 remarks="",
+                visit_id=v.id,
             )
         )
     return result
