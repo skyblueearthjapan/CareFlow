@@ -80,6 +80,56 @@ describe('Combobox (単一選択)', () => {
     expect(screen.queryByRole('listbox')).toBeNull();
   });
 
+  it('clearable: × は部品のボタンの外の本物のボタン・部品の読み上げ名に入らない・外すと部品へ戻る', () => {
+    render(<Harness clearable initial="p1" />);
+    const clear = screen.getByRole('button', { name: '選んだ方を外す' });
+    expect(clear.tagName).toBe('BUTTON');
+    expect(clear.getAttribute('type')).toBe('button');
+    expect(trigger().contains(clear)).toBe(false);
+    expect(trigger().querySelector('button, [role="button"]')).toBeNull();
+    expect(trigger().textContent).not.toContain('選んだ方を外す');
+    expect(trigger().getAttribute('aria-label')).toBeNull();
+    fireEvent.click(clear);
+    expect(document.activeElement).toBe(trigger());
+  });
+
+  it('clearable: 開いている間に × を押すと、外れて閉じる', () => {
+    const onChange = vi.fn();
+    render(<Harness clearable initial="p2" onChange={onChange} />);
+    open();
+    expect(screen.getByRole('listbox')).toBeTruthy();
+    const clear = screen.getByTestId('combobox-clear');
+    fireEvent.pointerDown(clear);
+    fireEvent.click(clear);
+    expect(onChange).toHaveBeenCalledWith('');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(trigger().textContent).toContain('患者: すべて');
+    expect(screen.queryByTestId('combobox-clear')).toBeNull();
+  });
+
+  it('clearable: 開くと選んでいる方が光り、すぐ Enter を押しても外れない', () => {
+    const onChange = vi.fn();
+    render(<Harness clearable initial="p2" onChange={onChange} />);
+    open();
+    const selected = screen
+      .getAllByRole('option')
+      .find((o) => o.getAttribute('aria-selected') === 'true');
+    expect(selected?.textContent).toContain('青木 さくら');
+    fireEvent.keyDown(screen.getByPlaceholderText('検索...'), { key: 'Enter' });
+    expect(onChange).toHaveBeenCalledWith('p2');
+    expect(onChange).not.toHaveBeenCalledWith('');
+    expect(trigger().textContent).toContain('青木 さくら');
+  });
+
+  it('clearable: 値が無いときは「すべて」ではなく先頭の本物の候補が光る', () => {
+    render(<Harness clearable />);
+    open();
+    const selected = screen
+      .getAllByRole('option')
+      .find((o) => o.getAttribute('aria-selected') === 'true');
+    expect(selected?.textContent).toContain('大髙 美穂');
+  });
+
   it('clearable: 先頭の「すべて」を選ぶと外れる', () => {
     const onChange = vi.fn();
     render(<Harness clearable initial="p2" onChange={onChange} />);

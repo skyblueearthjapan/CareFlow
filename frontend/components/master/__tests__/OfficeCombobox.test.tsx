@@ -1,5 +1,5 @@
 /**
- * OfficeCombobox — 絞り込みの用途では外せる (StaffCombobox・PatientCombobox とそろえる)。
+ * OfficeCombobox — 主担当拠点を必ず選ぶ欄なので外せない形のまま。
  * かなの違いは Combobox がそろえる (combobox.test.tsx)。
  */
 import * as React from 'react';
@@ -10,18 +10,15 @@ vi.mock('@/components/ui/combobox', () => ({
   Combobox: ({
     options,
     clearable,
-    clearLabel,
     searchPlaceholder,
   }: {
     options: { value: string; label: string }[];
     clearable?: boolean;
-    clearLabel?: string;
     searchPlaceholder?: string;
   }) => (
     <ul
       data-testid="combobox-options"
       data-clearable={clearable ? 'yes' : 'no'}
-      data-clear-label={clearLabel ?? ''}
       data-search-placeholder={searchPlaceholder ?? ''}
     >
       {options.map((o) => (
@@ -52,17 +49,5 @@ describe('OfficeCombobox', () => {
     expect(Array.from(ul.querySelectorAll('li')).map((li) => li.textContent)).toEqual([
       '東拠点 (東京都)',
     ]);
-  });
-
-  it('clearable / clearLabel で外せる (候補には混ぜない)', () => {
-    const { unmount } = render(<OfficeCombobox value="o1" onChange={() => undefined} clearable />);
-    expect(screen.getByTestId('combobox-options').getAttribute('data-clearable')).toBe('yes');
-    unmount();
-
-    render(<OfficeCombobox value="o1" onChange={() => undefined} clearLabel="拠点: すべて" />);
-    const ul = screen.getByTestId('combobox-options');
-    expect(ul.getAttribute('data-clearable')).toBe('yes');
-    expect(ul.getAttribute('data-clear-label')).toBe('拠点: すべて');
-    expect(ul.querySelectorAll('li')).toHaveLength(1);
   });
 });

@@ -6,6 +6,7 @@ import { Check, ChevronsUpDown, Search, X } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
+import { inputFocusCls } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Badge } from '@/components/ui/badge';
 import { matchesSearchText } from '@/lib/search-normalize';
@@ -33,8 +34,9 @@ interface ComboboxSingleProps extends ComboboxBaseProps {
   onChange?: (value: string) => void;
   /**
    * 絞り込みの用途で、選んだ値を外せるようにする (onChange('') を呼ぶ)。
-   * 値があるとき部品の中に × を出し、候補の先頭に clearLabel の項目を出す。
-   * 選んだ方をもう一度押しても外れる。必ず選ぶ欄では付けない。
+   * 値があるとき部品の右端に × を重ね (部品のボタンの外・押すと部品へフォーカスを戻す)、
+   * 候補の先頭に clearLabel の項目を出す。選んだ方をもう一度押しても外れる (Enter では外さない)。
+   * 外側の箱は部品の幅に合わせて縮むので、幅は className で決める。必ず選ぶ欄では付けない。
    */
   clearable?: boolean;
   /** 先頭の「外す」項目の文言 (既定「すべて」)。 */
@@ -54,6 +56,12 @@ const cmdGroupCls =
 
 const cmdItemCls =
   'relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none data-[selected=true]:bg-bg-muted data-[selected=true]:text-text-primary data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50';
+
+/**
+ * 部品の枠の光り方は Input・探す欄とそろえる (枠をブランド色・外に薄い輪。レビュー L-4)。
+ * Button の既定 (濃い輪＋すき間) を上書きする (cn の後勝ち)。
+ */
+const triggerFocusCls = cn(inputFocusCls, 'focus-visible:ring-offset-0');
 
 /** 先頭の「外す」項目の内部値 (実在の id と衝突しない)。 */
 const CLEAR_ITEM_VALUE = '__combobox_clear__';
@@ -87,6 +95,9 @@ export function Combobox(props: ComboboxProps) {
   } = props;
   const [open, setOpen] = React.useState(false);
   const [search, setSearch] = React.useState('');
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
+  // Enter で選んだか (クリックとの違い)。Enter は選んでいる方に当たっても外さない。
+  const pickedByEnter = React.useRef(false);
 
   const handleOpenChange = React.useCallback((next: boolean) => {
     setOpen(next);
@@ -123,6 +134,7 @@ export function Combobox(props: ComboboxProps) {
             disabled={disabled}
             className={cn(
               'w-full justify-between min-h-10 h-auto py-1.5',
+              triggerFocusCls,
               !selected.length && 'text-text-muted',
               className,
             )}
@@ -209,54 +221,78 @@ export function Combobox(props: ComboboxProps) {
   const { clearable = false, clearLabel = 'すべて' } = props;
   const selectedLabel = options.find((o) => o.value === value)?.label;
   const canClear = clearable && !!value && !disabled;
+  // 開いたとき光らせる候補：選んでいる方、無ければ先頭の本物の候補 (「すべて」ではなく)。
+  // 開いてすぐ Enter を押しても外れないようにする (レビュー L-2)。
+  const initialHighlight = clearable ? value || options.find((o) => !o.disabled)?.value : undefined;
 
   const select = (next: string) => {
     props.onChange?.(next);
     handleOpenChange(false);
   };
-  const clearFromTrigger = (e: React.SyntheticEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
+  const clearFromOutside = () => {
     props.onChange?.('');
+    handleOpenChange(false);
+    triggerRef.current?.focus();
   };
+
+  const triggerButton = (
+    <PopoverTrigger asChild>
+      <Button
+        ref={triggerRef}
+        type="button"
+        variant="outline"
+        role="combobox"
+        aria-expanded={open}
+        disabled={disabled}
+        className={cn(
+          'w-full justify-between',
+          triggerFocusCls,
+          !value && 'text-text-muted',
+          className,
+          // 外す × (外側に重ねる) の場所を空けておく。値の有無で文字の位置が動かないよう常に。
+          clearable && 'pr-8',
+        )}
+      >
+        <span className="truncate">{selectedLabel ?? placeholder}</span>
+        <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+      </Button>
+    </PopoverTrigger>
+  );
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
-      <PopoverTrigger asChild>
-        <Button
-          type="button"
-          variant="outline"
-          role="combobox"
-          aria-expanded={open}
-          disabled={disabled}
-          className={cn('w-full justify-between', !value && 'text-text-muted', className)}
-        >
-          <span className="truncate">{selectedLabel ?? placeholder}</span>
-          <span className="ml-2 flex shrink-0 items-center gap-1">
-            {canClear ? (
-              // ボタンの中に button は置けないので、span を押せる形にする。
-              <span
-                role="button"
-                tabIndex={0}
-                aria-label="選んだ方を外す"
-                data-testid="combobox-clear"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={clearFromTrigger}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') clearFromTrigger(e);
-                }}
-                className="inline-flex h-4 w-4 items-center justify-center rounded-sm opacity-60 hover:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </span>
-            ) : null}
-            <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-50" />
-          </span>
-        </Button>
-      </PopoverTrigger>
+      {clearable ? (
+        // × はボタンの中に置けない (入れ子の操作部品になる) ので、外側の箱に重ねる。
+        // 幅は className (部品の側) で決まり、箱はそれに合わせて縮む。
+        <div className="relative inline-flex max-w-full">
+          {triggerButton}
+          {canClear ? (
+            <button
+              type="button"
+              aria-label="選んだ方を外す"
+              data-testid="combobox-clear"
+              onClick={clearFromOutside}
+              className="absolute right-1 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted hover:text-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        triggerButton
+      )}
       <PopoverContent className="w-[--radix-popover-trigger-width] p-0">
         <CommandPrimitive
           filter={filter}
+          defaultValue={initialHighlight}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter') return;
+            pickedByEnter.current = true;
+            // cmdk は Enter の中で同期に onSelect を呼ぶので、その後に戻す。
+            queueMicrotask(() => {
+              pickedByEnter.current = false;
+            });
+          }}
           className="flex h-full w-full flex-col overflow-hidden rounded-md bg-bg-base text-text-primary"
         >
           <div className="flex items-center border-b border-border-default px-3">
@@ -290,7 +326,12 @@ export function Combobox(props: ComboboxProps) {
                   value={opt.value}
                   disabled={opt.disabled}
                   // 絞り込みの用途では、選んだ方をもう一度押すと外れる。
-                  onSelect={() => select(clearable && value === opt.value ? '' : opt.value)}
+                  // Enter (開いてすぐは選んでいる方が光っている) では外さない。
+                  onSelect={() =>
+                    select(
+                      clearable && value === opt.value && !pickedByEnter.current ? '' : opt.value,
+                    )
+                  }
                   className={cmdItemCls}
                 >
                   <Check

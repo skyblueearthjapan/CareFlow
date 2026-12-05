@@ -18,13 +18,6 @@ interface OfficeComboboxProps {
   value: string;
   /** Fired with the new UUID (empty string preserved as ''). */
   onChange: (id: string) => void;
-  /**
-   * 絞り込みの用途で、選んだ方を外せるようにする (× / 先頭の項目 / もう一度押す → onChange(''))。
-   * clearLabel を渡したときも外せるようになる。必ず選ぶ欄 (主担当拠点) では付けない。
-   */
-  clearable?: boolean;
-  /** 先頭の「外す」項目の文言。例: '拠点: すべて'。渡すと clearable を付けたのと同じになる。 */
-  clearLabel?: string;
   disabled?: boolean;
   placeholder?: string;
   className?: string;
@@ -33,8 +26,6 @@ interface OfficeComboboxProps {
 export function OfficeCombobox({
   value,
   onChange,
-  clearable,
-  clearLabel,
   disabled,
   placeholder = '拠点を選択',
   className,
@@ -58,8 +49,6 @@ export function OfficeCombobox({
       options={options}
       value={value || undefined}
       onChange={(v) => onChange(v ?? '')}
-      clearable={clearable || !!clearLabel}
-      clearLabel={clearLabel}
       placeholder={isLoading ? '読み込み中…' : placeholder}
       searchPlaceholder="拠点名・住所で検索"
       emptyText="拠点が見つかりません"
