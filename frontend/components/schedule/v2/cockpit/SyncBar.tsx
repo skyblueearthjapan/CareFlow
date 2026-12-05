@@ -34,6 +34,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { useSendEventsOutbound, useStartApply } from '@/lib/queries/integrations';
 import { useUnsentSummary, useVisitServiceOverride } from '@/lib/queries/cockpit';
 import { useUpdateStaff } from '@/lib/queries/staff';
@@ -678,7 +679,7 @@ export function SyncBar({
           'そのまま見守っていて大丈夫です',
       );
     } catch (err) {
-      toast.error(`送信に失敗しました: ${err instanceof Error ? err.message : String(err)}`);
+      toast.error(`送信に失敗しました: ${apiErrorMessage(err)}`);
     } finally {
       setBusy(null);
     }

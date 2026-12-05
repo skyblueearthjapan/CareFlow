@@ -16,22 +16,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSession } from 'next-auth/react';
 import { useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
 
 import { usePublishScreenContext, type ScreenContext } from '@/components/agent/screenContext';
 import { RakusukeTitle } from '@/components/brand/Rakusuke';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Card } from '@/components/ui/card';
+import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { isoWeekFromLocalDate } from '@/lib/format/isoWeek';
 import { useScrollToHash } from '@/lib/hooks/useScrollToHash';
 import { useDailySyncOffices } from '@/lib/queries/dailySync';
 import { useKaipokeCredentials, useKaipokeLive, useStopJob } from '@/lib/queries/integrations';
+import { useMonthSend, useStopMonthSend } from '@/lib/queries/monthSend';
 
 import { MonthlyActualTab } from '../../records/_components/monthly-actual/MonthlyActualTab';
 import { KaipokeJobsList } from '../_components/KaipokeJobsList';
 import { expandableMonths } from './_components/expandMonth';
-import { FoldSection } from './_components/FoldSection';
+import { FoldSection, foldForHash } from './_components/FoldSection';
 import { IntegrationSettingsMenu } from './_components/IntegrationSettingsMenu';
 import { MonthPrepSection } from './_components/MonthPrepSection';
+import { MonthSendBanner } from './_components/MonthSendBanner';
 import { MonthStatusCard } from './_components/MonthStatusCard';
 import { RunningBanner, runningTarget, type RunningTarget } from './_components/RunningProgress';
 import { TroubleTools } from './_components/TroubleTools';
@@ -68,7 +72,13 @@ export default function KaipokeIntegrationPage() {
   const [sendWeek, setSendWeek] = useState<Date | null>(null);
   const [activeArea, setActiveArea] = useState<ActiveArea>('month_prep');
 
+  // 月をまとめて送る 1 回 (月を問わず、いま送っている 1 回を BE が返す)。
+  const monthSendData = useMonthSend(prepMonth).data;
+  const sendRun = monthSendData?.active?.state === 'running' ? monthSendData.active : null;
+  const stopMonthSend = useStopMonthSend();
   const running = Boolean(live?.running);
+  // 月をまとめて送る間は、週と週の合間でカイポケが空いて見えても、ほかの書く操作を待たせる。
+  const writeBusy = running || Boolean(sendRun);
   const reachable = live?.reachable ?? true;
   const latestJob = live?.latestJob ?? null;
   const onStop = () => {
@@ -85,6 +95,17 @@ export default function KaipokeIntegrationPage() {
     wasRunning.current = running;
   }, [running, qc]);
 
+  // #trouble などで開いたとき、畳んだ欄を開く (開いてから、その場所へ移る)。
+  useEffect(() => {
+    const openFold = () => {
+      const fold = foldForHash(window.location.hash);
+      if (fold === 'trouble') setTroubleOpen(true);
+      if (fold === 'system') setSystemOpen(true);
+    };
+    openFold();
+    window.addEventListener('hashchange', openFold);
+    return () => window.removeEventListener('hashchange', openFold);
+  }, []);
   // #month-close などで開いたとき、上の欄が読み込まれてから、その場所へ移る。
   useScrollToHash(isAdmin);
 
@@ -156,14 +177,31 @@ export default function KaipokeIntegrationPage() {
         </Alert>
       )}
 
-      {running && live && (
-        <RunningBanner
-          live={live}
-          target={target}
-          stopPending={stop.isPending}
-          onStop={onStop}
-          onGoTo={goTo}
+      {sendRun ? (
+        <MonthSendBanner
+          run={sendRun}
+          stopPending={stopMonthSend.isPending}
+          onStop={() =>
+            stopMonthSend.mutate(sendRun.id, {
+              onError: (e) => toast.error(apiErrorMessage(e, '止められませんでした')),
+            })
+          }
+          onGoTo={() => {
+            setPrepMonth(sendRun.month);
+            goTo('prep-send');
+          }}
         />
+      ) : (
+        running &&
+        live && (
+          <RunningBanner
+            live={live}
+            target={target}
+            stopPending={stop.isPending}
+            onStop={onStop}
+            onGoTo={goTo}
+          />
+        )
       )}
 
       <div onPointerDownCapture={onPrepArea} onFocusCapture={onPrepArea}>
@@ -210,7 +248,7 @@ export default function KaipokeIntegrationPage() {
         onOpenChange={setTroubleOpen}
       >
         <TroubleTools
-          running={running}
+          running={writeBusy}
           credentialsConfigured={credentialsConfigured}
           live={live}
           stopPending={stop.isPending}

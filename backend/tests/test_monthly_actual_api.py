@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from openpyxl import load_workbook
 from sqlalchemy import select
+from sqlalchemy import update as sa_update
 
 from app.core.security import create_access_token, hash_password
 from app.models import Notification, Patient, Staff, User, Visit, VisitCheckin
@@ -852,3 +853,56 @@ async def test_schedule_is_dropped_three_hours_after_its_time(client, db, monkey
     assert view["run"]["scheduled_at"] is None and view["run"]["apply_job"] is None
     notes = (await db.scalars(select(Notification))).all()
     assert any("取り下げ" in n.title for n in notes)
+
+
+@pytest.mark.asyncio
+async def test_start_apply_takes_the_month_send_lock_again_before_the_job(
+    client, db, monkeypatch
+) -> None:
+    """読んだだけの commit で外れた「まとめて送る」の鍵を、ジョブを作る直前に取り直す。
+
+    鍵の順は「まとめて送る → ジョブ」で、ジョブの commit まで持つ (間に commit を挟まない)。
+    """
+    from app.services.kaipoke import month_send
+
+    admin = await _user(db, "admin")
+    await _seed(db)
+    await client.get(URL, headers=_bearer(admin))
+    calls: list[str] = []
+    real_commit = db.commit
+    real_start = sources.start_source_job
+
+    async def spy_commit() -> None:
+        calls.append("commit")
+        await real_commit()
+
+    async def spy_guard(_db) -> None:
+        calls.append("guard")
+
+    async def spy_start(*a: Any, **k: Any):
+        calls.append("job")
+        return await real_start(*a, **k)
+
+    monkeypatch.setattr(db, "commit", spy_commit)
+    monkeypatch.setattr(month_send, "ensure_not_sending", spy_guard)
+    monkeypatch.setattr(sources, "start_source_job", spy_start)
+    job = await svc.start_apply(db, month=MONTH, user_id=admin.id, dry_run=True)
+    assert job is not None
+    i = calls.index("job")
+    assert calls[i - 2 : i + 1] == ["commit", "guard", "job"]
+
+    # まとめて送っている途中なら、ジョブを作らずに 409。
+    async def sending(_db) -> None:
+        raise month_send.MonthSendError(409, month_send.MSG_SENDING_GUARD)
+
+    calls.clear()
+    monkeypatch.setattr(month_send, "ensure_not_sending", sending)
+    await db.execute(
+        sa_update(KaipokeJob).where(KaipokeJob.id == job.id).values(status="completed")
+    )
+    await real_commit()
+    with pytest.raises(svc.MonthlyActualError) as info:
+        await svc.start_apply(db, month=MONTH, user_id=admin.id, dry_run=True)
+    assert info.value.status_code == 409
+    assert info.value.detail == month_send.MSG_SENDING_GUARD
+    assert "job" not in calls

@@ -16,6 +16,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -573,7 +574,11 @@ async def _notify_apply_result(db, job: KaipokeJob) -> None:
 
 
 async def _reconcile_latest_job(
-    db, *, kaipoke_idle: bool, result_payload: dict[str, Any] | None
+    db,
+    *,
+    kaipoke_idle: bool,
+    result_payload: dict[str, Any] | None,
+    job_id: UUID | None = None,
 ) -> KaipokeJob | None:
     """Close the newest still-open job once kaipoke reports idle.
 
@@ -581,13 +586,16 @@ async def _reconcile_latest_job(
     `running` until a poll observes the worker gone idle. This lazily settles it
     to completed/failed using the worker's last result summary. Idempotent: only
     pending/running rows are touched, and a no-op returns the row unchanged.
+
+    ``job_id`` を渡すと、いちばん新しいジョブではなく、そのジョブを決着させる
+    (月をまとめて送る見張りが、自分が送った週のジョブを閉じるため・§15)。
     """
-    job = await db.scalar(
-        select(KaipokeJob)
-        .options(selectinload(KaipokeJob.items))
-        .order_by(KaipokeJob.created_at.desc())
-        .limit(1)
-    )
+    stmt = select(KaipokeJob).options(selectinload(KaipokeJob.items))
+    if job_id is not None:
+        stmt = stmt.where(KaipokeJob.id == job_id)
+    else:
+        stmt = stmt.order_by(KaipokeJob.created_at.desc()).limit(1)
+    job = await db.scalar(stmt)
     if job is None or job.status not in _ACTIVE_JOB_STATUSES:
         return job
     if not kaipoke_idle:
@@ -2176,6 +2184,13 @@ async def trigger_apply(
     kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
 ) -> JobAccepted:
     await _raise_if_source_job_running(db)
+    # 月をまとめて送っている途中は 409 (まとめて送る本体が中で呼ぶときだけ通る・§15)。
+    from app.services.kaipoke import month_send
+
+    try:
+        await month_send.ensure_not_sending(db)
+    except month_send.MonthSendError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     sheet = await db.scalar(
         select(CorrectionSheet)
         .where(CorrectionSheet.id == payload.sheet_id)
@@ -3963,6 +3978,166 @@ async def unsent_summary(
         inactive_residue=inactive_residue,
         warnings=[],
     )
+
+
+# --- 月をまとめて送る (連携の画面の段階 2・設計 renkei-page-redesign §15) -------------------
+# 中は ``services/kaipoke/month_send.py``。週ごとに上の ``diff-local`` → ``apply(month)`` を呼ぶ。
+
+_MONTH_PATTERN = r"^\d{4}-(0[1-9]|1[0-2])$"
+
+
+class MonthSendStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    month: str = Field(pattern=_MONTH_PATTERN)
+    #: now = すぐ送る / tonight = 今夜 22 時に送る。
+    mode: Literal["now", "tonight"] = "now"
+
+
+class MonthSendRetryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["now", "tonight"] = "now"
+
+
+def _month_send_raise(exc: Exception) -> None:
+    from app.services.kaipoke.month_send import MonthSendError
+
+    if isinstance(exc, MonthSendError):
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    raise exc
+
+
+async def _month_send_started(
+    db: AsyncSession,
+    run: Any,
+    background: BackgroundTasks,
+    kaipoke: KaipokeClient,
+) -> dict[str, Any]:
+    from app.services.kaipoke import month_send as ms
+
+    if run.state == "running":
+        background.add_task(ms.run_month_send_job, run_id=run.id, client=kaipoke)
+    return await ms.overview(db, run.month)
+
+
+@router.get("/month-send", summary="月をまとめて送る: いまの 1 回・その月の最後の 1 回 (admin)")
+async def get_month_send(
+    db: DbDep,
+    _user: Annotated[User, Depends(require_role("admin"))],
+    month: Annotated[str, Query(pattern=_MONTH_PATTERN)],
+) -> dict[str, Any]:
+    """画面を開き直しても同じ姿を出す (DB だけを読む・カイポケは読まない)。"""
+    from app.services.kaipoke import month_send as ms
+
+    return await ms.overview(db, month)
+
+
+@router.post(
+    "/month-send/start",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="月をまとめて送る: すぐ送る／今夜 22 時に送る (admin)",
+)
+async def start_month_send(
+    payload: MonthSendStartRequest,
+    background: BackgroundTasks,
+    db: DbDep,
+    user: Annotated[User, Depends(require_role("admin"))],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+) -> dict[str, Any]:
+    from app.services.kaipoke import month_send as ms
+
+    try:
+        run = await ms.start(db, month=payload.month, mode=payload.mode, user_id=user.id)
+    except ms.MonthSendError as exc:
+        await db.rollback()
+        _month_send_raise(exc)
+    return await _month_send_started(db, run, background, kaipoke)
+
+
+@router.post(
+    "/month-send/{run_id}/stop",
+    summary="月をまとめて送る: 止める (予約中なら取り消し・admin)",
+)
+async def stop_month_send(
+    run_id: UUID,
+    db: DbDep,
+    _user: Annotated[User, Depends(require_role("admin"))],
+) -> dict[str, Any]:
+    """送っている途中は印を付けるだけ。見張りが次に見たときに、いま送っている週も止める。"""
+    from app.services.kaipoke import month_send as ms
+
+    try:
+        run = await ms.request_stop(db, run_id=run_id)
+    except ms.MonthSendError as exc:
+        await db.rollback()
+        _month_send_raise(exc)
+    return await ms.overview(db, run.month)
+
+
+@router.delete(
+    "/month-send/{run_id}/schedule",
+    summary="月をまとめて送る: 今夜の予約の取り消し (admin)",
+)
+async def cancel_month_send_schedule(
+    run_id: UUID,
+    db: DbDep,
+    _user: Annotated[User, Depends(require_role("admin"))],
+) -> dict[str, Any]:
+    from app.services.kaipoke import month_send as ms
+
+    try:
+        run = await ms.cancel_schedule(db, run_id=run_id)
+    except ms.MonthSendError as exc:
+        await db.rollback()
+        _month_send_raise(exc)
+    return await ms.overview(db, run.month)
+
+
+@router.post(
+    "/month-send/{run_id}/retry",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="月をまとめて送る: 失敗した週だけもう一度送る (admin)",
+)
+async def retry_month_send(
+    run_id: UUID,
+    payload: MonthSendRetryRequest,
+    background: BackgroundTasks,
+    db: DbDep,
+    user: Annotated[User, Depends(require_role("admin"))],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+) -> dict[str, Any]:
+    from app.services.kaipoke import month_send as ms
+
+    try:
+        run = await ms.retry(db, run_id=run_id, mode=payload.mode, user_id=user.id)
+    except ms.MonthSendError as exc:
+        await db.rollback()
+        _month_send_raise(exc)
+    return await _month_send_started(db, run, background, kaipoke)
+
+
+@router.get(
+    "/month-status",
+    summary="今月のようす: 月ごとの未送信・カイポケとの違い (読むだけ・知らせもシートも作らない・admin)",
+)
+async def get_month_status(
+    db: DbDep,
+    _user: Annotated[User, Depends(require_role("admin"))],
+    month: Annotated[list[str], Query(min_length=1, max_length=4)],
+) -> dict[str, Any]:
+    """保存済みのカイポケの写しで数えるだけ。**kaipoke クライアントには触れない** (依存も無い)。"""
+    import re
+
+    from app.services.kaipoke.month_status import month_status
+
+    if any(not re.fullmatch(_MONTH_PATTERN, m) for m in month):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="month は YYYY-MM です"
+        )
+    months = [await month_status(db, m) for m in month]
+    await db.rollback()
+    return {"months": months}
 
 
 @router.post(

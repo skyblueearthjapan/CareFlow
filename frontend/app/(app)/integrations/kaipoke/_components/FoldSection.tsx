@@ -9,6 +9,14 @@
  */
 import { useState, type ReactNode } from 'react';
 
+/** #印 → 開く畳んだ欄 (#trouble・#trouble-replace は「困ったとき」、#system は「仕組みのようす」)。 */
+export function foldForHash(hash: string): 'trouble' | 'system' | null {
+  const id = decodeURIComponent(hash.replace(/^#/, ''));
+  if (id === 'trouble' || id.startsWith('trouble-')) return 'trouble';
+  if (id === 'system' || id.startsWith('system-')) return 'system';
+  return null;
+}
+
 export function FoldSection({
   id,
   title,

@@ -10,6 +10,8 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
 
+import type * as MonthSendPanelModule from '../_components/MonthSendPanel';
+
 const state = vi.hoisted(() => ({
   expand: {} as Record<string, { expanded: boolean; jobStatus?: string }>,
   offices: [] as Array<{ id: string; name: string }>,
@@ -17,6 +19,17 @@ const state = vi.hoisted(() => ({
   weeklyArgs: [] as unknown[],
   expandProps: [] as unknown[],
   syncProps: [] as unknown[],
+  monthSend: null as null | {
+    active: { month: string; state: string; scheduled_at?: string | null } | null;
+    step: {
+      state: string;
+      last_sent_at: string | null;
+      changed_after: boolean;
+      run_state?: string | null;
+      totals?: Record<string, number> | null;
+      excluded?: Record<string, number>;
+    };
+  },
 }));
 
 vi.mock('next-auth/react', () => ({
@@ -30,6 +43,18 @@ vi.mock('@/lib/queries/dailySync', () => ({
   useDailySyncMonths: (id: string | null) => ({
     data: id ? { months: state.syncMonths } : undefined,
   }),
+}));
+vi.mock('@/lib/queries/monthSend', () => ({
+  useMonthSend: () => ({ data: state.monthSend ?? undefined }),
+  isMonthSendActive: (run: { state: string } | null | undefined) =>
+    run?.state === 'running' || run?.state === 'scheduled',
+}));
+vi.mock('../_components/MonthSendPanel', async (importOriginal) => ({
+  ...(await importOriginal<typeof MonthSendPanelModule>()),
+  MonthSendPanel: (props: { month: string }) => (
+    <div data-testid="month-send-panel">{props.month}</div>
+  ),
+  fmtWhen: (iso: string | null | undefined) => (iso ? '12/5 10:31' : null),
 }));
 vi.mock('../_components/ExpandMonthPanel', () => ({
   ExpandMonthPanel: (props: { month: string; variant: string }) => {
@@ -99,6 +124,7 @@ function renderPrep(
 
 beforeEach(() => {
   state.expand = {};
+  state.monthSend = null;
   state.offices = [];
   state.syncMonths = [];
   state.weeklyArgs = [];
@@ -150,6 +176,130 @@ describe('MonthPrepSection', () => {
     expect(screen.getByTestId('prep-step-1')).toHaveAttribute('data-state', 'done');
     expect(screen.getByTestId('prep-step-2')).toHaveAttribute('data-state', 'now');
     expect(state.weeklyArgs.at(-1)).toMatchObject({ targetMonth: FIRST });
+  });
+
+  it('2 はまとめて送る札を出し、週ごとに送るは［詳しく］の中に残す', () => {
+    state.expand[FIRST] = { expanded: true, jobStatus: 'completed' };
+    renderPrep();
+    const step2 = screen.getByTestId('prep-step-2');
+    expect(within(step2).getByTestId('month-send-panel')).toHaveTextContent(FIRST);
+    const weekly = within(step2).getByTestId('prep-send-weekly');
+    expect(weekly.tagName).toBe('DETAILS');
+    expect(weekly).not.toHaveAttribute('open');
+    expect(weekly).toHaveTextContent('週ごとに送る（詳しく）');
+  });
+
+  it('まとめて送った後に変えていなければ 2 は「済み」、変えていれば送った日時を出す', () => {
+    state.expand[FIRST] = { expanded: true, jobStatus: 'completed' };
+    state.monthSend = {
+      active: null,
+      step: { state: 'done', last_sent_at: '2026-12-05T10:31:00+09:00', changed_after: false },
+    };
+    const { unmount } = renderPrep();
+    expect(screen.getByTestId('prep-step-2')).toHaveAttribute('data-state', 'done');
+    expect(screen.getByTestId('prep-step-2')).toHaveTextContent('12/5 10:31 に');
+    unmount();
+
+    state.monthSend = {
+      active: null,
+      step: { state: 'not_done', last_sent_at: '2026-12-05T10:31:00+09:00', changed_after: true },
+    };
+    renderPrep();
+    const step2 = screen.getByTestId('prep-step-2');
+    expect(step2).toHaveAttribute('data-state', 'now');
+    expect(step2).toHaveTextContent('最後にまとめて送ったのは 12/5 10:31 です。');
+    expect(step2).toHaveTextContent('その後に変えた予定があるので、もう一度送ってください');
+  });
+
+  const TOTALS = {
+    sent: 10,
+    failed: 0,
+    unknown: 0,
+    excluded: 0,
+    planned: 10,
+    processed: 10,
+    week_errors: 0,
+    not_sent_weeks: 0,
+    stopped_weeks: 0,
+  };
+
+  it('済みの札に、担当なしなどで送らなかった件数を添える', () => {
+    state.expand[FIRST] = { expanded: true, jobStatus: 'completed' };
+    state.monthSend = {
+      active: null,
+      step: {
+        state: 'done',
+        last_sent_at: '2026-12-05T10:31:00+09:00',
+        changed_after: false,
+        run_state: 'completed',
+        totals: { ...TOTALS, excluded: 2 },
+        excluded: { unassigned: 2 },
+      },
+    };
+    renderPrep();
+    expect(screen.getByTestId('prep-step-2')).toHaveTextContent(
+      '送らなかった予定があります（担当が決まっていない 2 件）',
+    );
+  });
+
+  it('人が止めた 1 回は「止めました」と言い、失敗や結果不明があるとは言わない', () => {
+    state.expand[FIRST] = { expanded: true, jobStatus: 'completed' };
+    state.monthSend = {
+      active: null,
+      step: {
+        state: 'not_done',
+        last_sent_at: '2026-12-05T10:31:00+09:00',
+        changed_after: false,
+        run_state: 'stopped',
+        totals: { ...TOTALS, not_sent_weeks: 2, stopped_weeks: 1 },
+        excluded: {},
+      },
+    };
+    renderPrep();
+    const note = screen.getByText(/最後にまとめて送ったのは/);
+    expect(note).toHaveTextContent(
+      '最後にまとめて送ったのは 12/5 10:31 です（途中で止めました・送っていない週 2）。下の結果を見てください。',
+    );
+    expect(note).not.toHaveTextContent('失敗');
+    expect(note).not.toHaveTextContent('結果不明');
+  });
+
+  it('予約が入っているだけなら、週ごとの送信は止めず、予約があることだけを知らせる', () => {
+    state.expand[FIRST] = { expanded: true, jobStatus: 'completed' };
+    state.monthSend = {
+      active: { month: FIRST, state: 'scheduled', scheduled_at: '2026-12-05T13:00:00Z' },
+      step: { state: 'scheduled', last_sent_at: null, changed_after: false },
+    };
+    renderPrep();
+    expect(screen.queryByTestId('prep-send-weekly-blocked')).toBeNull();
+    const note = screen.getByTestId('prep-send-weekly-scheduled');
+    expect(note).toHaveTextContent('22 時に');
+    expect(note).toHaveTextContent('週ごとにも送れます');
+    expect(note).not.toHaveTextContent('送れません');
+    expect(state.weeklyArgs.at(-1)).toMatchObject({ busy: false });
+  });
+
+  it('まとめて送っている間は、週ごとに送れないわけを出し、週ごとの送信を止める', () => {
+    state.expand[FIRST] = { expanded: true, jobStatus: 'completed' };
+    state.monthSend = {
+      active: { month: FIRST, state: 'running' },
+      step: { state: 'running', last_sent_at: null, changed_after: false },
+    };
+    renderPrep();
+    const note = screen.getByTestId('prep-send-weekly-blocked');
+    expect(note).toHaveTextContent('まとめて送っているため、週ごとには送れません');
+    expect(screen.queryByTestId('prep-send-weekly-scheduled')).toBeNull();
+    expect(state.weeklyArgs.at(-1)).toMatchObject({ busy: true });
+  });
+
+  it('この月をまとめて送っている間は、1 が済んでいなくても 2 を開く', () => {
+    state.monthSend = {
+      active: { month: FIRST, state: 'running' },
+      step: { state: 'running', last_sent_at: null, changed_after: false },
+    };
+    renderPrep();
+    expect(screen.getByTestId('prep-step-2')).toHaveAttribute('data-state', 'now');
+    expect(screen.getByTestId('month-send-panel')).toBeInTheDocument();
   });
 
   it('展開が動いている間は 1 を「済み」にしない', () => {

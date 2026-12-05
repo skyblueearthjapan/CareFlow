@@ -24,6 +24,7 @@ import * as React from 'react';
 import { toast } from 'sonner';
 
 import { ApiError } from '@/lib/api-client';
+import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { isSmartPreviewDetached } from '@/lib/kaipokeOps';
 import {
   useApplyEventsInbound,
@@ -416,8 +417,8 @@ export function useKaipokeReconcile({
           '1件あたり約30〜60秒）。終わったら 🔄 同期確認をもう一度押すと安心です',
       );
     } catch (err) {
-      setError(`上書き送信に失敗しました: ${msg(err)}`);
-      toast.error(`上書き送信に失敗しました: ${msg(err)}`);
+      setError(`上書き送信に失敗しました: ${apiErrorMessage(err)}`);
+      toast.error(`上書き送信に失敗しました: ${apiErrorMessage(err)}`);
     } finally {
       setBusyKey(null);
     }
