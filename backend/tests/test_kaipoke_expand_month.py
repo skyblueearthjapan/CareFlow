@@ -546,3 +546,23 @@ async def test_client_marks_connect_error() -> None:
         with pytest.raises(kc_module.KaipokeApiError) as ei:
             await kc.expand({"month": NEXT})
     assert ei.value.status_code == 502 and ei.value.body["connect"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exc", "status", "connect"),
+    [
+        (httpx.ConnectTimeout, 502, True),  # つなぐ段階の時間切れ = 届いていない
+        (httpx.PoolTimeout, 502, True),
+        (httpx.ReadTimeout, 504, None),  # 届いた後の時間切れ = 起動したとみなす (今まで通り)
+    ],
+)
+async def test_client_separates_connect_timeout_from_read_timeout(exc, status, connect) -> None:
+    def fail(request: httpx.Request) -> httpx.Response:
+        raise exc("t", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fail)) as http:
+        kc = kc_module.KaipokeClient(base_url="http://rpa.invalid", token="t", client=http)
+        with pytest.raises(kc_module.KaipokeApiError) as ei:
+            await kc.expand({"month": NEXT})
+    assert ei.value.status_code == status and ei.value.body.get("connect") is connect

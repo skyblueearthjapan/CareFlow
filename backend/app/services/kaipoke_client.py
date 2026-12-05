@@ -232,6 +232,11 @@ class KaipokeClient:
             kwargs["timeout"] = timeout
         try:
             resp = await self._client.request(method, url, **kwargs)
+        except (httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            # つなぐ段階の時間切れも、要求は RPA に届いていない (読み取りの時間切れとは分ける)。
+            raise KaipokeApiError(
+                502, {"error": "network", "connect": True}, message=str(exc)
+            ) from exc
         except httpx.TimeoutException as exc:
             raise KaipokeApiError(504, {"error": "timeout"}, message=str(exc)) from exc
         except httpx.ConnectError as exc:
