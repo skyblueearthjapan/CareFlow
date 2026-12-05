@@ -51,6 +51,8 @@ export const DND_COVER_ATTR = 'data-dnd-cover';
 const NO_PAN_SELECTOR =
   'button, a, input, select, textarea, [role="button"], [draggable="true"], [data-no-pan], [contenteditable="true"]';
 const PAN_THRESHOLD_PX = 4;
+/** ホイールが行単位 (deltaMode 1) のときの 1 行の幅。 */
+const WHEEL_LINE_PX = 16;
 
 export function SyncedHScroll({
   children,
@@ -102,6 +104,30 @@ export function SyncedHScroll({
 
   const needsScroll = scrollWidth > clientWidth + 1;
   const hasHeader = stickyHeader != null;
+
+  // 見出しは自分では動かない (overflow-hidden) ので、横のホイールは本体へ渡す。
+  // React の onWheel は passive で preventDefault できず、Mac では見出しの上の横スワイプが
+  // ブラウザの「戻る」になる。そのため passive: false で付け、横向きのときは既定の動きを止める。
+  // 縦向きが主のときは触らない (外側の縦スクロールをそのまま効かせる)。
+  React.useEffect(() => {
+    const head = headRef.current;
+    if (!head) return;
+    const onWheel = (e: WheelEvent) => {
+      const body = bodyRef.current;
+      if (!body || e.deltaX === 0 || Math.abs(e.deltaX) < Math.abs(e.deltaY)) return;
+      // deltaMode: 0 = px / 1 = 行 (1 行 16px とみなす) / 2 = 画面 (本体の見えている幅)。
+      const unit =
+        e.deltaMode === WheelEvent.DOM_DELTA_LINE
+          ? WHEEL_LINE_PX
+          : e.deltaMode === WheelEvent.DOM_DELTA_PAGE
+            ? body.clientWidth
+            : 1;
+      e.preventDefault();
+      body.scrollLeft += e.deltaX * unit;
+    };
+    head.addEventListener('wheel', onWheel, { passive: false });
+    return () => head.removeEventListener('wheel', onWheel);
+  }, [hasHeader]);
 
   // ─── 初回ヒント ───
   const [hint, setHint] = React.useState(false);
@@ -202,12 +228,8 @@ export function SyncedHScroll({
           <div
             ref={headRef}
             data-testid={testId ? `${testId}-header` : undefined}
-            className="overflow-hidden"
-            onWheel={(e) => {
-              // 見出しは自分では動かないので、横のホイールは本体へ渡す。
-              const body = bodyRef.current;
-              if (body && e.deltaX !== 0) body.scrollLeft += e.deltaX;
-            }}
+            // 横スワイプの行き止まりでブラウザの「戻る」に抜けないようにする。
+            className="overflow-hidden overscroll-x-contain"
           >
             {stickyHeader}
           </div>
@@ -239,6 +261,8 @@ export function SyncedHScroll({
         ref={bodyRef}
         className={cn(
           'overflow-x-auto',
+          // 横スワイプの行き止まりでブラウザの「戻る」に抜けないようにする。
+          hasHeader && 'overscroll-x-contain',
           singleBar && 'scrollbar-none',
           dragToPan && needsScroll && (panning ? 'cursor-grabbing select-none' : 'cursor-grab'),
           className,

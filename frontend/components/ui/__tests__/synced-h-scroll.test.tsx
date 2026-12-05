@@ -170,9 +170,50 @@ describe('SyncedHScroll の stickyHeader (縦に固定する見出し・2026-12-
       </SyncedHScroll>,
     );
     const body = screen.getByTestId('content').parentElement as HTMLDivElement;
+    const head = screen.getByTestId('hs-header');
     body.scrollLeft = 10;
-    fireEvent.wheel(screen.getByTestId('hs-header'), { deltaX: 40 });
+    // fireEvent は既定の動きが止められたら false を返す (= ブラウザの「戻る」に抜けない)。
+    expect(fireEvent.wheel(head, { deltaX: 40 })).toBe(false);
     expect(body.scrollLeft).toBe(50);
+  });
+
+  it('見出しの上の横ホイールは行単位・画面単位も px に直して渡す', () => {
+    render(
+      <SyncedHScroll data-testid="hs" stickyHeader={<div>見出し</div>}>
+        <div data-testid="content">wide</div>
+      </SyncedHScroll>,
+    );
+    const body = screen.getByTestId('content').parentElement as HTMLDivElement;
+    const head = screen.getByTestId('hs-header');
+    body.scrollLeft = 0;
+    fireEvent.wheel(head, { deltaX: 3, deltaMode: 1 }); // 3 行 = 48px
+    expect(body.scrollLeft).toBe(48);
+    fireEvent.wheel(head, { deltaX: 1, deltaMode: 2 }); // 1 画面 = 本体の見えている幅 800px
+    expect(body.scrollLeft).toBe(848);
+  });
+
+  it('縦向きが主のホイールは見出しの上でも止めない (外側の縦スクロールに任せる)', () => {
+    render(
+      <SyncedHScroll data-testid="hs" stickyHeader={<div>見出し</div>}>
+        <div data-testid="content">wide</div>
+      </SyncedHScroll>,
+    );
+    const body = screen.getByTestId('content').parentElement as HTMLDivElement;
+    body.scrollLeft = 10;
+    expect(fireEvent.wheel(screen.getByTestId('hs-header'), { deltaX: 2, deltaY: 30 })).toBe(true);
+    expect(body.scrollLeft).toBe(10);
+  });
+
+  it('見出しと本体の箱は横の行き止まりで「戻る」に抜けない (overscroll-x-contain)', () => {
+    render(
+      <SyncedHScroll data-testid="hs" stickyHeader={<div>見出し</div>}>
+        <div data-testid="content">wide</div>
+      </SyncedHScroll>,
+    );
+    expect(screen.getByTestId('hs-header').className).toContain('overscroll-x-contain');
+    expect(screen.getByTestId('content').parentElement!.className).toContain(
+      'overscroll-x-contain',
+    );
   });
 
   it('stickyHeader が無いときは今までどおり (バー自身が sticky・見出しの箱なし)', () => {
