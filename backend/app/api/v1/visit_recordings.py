@@ -702,7 +702,9 @@ async def list_visit_recordings(
         conditions.append(VisitRecording.recorded_at >= _jst_day_start_utc(from_))
     if to is not None:
         conditions.append(VisitRecording.recorded_at < _jst_day_start_utc(to + timedelta(days=1)))
-    if q:
+    needle = normalize_for_search(q)
+    if needle:
+        # 空白だけの q は「探さない」(前と同じ)。
         # 検索窓は スタッフ名・要約・文字起こし全文 を同時に見る。患者様は画面の
         # 患者の選択 (``patient_id``) 1 つで選ぶので、患者名には当てない (PO 2026-12-05・
         # search-ui-unify-design-2026-12-05 §2-5)。
@@ -712,11 +714,10 @@ async def list_visit_recordings(
         #   ひらがな・カタカナ) を広げて ILIKE のどれかに当たればよいとする。
         # スタッフ名は別テーブルなので join ではなく ``IN (...)`` にする — join を足すと
         # ``total`` の count で行が増える (1 録音が複数行に化ける) 事故が起きる。
-        needle = normalize_for_search(q)
         staff_ids = [
             sid
             for sid, name in (await db.execute(select(Staff.id, Staff.name))).all()
-            if needle and needle in normalize_for_search(name)
+            if needle in normalize_for_search(name)
         ]
         text_hits = [
             col.ilike(f"%{v}%")

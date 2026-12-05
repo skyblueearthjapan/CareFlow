@@ -69,6 +69,17 @@ describe('Combobox (単一選択)', () => {
     expect(listbox().queryByText('大髙 美穂 (P-1)')).toBeNull();
   });
 
+  it('clearable: wrapperClassName を外側の箱に足す (既定は足さない)', () => {
+    const { container, rerender } = render(
+      <Combobox options={OPTIONS} value="p1" clearable wrapperClassName="w-full" />,
+    );
+    const box = () => container.firstElementChild as HTMLElement;
+    expect(box().classList.contains('w-full')).toBe(true);
+    expect(box().classList.contains('relative')).toBe(true);
+    rerender(<Combobox options={OPTIONS} value="p1" clearable />);
+    expect(box().classList.contains('w-full')).toBe(false);
+  });
+
   it('clearable: 値があると × を出し、押すと外れる (開かない)', () => {
     const onChange = vi.fn();
     render(<Harness clearable initial="p1" onChange={onChange} />);

@@ -13,14 +13,18 @@ import { useOffices } from '@/lib/queries/offices';
 import { matchesSearchText } from '@/lib/search-normalize';
 
 const PAGE_SIZE = 20;
+/** 一覧を 1 回で読む上限 (API の上限と同じ)。 */
+const OFFICE_LIMIT = 2000;
 
 export default function OfficesPage() {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
 
   // 探す文字は画面の側で当てる (かなの違いを気にしない・住所にも当てる)。拠点は数件なので
-  // 上限 (500) まで 1 回で読んでから絞る。
-  const { offices: allOffices, isLoading, isError, error } = useOffices({ limit: 500 });
+  // 上限 (OFFICE_LIMIT) まで 1 回で読んでから絞る。API は件数の合計を返さないので、
+  // 上限ちょうど読めたときは、まだ先があるかもしれないと知らせる。
+  const { offices: allOffices, isLoading, isError, error } = useOffices({ limit: OFFICE_LIMIT });
+  const capped = allOffices.length >= OFFICE_LIMIT;
   const offices = useMemo(
     () => allOffices.filter((o) => matchesSearchText(search, [o.name, o.code, o.address])),
     [allOffices, search],
@@ -54,6 +58,11 @@ export default function OfficesPage() {
             aria-label="検索"
             className="max-w-sm"
           />
+          {capped ? (
+            <span className="text-xs text-text-muted" data-testid="offices-search-capped">
+              最初の {allOffices.length} 件の中から探しています
+            </span>
+          ) : null}
         </div>
 
         {isLoading ? (

@@ -1338,6 +1338,26 @@ async def test_list_q_ignores_kana_width_spaces_and_case(client, db, admin_user)
 
 
 @pytest.mark.asyncio
+async def test_list_q_whitespace_only_does_not_filter(client, db, admin_user) -> None:
+    """空白だけの q (全角の空白も) は絞り込まない (前と同じ)。"""
+    staff = Staff(name="空白 確認")
+    db.add(staff)
+    await db.commit()
+    await db.refresh(staff)
+    first = await _seed_recording(db, staff.id)
+    second = await _seed_recording(db, staff.id, summary_text="別の要約")
+
+    for q in ("  ", "　　"):
+        res = await client.get(
+            "/api/v1/visit-recordings", headers=_bearer(admin_user), params={"q": q}
+        )
+        assert res.status_code == 200, res.text
+        ids = {i["id"] for i in res.json()["items"]}
+        assert {str(first.id), str(second.id)} <= ids
+    await db.rollback()
+
+
+@pytest.mark.asyncio
 async def test_list_q_requires_two_characters(client, db, audio_dir, staff_user) -> None:
     """1 文字の q は 422 (全文にほぼ必ず当たり、絞り込みにならない)."""
     _staff, user = staff_user

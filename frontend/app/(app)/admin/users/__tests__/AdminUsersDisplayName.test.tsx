@@ -11,7 +11,7 @@ import { act, render, screen, fireEvent, within } from '@testing-library/react';
 const { mockCreate, mockUpdate, hooks, usersParams } = vi.hoisted(() => ({
   mockCreate: vi.fn(),
   mockUpdate: vi.fn(),
-  hooks: { usersItems: [] as unknown[] },
+  hooks: { usersItems: [] as unknown[], usersTotal: null as number | null },
   usersParams: [] as unknown[],
 }));
 
@@ -24,7 +24,7 @@ vi.mock('@/lib/queries/admin-users', () => ({
   useAdminUsers: (params: unknown) => {
     usersParams.push(params);
     return {
-      data: { items: hooks.usersItems, total: hooks.usersItems.length },
+      data: { items: hooks.usersItems, total: hooks.usersTotal ?? hooks.usersItems.length },
       isLoading: false,
       isError: false,
       error: null,
@@ -159,6 +159,22 @@ describe('AdminUsersPage — 探す欄 (かなの違いを気にしない)', () 
     search('スズキ');
     expect(screen.getByText('S001')).toBeInTheDocument();
     expect(screen.queryByText('A001')).not.toBeInTheDocument();
+  });
+
+  it('読んだ件数が登録より少ないときだけ「最初の N 件の中から探しています」を出す', () => {
+    const { unmount } = render(<AdminUsersPage />);
+    expect(screen.queryByTestId('users-search-capped')).not.toBeInTheDocument();
+    unmount();
+
+    hooks.usersTotal = 900;
+    try {
+      render(<AdminUsersPage />);
+      expect(screen.getByTestId('users-search-capped')).toHaveTextContent(
+        '最初の 2 件の中から探しています',
+      );
+    } finally {
+      hooks.usersTotal = null;
+    }
   });
 });
 

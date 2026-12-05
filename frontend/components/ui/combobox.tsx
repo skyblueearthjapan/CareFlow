@@ -41,6 +41,8 @@ interface ComboboxSingleProps extends ComboboxBaseProps {
   clearable?: boolean;
   /** 先頭の「外す」項目の文言 (既定「すべて」)。 */
   clearLabel?: string;
+  /** clearable の外側の箱に足す class (例: 幅いっぱいに広げるなら 'w-full')。 */
+  wrapperClassName?: string;
 }
 
 interface ComboboxMultipleProps extends ComboboxBaseProps {
@@ -218,7 +220,7 @@ export function Combobox(props: ComboboxProps) {
 
   // single-select
   const value = props.value;
-  const { clearable = false, clearLabel = 'すべて' } = props;
+  const { clearable = false, clearLabel = 'すべて', wrapperClassName } = props;
   const selectedLabel = options.find((o) => o.value === value)?.label;
   const canClear = clearable && !!value && !disabled;
   // 開いたとき光らせる候補：選んでいる方、無ければ先頭の本物の候補 (「すべて」ではなく)。
@@ -264,7 +266,7 @@ export function Combobox(props: ComboboxProps) {
       {clearable ? (
         // × はボタンの中に置けない (入れ子の操作部品になる) ので、外側の箱に重ねる。
         // 幅は className (部品の側) で決まり、箱はそれに合わせて縮む。
-        <div className="relative inline-flex max-w-full">
+        <div className={cn('relative inline-flex max-w-full', wrapperClassName)}>
           {triggerButton}
           {canClear ? (
             <button
