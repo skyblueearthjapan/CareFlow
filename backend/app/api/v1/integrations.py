@@ -3430,6 +3430,27 @@ async def _read_correction_items(
     return reads
 
 
+def _mark_send_blocks(
+    reads: Sequence[CorrectionItemRead],
+    all_rows: Sequence[CorrectionSheetItem],
+) -> None:
+    """送れない印 (apply と同じ判定) を付ける。
+
+    ペアの道連れがあるので **シート全体の行** (``all_rows``) で決める
+    (一部の行だけで見ると、相方の add が外にあるとき delete に印が付かない)。
+    """
+    from app.services.kaipoke.rpa_capability import (
+        rpa_unsupported_item_ids,
+        unassigned_item_ids,
+    )
+
+    rpa_skip = rpa_unsupported_item_ids(all_rows)
+    unassigned_skip = unassigned_item_ids(all_rows)
+    for read in reads:
+        read.rpa_unsupported = read.id in rpa_skip
+        read.unassigned = read.id in unassigned_skip
+
+
 @router.get(
     "/correction-sheets/latest",
     response_model=CorrectionSheetRead,
@@ -3450,6 +3471,7 @@ async def get_latest_correction_sheet(
     out = CorrectionSheetRead.model_validate(sheet, from_attributes=True)
     # Phase 2: 患者ステータスを読み出し時に補完する (items も同じ形で返す)。
     out.items = await _read_correction_items(db, list(sheet.items))
+    _mark_send_blocks(out.items, list(sheet.items))
     return out
 
 
@@ -3486,23 +3508,16 @@ async def list_correction_items(
     ).all()
     total = (await db.scalar(count_stmt)) or 0
     reads = await _read_correction_items(db, rows)
-    # 送れない印 (apply と同じ判定)。ペアの道連れがあるので **シート全体** で決める
-    # (ページの行だけで見ると、相方の add が別ページのとき delete に印が付かない)。
-    from app.services.kaipoke.rpa_capability import (
-        rpa_unsupported_item_ids,
-        unassigned_item_ids,
-    )
-
-    all_rows = (
-        await db.scalars(
-            select(CorrectionSheetItem).where(CorrectionSheetItem.sheet_id == sheet_id)
-        )
-    ).all()
-    rpa_skip = rpa_unsupported_item_ids(all_rows)
-    unassigned_skip = unassigned_item_ids(all_rows)
-    for read in reads:
-        read.rpa_unsupported = read.id in rpa_skip
-        read.unassigned = read.id in unassigned_skip
+    # 絞り込みなしで全行が 1 ページに収まったときは、読んだ行をそのまま使う。
+    if type is None and include is None and offset == 0 and len(rows) == total:
+        all_rows = rows
+    else:
+        all_rows = (
+            await db.scalars(
+                select(CorrectionSheetItem).where(CorrectionSheetItem.sheet_id == sheet_id)
+            )
+        ).all()
+    _mark_send_blocks(reads, all_rows)
     return Paginated[CorrectionItemRead](
         items=reads,
         total=int(total),
@@ -3533,7 +3548,14 @@ async def update_correction_item(
     # commit で ORM オブジェクトが expire するため、属性アクセスの前に明示 refresh
     # する (非同期セッションでは lazy な再読込が MissingGreenlet になる)。
     await db.refresh(item)
-    return (await _read_correction_items(db, [item]))[0]
+    read = (await _read_correction_items(db, [item]))[0]
+    all_rows = (
+        await db.scalars(
+            select(CorrectionSheetItem).where(CorrectionSheetItem.sheet_id == item.sheet_id)
+        )
+    ).all()
+    _mark_send_blocks([read], all_rows)
+    return read
 
 
 @router.post(

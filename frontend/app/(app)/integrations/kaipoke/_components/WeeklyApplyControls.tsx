@@ -215,6 +215,16 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
               {shownGroups.map((g) => {
                 const done = g.pending === 0;
                 const notExpanded = !monthExpanded(g.month);
+                // 送れない理由の内訳 (スケジュールの帯と同じ書き方)。
+                const pastBlocked = g.blocked - g.boundaryMoves - g.unsupported - g.unassigned;
+                const blockedReasons = [
+                  pastBlocked > 0 ? `今日と過去の日 ${pastBlocked}` : '',
+                  g.boundaryMoves > 0 ? `月の境をまたぐ日の移動 ${g.boundaryMoves}` : '',
+                  g.unsupported > 0 ? `准看・一般 ${g.unsupported}` : '',
+                  g.unassigned > 0 ? `担当なし ${g.unassigned}` : '',
+                ]
+                  .filter(Boolean)
+                  .join('・');
                 return (
                   <div
                     key={g.month}
@@ -233,7 +243,7 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
                             : '違いなし'
                         : `${g.pending} 件`}
                       {!done && g.sent > 0 && `（送信済み ${g.sent} 件）`}
-                      {g.blocked > 0 && `（送れない ${g.blocked} 件）`}
+                      {g.blocked > 0 && `（送れない ${g.blocked} 件：${blockedReasons}）`}
                     </span>
                     <Button
                       variant="outline"

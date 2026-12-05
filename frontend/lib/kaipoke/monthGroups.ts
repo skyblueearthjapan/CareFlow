@@ -54,7 +54,10 @@ export interface ApplyMonthGroup {
   blocked: number;
   /** 送信済みの行の数 */
   sent: number;
-  /** 月の境をまたぐ日の移動 (送らずにカイポケで手で動かす) の数 */
+  /**
+   * 送れない行のうち、月の境をまたぐ日の移動 (送らずにカイポケで手で動かす) の数
+   * (今日と過去の日・准看／一般・担当なしを除く)
+   */
   boundaryMoves: number;
   /** 送れる行のうち、追加・変更・取消の数 */
   adds: number;
@@ -108,13 +111,11 @@ export function buildMonthGroups(
         continue;
       }
       if (it.action === 'add') unsentAdds += 1;
-      let crosses = false;
-      if (it.action === 'date_change') {
-        const a = resolveItemDate(it, weekStart, 'after');
-        crosses = a !== null && fmtMonth(a) !== m;
-        if (crosses) boundaryMoves += 1;
-      }
-      if (crosses || fmtDate(d) <= todayKey) {
+      const after = it.action === 'date_change' ? resolveItemDate(it, weekStart, 'after') : null;
+      const crosses = after !== null && fmtMonth(after) !== m;
+      // 送れない理由は BE の apply と同じ順に 1 つだけ数える
+      // (今日と過去の日 → 准看・一般 → 担当なし → 月の境)。
+      if (fmtDate(d) <= todayKey) {
         blocked += 1;
       } else if (it.rpa_unsupported) {
         blocked += 1;
@@ -122,6 +123,9 @@ export function buildMonthGroups(
       } else if (it.unassigned) {
         blocked += 1;
         unassigned += 1;
+      } else if (crosses) {
+        blocked += 1;
+        boundaryMoves += 1;
       } else {
         pending += 1;
         if (it.action === 'add') adds += 1;

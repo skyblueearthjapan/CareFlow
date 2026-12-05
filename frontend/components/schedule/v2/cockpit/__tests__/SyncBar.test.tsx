@@ -1519,7 +1519,33 @@ describe('SyncBar — 月をまたぐ週の ⇧ (段階 3 §15-3)', () => {
 
   it('読む前の ? は「まだ数えていません」と読み上げる', async () => {
     renderCross();
-    await waitFor(() => expect(screen.getByLabelText('まだ数えていません')).toHaveTextContent('?'));
+    // 役割のない span に aria-label は付けず、読み上げ用の文を中に置く。
+    const hidden = await screen.findByText('まだ数えていません');
+    expect(hidden).toHaveClass('sr-only');
+    expect(screen.getByTestId('sync-open-out')).toContainElement(hidden);
+  });
+
+  it('読めなかった後に盤面が変わっても「盤面が変わりました」と出さない', async () => {
+    diffLocalMutateAsync.mockRejectedValue(new Error('boom'));
+    const onSelectDiff = vi.fn();
+    unsentMutateAsync.mockResolvedValue({
+      ...EMPTY_SUMMARY,
+      week_start: CROSS_WEEK,
+      snapshot: null,
+      sheet_id: null,
+    });
+    const view = render(
+      <SyncBar weekStartIso={CROSS_WEEK} canEdit reloadKey={0} onSelectDiff={onSelectDiff} />,
+    );
+    await openOutPanel();
+    fireEvent.click(screen.getByTestId('sync-out-cross-read'));
+    await waitFor(() => expect(diffLocalMutateAsync).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByTestId('sync-out-cross-read')).not.toBeDisabled());
+    view.rerender(
+      <SyncBar weekStartIso={CROSS_WEEK} canEdit reloadKey={1} onSelectDiff={onSelectDiff} />,
+    );
+    await waitFor(() => expect(screen.getByTestId('sync-out-cross-read')).toBeInTheDocument());
+    expect(screen.queryByTestId('sync-out-cross-stale')).toBeNull();
   });
 
   it('取り込む違いがあれば、月をまたぐ週でも ⚠ を先に出す', async () => {

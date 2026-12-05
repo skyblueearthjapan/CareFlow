@@ -860,6 +860,8 @@ export function SyncBar({
         setCrossSheetId(res.sheetId);
       }
     } catch (err) {
+      // 読めなかったら「読んだ結果」は無い。後で盤面が変わっても「もう一度読んで」と出さない。
+      if (crossGenRef.current === gen) crossActiveRef.current = false;
       toast.error(sendErrorMessage(err, 'カイポケを読めませんでした'));
     } finally {
       setBusy(null);
@@ -1136,8 +1138,9 @@ export function SyncBar({
         >
           ⇧ カイポケへ送る{' '}
           {outUnknown ? (
-            <span className="tnum" aria-label="まだ数えていません" title="まだ数えていません">
-              ?
+            <span className="tnum" title="まだ数えていません">
+              <span aria-hidden="true">?</span>
+              <span className="sr-only">まだ数えていません</span>
             </span>
           ) : (
             <span className="tnum">{outTotal}</span>
