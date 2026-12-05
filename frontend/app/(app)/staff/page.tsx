@@ -14,7 +14,7 @@ import Link from 'next/link';
 import { cn } from '@/lib/utils';
 import { useSession } from 'next-auth/react';
 import { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Pin, Plus, Search } from 'lucide-react';
+import { ChevronDown, ChevronRight, Pin, Plus } from 'lucide-react';
 
 import { StaffExcelButtons } from '@/components/staff/StaffExcelButtons';
 import { StaffReplaceAllButton } from '@/components/staff/StaffReplaceAllButton';
@@ -22,12 +22,13 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { RakusukeNote, RakusukeTitle } from '@/components/brand/Rakusuke';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { compareByKana, type MasterSortOrder } from '@/lib/kana-sort';
 import { useOffices } from '@/lib/queries/offices';
 import { useStaffList } from '@/lib/queries/staff';
 import { isAdminRole } from '@/lib/rbac';
+import { matchesSearchText } from '@/lib/search-normalize';
 import {
   STAFF_SEX_VALUES,
   roleLabel,
@@ -45,13 +46,7 @@ const PAGE_SIZE = 20;
 type SexFilter = 'all' | (typeof STAFF_SEX_VALUES)[number];
 
 function matchesSearch(row: StaffRead, term: string): boolean {
-  if (!term) return true;
-  const t = term.toLowerCase();
-  return (
-    row.name.toLowerCase().includes(t) ||
-    (row.kana?.toLowerCase().includes(t) ?? false) ||
-    (row.code?.toLowerCase().includes(t) ?? false)
-  );
+  return matchesSearchText(term, [row.name, row.kana, row.code]);
 }
 
 export default function StaffPage() {
@@ -179,19 +174,15 @@ export default function StaffPage() {
 
       <Card className="p-4">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="relative flex-1 min-w-[220px]">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
-            <Input
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setPage(0);
-              }}
-              placeholder="氏名 / カナ / コードで検索"
-              className="pl-9"
-              aria-label="検索"
-            />
-          </div>
+          <SearchInput
+            value={search}
+            onChange={(v) => {
+              setSearch(v);
+              setPage(0);
+            }}
+            placeholder="氏名・カナ・コードで検索"
+            aria-label="検索"
+          />
 
           <select
             value={sexFilter}

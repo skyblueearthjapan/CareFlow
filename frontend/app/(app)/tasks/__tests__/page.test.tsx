@@ -2,7 +2,7 @@
  * /tasks — やることの一覧の期日と「何回目の訪問待ち」(patient-tasks-due-design-2026-11-04 §3・§6)。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 
 import type { PatientTaskRead, TaskListStatus } from '@/lib/schemas/patient-task';
 
@@ -260,24 +260,53 @@ describe('TasksPage の探す欄', () => {
       isError: false,
     }));
   });
-  afterEach(() => useTasksMock.mockReset());
+  afterEach(() => {
+    useTasksMock.mockReset();
+    vi.useRealTimers();
+  });
+
+  // 探す欄は 300ms 待ってから絞る (共通の SearchInput・PO 12/5)。
+  const typeSearch = (box: HTMLElement, value: string) => {
+    fireEvent.change(box, { target: { value } });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+  };
 
   it('名前・ふりがな・やることの名前で絞り、件数も合わせる', () => {
+    vi.useFakeTimers();
     render(<TasksPage />);
     const box = screen.getByTestId('tasks-search');
     const table = () => within(screen.getByTestId('tasks-table'));
     expect(table().getAllByRole('row')).toHaveLength(3);
 
-    fireEvent.change(box, { target: { value: 'おおたか' } });
+    typeSearch(box, 'おおたか');
     expect(table().getByText('大髙 美穂')).toBeTruthy();
     expect(table().queryByText('青木 さくら')).toBeNull();
     expect(screen.getByText('1 件')).toBeTruthy();
 
-    fireEvent.change(box, { target: { value: 'gaf' } });
+    typeSearch(box, 'gaf');
     expect(table().getByText('青木 さくら')).toBeTruthy();
     expect(table().queryByText('大髙 美穂')).toBeNull();
 
-    fireEvent.change(box, { target: { value: '該当なし' } });
+    typeSearch(box, '該当なし');
     expect(screen.getByText('該当するやることはありません。')).toBeTruthy();
+
+    // × で待たずに全部へ戻る。
+    fireEvent.click(screen.getByRole('button', { name: '探す文字を消す' }));
+    expect(table().getAllByRole('row')).toHaveLength(3);
+  });
+
+  it('探す欄は並びの左端 (状態の札・看護師より前)', () => {
+    render(<TasksPage />);
+    const row = screen.getByTestId('tasks-filter-row');
+    const box = screen.getByTestId('tasks-search');
+    const staff = screen.getByTestId('tasks-staff-filter');
+    const firstChip = within(row).getAllByRole('button')[0];
+    // 先頭の要素が探す欄の箱。
+    expect(row.firstElementChild?.contains(box)).toBe(true);
+    expect(box.compareDocumentPosition(firstChip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(box.compareDocumentPosition(staff) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(staff.className).toContain('h-10');
   });
 });

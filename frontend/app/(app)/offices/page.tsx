@@ -8,7 +8,7 @@ import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { useOffices } from '@/lib/queries/offices';
 
 const PAGE_SIZE = 20;
@@ -29,25 +29,23 @@ export default function OfficesPage() {
   return (
     <section className="space-y-4">
       <header className="flex flex-wrap items-end justify-between gap-3">
-        <RakusukeTitle
-          pose="joy"
-          title="拠点マスタ"
-          subtitle="事業所(拠点)一覧 / 担当エリア管理"
-        />
+        <RakusukeTitle pose="joy" title="拠点マスタ" subtitle="事業所(拠点)一覧 / 担当エリア管理" />
         <Button asChild>
           <Link href="/offices/new">新規作成</Link>
         </Button>
       </header>
 
       <Card className="p-5">
-        <div className="mb-4 max-w-sm">
-          <Input
-            placeholder="拠点名 / 住所で検索"
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <SearchInput
             value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
+            onChange={(v) => {
+              setSearch(v);
               setPage(1);
             }}
+            placeholder="拠点名・住所で検索"
+            aria-label="検索"
+            className="max-w-sm"
           />
         </div>
 

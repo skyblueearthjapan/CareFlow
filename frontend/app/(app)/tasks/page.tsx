@@ -23,6 +23,7 @@ import { RakusukeTitle } from '@/components/brand/Rakusuke';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { FilterChip } from '@/components/ui/filter-chip';
+import { SearchInput } from '@/components/ui/search-input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/sonner';
 import { AddTaskDialog } from '@/components/tasks/AddTaskDialog';
@@ -208,7 +209,19 @@ export default function TasksPage() {
           </div>
 
           <div className="overflow-hidden rounded-lg border border-border-default bg-bg-base shadow-outer-card">
-            <div className="flex flex-wrap items-center gap-2 border-b border-border-default px-5 py-2.5">
+            {/* 並び (PO 12/5)：左端に探す欄 → 状態の札 → 看護師 → 件数。 */}
+            <div
+              className="flex flex-wrap items-center gap-2 border-b border-border-default px-5 py-2.5"
+              data-testid="tasks-filter-row"
+            >
+              <SearchInput
+                value={searchQuery}
+                onChange={setSearchQuery}
+                placeholder="患者様・やることで探す"
+                aria-label="患者様の名前・ふりがな・やることで探す"
+                className="max-w-xs"
+                data-testid="tasks-search"
+              />
               {STATUS_FILTERS.map((f) => (
                 <FilterChip
                   key={f.key}
@@ -223,7 +236,7 @@ export default function TasksPage() {
                 value={staffId}
                 onChange={(e) => setStaffId(e.target.value)}
                 aria-label="看護師で絞る"
-                className="h-9 rounded-md border border-border-default bg-bg-base px-2 text-sm"
+                className="h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm"
                 data-testid="tasks-staff-filter"
               >
                 <option value="">看護師：すべて</option>
@@ -233,15 +246,6 @@ export default function TasksPage() {
                   </option>
                 ))}
               </select>
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="患者様・やることで探す"
-                aria-label="患者様の名前・ふりがな・やることで探す"
-                className="h-9 w-56 rounded-md border border-border-default bg-bg-base px-2 text-sm"
-                data-testid="tasks-search"
-              />
               <span className="text-xs text-text-muted">{rows.length} 件</span>
             </div>
 
