@@ -767,8 +767,11 @@ export function SyncBar({
   const weekEndMonth = weekEndIso.slice(0, 7);
   const monthCross = weekEndMonth !== weekMonth;
   const diffLocalMut = useStartDiffLocal();
-  // 連携の画面で月をまとめて送っている間は、帯から月ごとに送らせない (BE も 409 で止める・段階 2 §15-5)。
-  const monthSending = useMonthSend(weekMonth).data?.active?.state === 'running';
+  // 連携の画面で月をまとめて送っている間は、帯からカイポケへ送らせない (BE も 409 で止める・段階 2 §15-5)。
+  // 問い合わせは送る・取り込むの欄を開いている間だけ (ページを開いた・週を変えただけでは聞かない)。
+  const monthSending =
+    useMonthSend(openPanel === 'out' || openPanel === 'in' ? weekMonth : null).data?.active
+      ?.state === 'running';
   const [crossSheetId, setCrossSheetId] = React.useState<string | null>(null);
   /** true = 読んだ後に盤面が変わったので、読んだ結果を捨てた (もう一度読んでもらう)。 */
   const [crossStale, setCrossStale] = React.useState(false);
@@ -990,6 +993,18 @@ export function SyncBar({
 
   const stripBtnCls = 'h-8 gap-1.5 px-3 text-[13px] font-bold';
   const actionsDisabled = !canEdit || running || rec.rpaRunning;
+  /** カイポケへ送るボタン用。月をまとめて送っている間 (予約中は除く) も押させない。 */
+  const sendDisabled = actionsDisabled || monthSending;
+  const monthSendingNote = (testId: string) =>
+    monthSending ? (
+      <p
+        className="mt-2 rounded bg-warning-bg px-2 py-1 text-[13px] text-warning-strong"
+        role="status"
+        data-testid={testId}
+      >
+        いま連携の画面で、月の予定をまとめてカイポケへ送っています。終わってから送ってください。
+      </p>
+    ) : null;
 
   /** 帯のボタン: 押した時だけ欄を開く (同時に 1 つ)。 */
   const togglePanel = (key: PanelKey) => {
@@ -1226,6 +1241,10 @@ export function SyncBar({
 
           {dailyEntry('plan_import')}
 
+          {rec.diffs.some((d) => d.kind === 'visit')
+            ? monthSendingNote('sync-in-month-sending')
+            : null}
+
           {rec.sheetApplied ? (
             // 適用済みシートに ⇩ を押すと BE が 409 を返す。押させ続けても直らないので
             // ここで止めて再突合へ誘導する (2026-08-24 本番の実録)。
@@ -1303,7 +1322,7 @@ export function SyncBar({
                         ? [
                             {
                               label: '⇧ らく助の予定を送る',
-                              disabled: actionsDisabled,
+                              disabled: sendDisabled,
                               testId: 'sync-in-over',
                               title: 'カイポケのほうを、らく助の予定に合わせて送ります',
                               onClick: () => void rec.overwriteDiff(d),
@@ -1374,6 +1393,8 @@ export function SyncBar({
 
           {dailyEntry('plan_send')}
 
+          {monthSendingNote('sync-out-month-sending')}
+
           {/* 月をまたぐ週 (§16-3): 「送るものはありません」に見せず、月ごとに分けて送る。 */}
           {monthCross ? (
             <div
@@ -1406,15 +1427,6 @@ export function SyncBar({
                 </Link>
               </div>
               {busy === '__cross_read__' ? workingBlock : null}
-              {monthSending ? (
-                <p
-                  className="rounded bg-warning-bg px-2 py-1 text-[13px] text-warning-strong"
-                  role="status"
-                  data-testid="sync-out-cross-month-sending"
-                >
-                  いま連携の画面で、月の予定をまとめてカイポケへ送っています。終わってから送ってください。
-                </p>
-              ) : null}
               {crossStale && !crossSheetId && busy !== '__cross_read__' ? (
                 <p
                   className="rounded bg-warning-bg px-2 py-1 text-[13px] font-bold text-warning-strong"
@@ -1467,7 +1479,7 @@ export function SyncBar({
                           size="sm"
                           variant={armedKey === key ? 'default' : 'outline'}
                           className="h-8 px-3 text-[13px]"
-                          disabled={actionsDisabled || monthSending || g.pending === 0}
+                          disabled={sendDisabled || g.pending === 0}
                           data-testid={`sync-out-cross-send-${g.month}`}
                           title={`すべての拠点の ${monthNo(g.month)} 月分をまとめて送ります（連携の画面の［月末の準備］の 2 と同じ）`}
                           onClick={() => arm(key, () => void sendCrossMonth(g.month))}
@@ -1586,7 +1598,7 @@ export function SyncBar({
                       {
                         label: '送る',
                         primary: true,
-                        disabled: actionsDisabled || r.rpaUnsupported || r.unassigned,
+                        disabled: sendDisabled || r.rpaUnsupported || r.unassigned,
                         testId: 'sync-out-send',
                         onClick: () => void sendUnsent([r], r.id),
                       },
@@ -1620,7 +1632,7 @@ export function SyncBar({
                 size="sm"
                 variant={armedKey === '__unsent_all__' ? 'default' : 'outline'}
                 className="h-8 px-3 text-[13px]"
-                disabled={actionsDisabled || sendableRows.length === 0}
+                disabled={sendDisabled || sendableRows.length === 0}
                 data-testid="sync-unsent-send-all"
                 onClick={() =>
                   arm('__unsent_all__', () => void sendUnsent(sendableRows, '__unsent_all__'))

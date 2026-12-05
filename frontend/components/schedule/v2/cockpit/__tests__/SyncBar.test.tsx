@@ -24,6 +24,8 @@ const crossItemsRefetch = vi.fn();
 let crossItems: unknown[] | null = null;
 /** 連携の画面で月をまとめて送る 1 回の状態 (null = 動いていない)。 */
 let monthSendState: string | null = null;
+/** SyncBar が useMonthSend に渡した月 (null = 問い合わせない)。 */
+let monthSendArgs: (string | null)[] = [];
 /** 月ごとの展開の状態 (useExpandStatus の中身)。無い月は「分からない」。 */
 let expandedByMonth: Record<string, boolean> = {};
 /** 今日の同期の旗 (useDailySyncBand の戻り値)。 */
@@ -82,9 +84,11 @@ vi.mock('@/lib/queries/integrations', () => ({
   }),
 }));
 vi.mock('@/lib/queries/monthSend', () => ({
-  useMonthSend: () => ({
-    data: monthSendState ? { active: { state: monthSendState } } : undefined,
-  }),
+  useMonthSend: (month: string | null) => {
+    monthSendArgs.push(month);
+    // 本物は month が null なら問い合わせない (enabled: false) ので、中身も返らない。
+    return { data: month && monthSendState ? { active: { state: monthSendState } } : undefined };
+  },
 }));
 vi.mock('@/components/daily-sync/DailySyncBar', () => ({
   useDailySyncBand: (officeId: string | null) => {
@@ -393,6 +397,7 @@ beforeEach(() => {
   startApplyMutateAsync.mockResolvedValue({ jobId: 'j1' });
   crossItems = null;
   monthSendState = null;
+  monthSendArgs = [];
   expandedByMonth = {};
   Object.assign(dailyBand, { on: false, offices: [], officeId: '' });
   dailyBandArg = undefined;
@@ -802,6 +807,96 @@ describe('SyncBar — ⇧ カイポケへ送る', () => {
       await reconcileOnReady?.();
     });
     await waitFor(() => expect(screen.getAllByTestId('sync-out-row')).toHaveLength(1));
+  });
+});
+
+describe('SyncBar — 連携の画面で月をまとめて送っている間 (§15-5)', () => {
+  const EVENT_ID = '00000000-0000-4000-8000-0000000000e1';
+  const summaryWithEvent = {
+    ...EMPTY_SUMMARY,
+    items: [item(ITEM_FUTURE, FUTURE_DAY)],
+    events: [
+      {
+        id: EVENT_ID,
+        staff_id: '00000000-0000-4000-8000-0000000000e2',
+        staff_name: '職員B',
+        date: FUTURE_DAY,
+        start_time: '13:00',
+        end_time: '14:00',
+        title: '会議',
+        kind: 'add',
+      },
+    ],
+    sendable_count: 1,
+  };
+
+  it('欄を開くまでは月をまとめて送るようすを問い合わせない', async () => {
+    unsentMutateAsync.mockResolvedValue(EMPTY_SUMMARY);
+    renderBar();
+    await waitFor(() => expect(screen.getByTestId('sync-open-out')).toBeEnabled());
+    expect(monthSendArgs.length).toBeGreaterThan(0);
+    expect(monthSendArgs.every((m) => m === null)).toBe(true);
+
+    // ［確かめる］・［詳しく］の欄でも問い合わせない。
+    await openCheckPanel();
+    expect(monthSendArgs.at(-1)).toBeNull();
+    fireEvent.click(screen.getByTestId('sync-open-check'));
+    await openMorePanel();
+    expect(monthSendArgs.at(-1)).toBeNull();
+  });
+
+  it('送る欄・取り込む欄を開いている間だけ、この週の月で問い合わせる', async () => {
+    unsentMutateAsync.mockResolvedValue(EMPTY_SUMMARY);
+    renderBar();
+    await openOutPanel();
+    expect(monthSendArgs.at(-1)).toBe(WEEK_START.slice(0, 7));
+    fireEvent.click(screen.getByTestId('sync-open-out'));
+    expect(monthSendArgs.at(-1)).toBeNull();
+    await openInPanel();
+    expect(monthSendArgs.at(-1)).toBe(WEEK_START.slice(0, 7));
+  });
+
+  it('送っている間は、行の［送る］・［すべて送る］(イベントも) を止めて 1 行で伝える', async () => {
+    monthSendState = 'running';
+    unsentMutateAsync.mockResolvedValue(summaryWithEvent);
+    renderBar();
+    await openOutPanel();
+    expect(screen.getByTestId('sync-out-month-sending')).toHaveTextContent(
+      'いま連携の画面で、月の予定をまとめてカイポケへ送っています。終わってから送ってください。',
+    );
+    const sends = screen.getAllByTestId('sync-out-send');
+    expect(sends).toHaveLength(2);
+    for (const b of sends) expect(b).toBeDisabled();
+    expect(screen.getByTestId('sync-unsent-send-all')).toBeDisabled();
+    fireEvent.click(screen.getByTestId('sync-unsent-send-all'));
+    expect(startApplyMutateAsync).not.toHaveBeenCalled();
+    expect(sendEventsMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('予約中 (まだ送っていない) は、行の［送る］・［すべて送る］を押せる', async () => {
+    monthSendState = 'scheduled';
+    unsentMutateAsync.mockResolvedValue(summaryWithEvent);
+    renderBar();
+    await openOutPanel();
+    expect(screen.queryByTestId('sync-out-month-sending')).toBeNull();
+    for (const b of screen.getAllByTestId('sync-out-send')) expect(b).toBeEnabled();
+    expect(screen.getByTestId('sync-unsent-send-all')).toBeEnabled();
+  });
+
+  it('送っている間は［⇧ らく助の予定を送る］を止め、取り込む・読み直すは押せる', async () => {
+    monthSendState = 'running';
+    unsentMutateAsync.mockResolvedValue(EMPTY_SUMMARY);
+    reconcileStub.phase = 'ready';
+    reconcileStub.diffs = [visitDiff(), eventDiff()];
+    renderBar();
+    await openInPanel();
+    expect(screen.getByTestId('sync-in-month-sending')).toHaveTextContent(
+      'いま連携の画面で、月の予定をまとめてカイポケへ送っています。終わってから送ってください。',
+    );
+    const rows = screen.getAllByTestId('sync-in-row');
+    expect(within(rows[0]!).getByTestId('sync-in-over')).toBeDisabled();
+    for (const b of screen.getAllByTestId('sync-in-apply')) expect(b).toBeEnabled();
+    expect(screen.getByTestId('sync-in-apply-all')).toBeEnabled();
   });
 });
 
@@ -1492,7 +1587,7 @@ describe('SyncBar — 月をまたぐ週の ⇧ (段階 3 §16-3)', () => {
   it('連携の画面で月をまとめて送っている間は、帯から月ごとに送らせない', async () => {
     monthSendState = 'running';
     await readCross([crossItem('00000000-0000-4000-8000-0000000000f3', CROSS_END)]);
-    expect(screen.getByTestId('sync-out-cross-month-sending')).toHaveTextContent(
+    expect(screen.getByTestId('sync-out-month-sending')).toHaveTextContent(
       'いま連携の画面で、月の予定をまとめてカイポケへ送っています',
     );
     expect(screen.getByTestId(`sync-out-cross-send-${M2}`)).toBeDisabled();
@@ -1501,7 +1596,7 @@ describe('SyncBar — 月をまたぐ週の ⇧ (段階 3 §16-3)', () => {
   it('月をまとめて送る予約中 (まだ送っていない) は、帯から月ごとに送れる', async () => {
     monthSendState = 'scheduled';
     await readCross([crossItem('00000000-0000-4000-8000-0000000000f3', CROSS_END)]);
-    expect(screen.queryByTestId('sync-out-cross-month-sending')).toBeNull();
+    expect(screen.queryByTestId('sync-out-month-sending')).toBeNull();
     expect(screen.getByTestId(`sync-out-cross-send-${M2}`)).not.toBeDisabled();
   });
 
