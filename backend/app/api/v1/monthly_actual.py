@@ -150,7 +150,9 @@ async def run_scheduled(
     from app.services.kaipoke import month_send
 
     # 月をまとめて送る途中は、週と週の合間にカイポケが空いて見える。そこへ月の実績を
-    # 割り込ませない (予約は残し、次の回に始める)。
+    # 割り込ませない (予約は残し、次の回に始める)。見張りが止まった 1 回は先に閉じる
+    # (閉じないと、誰かが連携の画面を開くまで月の実績の予約が待ち続ける)。
+    await month_send.settle_stale(db)
     sending = await month_send.active_run(db)
     if sending is not None and sending.state == "running":
         out: dict[str, Any] = {"started": [], "waiting": [], "dropped": [], "held": True}
@@ -282,7 +284,16 @@ async def apply_month(
     user: AdminDep,
     kaipoke: KaipokeDep,
 ) -> dict[str, Any]:
-    """過去の月だけ。反映の途中・送る行が無い・同じカイポケの行を 2 件が指す → 409 / 422。"""
+    """過去の月だけ。反映の途中・送る行が無い・同じカイポケの行を 2 件が指す → 409 / 422。
+
+    月の予定をまとめて送っている途中も 409 (週と週の合間はカイポケが空いて見えるため)。
+    """
+    from app.services.kaipoke import month_send
+
+    try:
+        await month_send.ensure_not_sending(db)
+    except month_send.MonthSendError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     await _ensure_rpa_idle(kaipoke)
     try:
         job = await svc.start_apply(

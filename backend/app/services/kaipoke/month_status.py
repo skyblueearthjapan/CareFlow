@@ -9,7 +9,8 @@
   カイポケとの違い = 選んだ月の今日までの違い (送れないので、取り込むかカイポケで合わせる)。
 * 月をまたぐ週は、その週を読んだ写し (週の写し) があるときだけ、選んだ月の日で数える。
   月まるごとの写しでは片方の月しか見えず、偽の違いが出るため数えない (``unsent-summary`` と同じ考え)。
-* 同じ写し・同じ訪問の更新時刻なら、10 分は前の答えを使う (ページを開くたびに比べ直さない)。
+* 同じ写し・同じ訪問・同じ職員／コース／利用者様の更新時刻なら、10 分は前の答えを使う
+  (ページを開くたびに比べ直さない)。担当の名前やコースを変えても、次に開いたときに数え直す。
 """
 
 from __future__ import annotations
@@ -21,7 +22,10 @@ from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import func, select
 
+from app.models.course import Course
 from app.models.kaipoke_csv_snapshot import KaipokeCsvSnapshot
+from app.models.patient import Patient
+from app.models.staff import Staff
 from app.models.visit import Visit
 from app.services.kaipoke.csv_snapshot import get_latest
 from app.services.kaipoke.month_send import jst_today, month_bounds
@@ -123,12 +127,23 @@ async def month_status(db: AsyncSession, month: str, now: datetime | None = None
         .select_from(Visit)
         .where(Visit.visit_date >= first, Visit.visit_date <= last)
     )
+    # 送る CSV には職員・コース・利用者様の名前や区分も入るので、その更新時刻も鍵に入れる。
+    masters = (
+        await db.execute(
+            select(
+                select(func.max(Staff.updated_at)).scalar_subquery(),
+                select(func.max(Course.updated_at)).scalar_subquery(),
+                select(func.max(Patient.updated_at)).scalar_subquery(),
+            )
+        )
+    ).one()
     key = (
         month,
         today,
         tuple((s.id, s.fetched_at) if s is not None else None for s in snaps),
         latest_visit,
         visit_count,
+        tuple(masters),
     )
     hit = _CACHE.get(key)
     if hit is not None and time.monotonic() - hit[0] < CACHE_SECONDS:

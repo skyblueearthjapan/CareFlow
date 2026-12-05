@@ -22,6 +22,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
@@ -103,9 +104,24 @@ EXCLUDED_LABELS: Final = {
 
 MSG_BUSY: Final = "カイポケのほかの送信・取り込みが動いていたため、送れませんでした"
 MSG_STALE: Final = (
-    "途中で止まりました（らく助の仕組みが入れ替わった可能性があります）。"
+    "途中で止まりました（らく助が再起動したためと思われます）。"
     "失敗した週だけもう一度送るか、まとめて送り直してください"
 )
+#: 思わぬ失敗で止まったとき (中身はログにだけ書く・画面には出さない)。
+MSG_CRASH: Final = (
+    "途中で止まりました（らく助の中で思わぬ失敗がありました）。"
+    "失敗した週だけもう一度送るか、まとめて送り直してください"
+)
+#: まとめて送っている間に、週ごとの送信・月の実績の送信を押したとき (409)。
+MSG_SENDING_GUARD: Final = (
+    "いま月の予定をまとめてカイポケへ送っています。終わるか、カイポケ連携の画面で"
+    "［止める］を押してから、もう一度押してください"
+)
+_ERR_READING: Final = "読み直している途中で止まりました"
+_ERR_SENDING: Final = "送っている途中で止まりました（カイポケの画面で確かめてください）"
+
+#: 月をまとめて送る本体の中で呼んだ ``apply`` か (本体だけは下の止めを通す)。
+_IN_RUNNER: ContextVar[bool] = ContextVar("kaipoke_month_send_runner", default=False)
 MSG_TIMEOUT: Final = (
     f"{WEEK_DEADLINE_MINUTES} 分たっても送り終わらなかったため、見張りをやめました"
     "（カイポケの画面で確かめてください）"
@@ -296,13 +312,59 @@ async def active_run(db: AsyncSession) -> KaipokeMonthSend | None:
 
 
 async def latest_run(db: AsyncSession, month: str) -> KaipokeMonthSend | None:
+    """その月の、送り始めた最後の 1 回 (予約のまま取り消した・取り下げた 1 回は入れない)。"""
     return await db.scalar(
         select(KaipokeMonthSend)
-        .where(KaipokeMonthSend.month == month)
+        .where(KaipokeMonthSend.month == month, KaipokeMonthSend.started_at.is_not(None))
         .order_by(KaipokeMonthSend.created_at.desc())
         .limit(1)
         .execution_options(populate_existing=True)
     )
+
+
+async def last_schedule_end(
+    db: AsyncSession, month: str, after: KaipokeMonthSend | None
+) -> KaipokeMonthSend | None:
+    """その月の、送り始める前に終わった最後の予約 (取り消し・取り下げ)。``after`` より新しいときだけ。"""
+    stmt = select(KaipokeMonthSend).where(
+        KaipokeMonthSend.month == month,
+        KaipokeMonthSend.started_at.is_(None),
+        KaipokeMonthSend.state.not_in(ACTIVE_STATES),
+    )
+    ended = await db.scalar(stmt.order_by(KaipokeMonthSend.created_at.desc()).limit(1))
+    if ended is None or after is None:
+        return ended
+    # 時刻の比べは Python で (SQLite の文字の時刻を SQL で比べると、同じ秒で外れるため)。
+    a, b = _aware(ended.created_at), _aware(after.created_at)
+    return ended if a is not None and b is not None and a >= b else None
+
+
+async def running_run_id(db: AsyncSession) -> uuid.UUID | None:
+    return await db.scalar(
+        select(KaipokeMonthSend.id).where(KaipokeMonthSend.state == "running").limit(1)
+    )
+
+
+async def ensure_not_sending(db: AsyncSession) -> None:
+    """まとめて送っている途中なら 409 (週ごとの送信・月の実績の送信を割り込ませない)。
+
+    週と週の合間はカイポケが空いて見えるため、カイポケの状態だけでは止められない。
+    まとめて送る本体が中で呼ぶ ``apply`` だけは通す (``_IN_RUNNER``)。
+    """
+    if _IN_RUNNER.get():
+        return
+    await settle_stale(db)
+    if await running_run_id(db) is not None:
+        raise MonthSendError(409, MSG_SENDING_GUARD)
+
+
+def _close_interrupted(weeks: list[dict[str, Any]]) -> None:
+    """読み直し・送っている途中で止まった週を閉じる (送っている途中は結果が分からない)。"""
+    for w in weeks:
+        if w["state"] == W_READING:
+            w.update(state=W_FAILED, error=_ERR_READING)
+        elif w["state"] == W_SENDING:
+            w.update(state=W_FAILED, error=_ERR_SENDING, unknown_possible=True)
 
 
 async def settle_stale(db: AsyncSession, now: datetime | None = None) -> None:
@@ -318,13 +380,7 @@ async def settle_stale(db: AsyncSession, now: datetime | None = None) -> None:
     for w in weeks:
         if w["state"] == W_WAITING:
             w["state"] = W_NOT_SENT
-        elif w["state"] == W_READING:
-            w["state"] = W_FAILED
-            w["error"] = "読み直している途中で止まりました"
-        elif w["state"] == W_SENDING:
-            w["state"] = W_FAILED
-            w["error"] = "送っている途中で止まりました（カイポケの画面で確かめてください）"
-            w["unknown_possible"] = True
+    _close_interrupted(weeks)
     await db.execute(
         update(KaipokeMonthSend)
         .where(KaipokeMonthSend.id == run.id, KaipokeMonthSend.state == "running")
@@ -347,28 +403,93 @@ async def changed_after(db: AsyncSession, month: str, since: datetime, today: da
     return latest is not None and latest > (_aware(since) or since)
 
 
-async def step_state(db: AsyncSession, run: KaipokeMonthSend | None, today: date) -> dict[str, Any]:
-    """2 の札の状態。済み = 最後の 1 回が失敗・結果不明なしで終わり、その後に変えていない。"""
-    if run is None:
-        return {"state": "none", "last_sent_at": None, "changed_after": False}
-    sent_at = _iso(run.finished_at) if run.state not in ACTIVE_STATES else None
-    if run.state in ACTIVE_STATES:
-        return {"state": run.state, "last_sent_at": None, "changed_after": False}
-    t = totals(list(run.weeks or []))
-    changed = False
-    if run.started_at is not None:
-        changed = await changed_after(db, run.month, run.started_at, today)
-    clean = (
-        run.state == "completed"
-        and t["failed"] == 0
-        and t["unknown"] == 0
-        and t["week_errors"] == 0
+async def _chain(db: AsyncSession, run: KaipokeMonthSend) -> list[KaipokeMonthSend]:
+    """``run`` から ``retry_of`` をたどった 1 回の並び (新しい順・最後がはじめの 1 回)。"""
+    out = [run]
+    seen = {run.id}
+    cur = run
+    while cur.retry_of is not None and len(out) < 50:
+        prev = await db.get(KaipokeMonthSend, cur.retry_of)
+        if prev is None or prev.id in seen:
+            break
+        out.append(prev)
+        seen.add(prev.id)
+        cur = prev
+    return out
+
+
+def _week_clean(w: dict[str, Any]) -> bool:
+    c = w.get("counts") or {}
+    return (
+        w.get("state") == W_DONE
+        and not w.get("error")
+        and not w.get("unknown_possible")
+        and int(c.get("failed") or 0) == 0
+        and int(c.get("unknown") or 0) == 0
     )
+
+
+async def step_state(db: AsyncSession, run: KaipokeMonthSend | None, today: date) -> dict[str, Any]:
+    """2 の札の状態 (§15-3)。``run`` はその月の送り始めた最後の 1 回。
+
+    済み = 最後の 1 回が終わり、送り直しのもとの 1 回を合わせて、どの週も失敗・結果不明・
+    送れなかった週・止めた週が無く、はじめの 1 回を送り始めてから、その月の明日以降の訪問を
+    変えていないとき。送り直しは失敗した週だけなので、ほかの週はもとの 1 回の結果で見る。
+    """
+    empty: dict[str, Any] = {
+        "state": "none",
+        "last_sent_at": None,
+        "changed_after": False,
+        "run_state": None,
+        "totals": None,
+        "excluded": {},
+    }
+    if run is None:
+        return empty
+    if run.state in ACTIVE_STATES:
+        return {**empty, "state": run.state, "run_state": run.state}
+    chain = await _chain(db, run)
+    # 週ごとに、その週を送った最も新しい 1 回の結果を使う。
+    effective: dict[str, dict[str, Any]] = {}
+    for r in reversed(chain):
+        for w in r.weeks or []:
+            effective[str(w.get("week_start"))] = w
+    weeks = list(effective.values())
+    t: dict[str, int] = totals(weeks)
+    t["not_sent_weeks"] = sum(1 for w in weeks if w.get("state") == W_NOT_SENT)
+    t["stopped_weeks"] = sum(1 for w in weeks if w.get("state") == W_STOPPED)
+    excluded: dict[str, int] = {}
+    for w in weeks:
+        for k, n in (w.get("excluded") or {}).items():
+            excluded[str(k)] = excluded.get(str(k), 0) + int(n or 0)
+    origin = chain[-1]
+    since = origin.started_at or run.started_at
+    changed = False
+    if since is not None:
+        changed = await changed_after(db, run.month, since, today)
+    clean = run.state == "completed" and all(_week_clean(w) for w in weeks)
     return {
         "state": "done" if clean and not changed else "not_done",
-        "last_sent_at": sent_at,
+        "last_sent_at": _iso(run.finished_at),
         "changed_after": changed,
+        "run_state": run.state,
+        "totals": t,
+        "excluded": excluded,
     }
+
+
+async def actual_schedules(db: AsyncSession) -> list[dict[str, Any]]:
+    """月の実績 (月の締め) の夜の予約。同じ 22 時に重なるかを画面で知らせるため。"""
+    from app.models.monthly_actual import MonthlyActualRun
+
+    rows = (
+        await db.execute(
+            select(MonthlyActualRun.month, MonthlyActualRun.scheduled_at)
+            .where(MonthlyActualRun.scheduled_at.is_not(None))
+            .order_by(MonthlyActualRun.scheduled_at)
+        )
+    ).all()
+    return [{"month": m, "scheduled_at": _iso(at)} for m, at in rows]
 
 
 async def overview(db: AsyncSession, month: str, now: datetime | None = None) -> dict[str, Any]:
@@ -378,12 +499,22 @@ async def overview(db: AsyncSession, month: str, now: datetime | None = None) ->
     await settle_stale(db, now)
     active = await active_run(db)
     latest = await latest_run(db, month)
+    ended = await last_schedule_end(db, month, latest)
     today = jst_today(now)
+    step = await step_state(db, latest, today)
+    if active is not None and active.month == month and active.state == "scheduled":
+        # 予約中でも、前に送った結果 (最後に送った日時・残り) はそのまま返す。
+        step = {**step, "state": "scheduled"}
     return {
         "month": month,
         "active": run_view(active, by_name=await _by_name(db, active)) if active else None,
         "latest": run_view(latest, by_name=await _by_name(db, latest)) if latest else None,
-        "step": await step_state(db, latest, today),
+        # 送り始める前に取り消した・取り下げた最後の予約 (「最後に送った」とは分けて出す)。
+        "last_schedule": (
+            run_view(ended, by_name=await _by_name(db, ended)) if ended is not None else None
+        ),
+        "step": step,
+        "actual_schedules": await actual_schedules(db),
         "evening_warning": evening_warning(now),
     }
 
@@ -487,29 +618,53 @@ async def retry(
     )
 
 
+async def _cancel_if_scheduled(db: AsyncSession, run_id: uuid.UUID) -> bool:
+    """予約中のときだけ取り消す (同時に始まったら何もしない)。commit しない。"""
+    now = datetime.now(UTC)
+    res = await db.execute(
+        update(KaipokeMonthSend)
+        .where(KaipokeMonthSend.id == run_id, KaipokeMonthSend.state == "scheduled")
+        .values(state="cancelled", finished_at=now, updated_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    return bool(getattr(res, "rowcount", 0))
+
+
 async def request_stop(db: AsyncSession, *, run_id: uuid.UUID) -> KaipokeMonthSend:
-    """［止める］: 予約中なら取り消し、送っている途中なら印を付ける (commit する)。"""
-    run = await db.get(KaipokeMonthSend, run_id, populate_existing=True)
-    if run is None:
-        raise MonthSendError(404, "この送信の記録が見つかりません")
-    if run.state == "scheduled":
-        run.state = "cancelled"
-        run.finished_at = datetime.now(UTC)
-    elif run.state == "running":
-        run.stop_requested = True
-    else:
-        raise MonthSendError(409, "もう終わっています")
+    """［止める］: 予約中なら取り消し、送っている途中なら印を付ける (commit する)。
+
+    状態を読んでから書くのではなく、状態を条件にして書く (予約が始まった・終わった直後に
+    押されても、取り消した予約が動き出したり、終わった 1 回に印が付いたりしない)。
+    """
+    if not await _cancel_if_scheduled(db, run_id):
+        now = datetime.now(UTC)
+        res = await db.execute(
+            update(KaipokeMonthSend)
+            .where(KaipokeMonthSend.id == run_id, KaipokeMonthSend.state == "running")
+            .values(stop_requested=True, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        if not getattr(res, "rowcount", 0):
+            await db.rollback()
+            if await _load(db, run_id) is None:
+                raise MonthSendError(404, "この送信の記録が見つかりません")
+            raise MonthSendError(409, "もう終わっています")
     await db.commit()
+    run = await _load(db, run_id)
+    assert run is not None
     return run
 
 
 async def cancel_schedule(db: AsyncSession, *, run_id: uuid.UUID) -> KaipokeMonthSend:
-    run = await db.get(KaipokeMonthSend, run_id, populate_existing=True)
-    if run is None:
-        raise MonthSendError(404, "この送信の記録が見つかりません")
-    if run.state != "scheduled":
-        raise MonthSendError(409, "予約ではありません")
-    return await request_stop(db, run_id=run_id)
+    if not await _cancel_if_scheduled(db, run_id):
+        await db.rollback()
+        if await _load(db, run_id) is None:
+            raise MonthSendError(404, "この送信の記録が見つかりません")
+        raise MonthSendError(409, "予約ではありません（もう送り始めたか、終わっています）")
+    await db.commit()
+    run = await _load(db, run_id)
+    assert run is not None
+    return run
 
 
 @dataclass
@@ -531,6 +686,8 @@ async def run_due(db: AsyncSession, now: datetime | None = None) -> DueTick:
 
     current = now or datetime.now(UTC)
     tick = DueTick(started=[], waiting=[], dropped=[])
+    # 見張りが止まった 1 回を先に閉じる (残っていると、誰も画面を開くまで止めが外れない)。
+    await settle_stale(db, current)
     run = await db.scalar(
         select(KaipokeMonthSend)
         .where(
@@ -546,10 +703,10 @@ async def run_due(db: AsyncSession, now: datetime | None = None) -> DueTick:
         return tick
     at = _aware(run.scheduled_at)
     if at is not None and current - at > SCHEDULE_GIVE_UP:
-        await _drop(
+        if await _drop(
             db, run, "予約の時刻から 3 時間を過ぎても始められませんでした（送っていません）"
-        )
-        tick.dropped.append(str(run.id))
+        ):
+            tick.dropped.append(str(run.id))
         return tick
     if await active_rpa_jobs(db):
         await db.commit()
@@ -557,24 +714,42 @@ async def run_due(db: AsyncSession, now: datetime | None = None) -> DueTick:
         return tick
     weeks = _pick_weeks(run.month, jst_today(current), run.only_weeks)
     if not weeks:
-        await _drop(db, run, "明日から月末までに、送る日がありませんでした")
-        tick.dropped.append(str(run.id))
+        if await _drop(db, run, "明日から月末までに、送る日がありませんでした"):
+            tick.dropped.append(str(run.id))
         return tick
-    run.state = "running"
-    run.started_at = current
-    run.heartbeat_at = current
-    run.weeks = weeks
+    # 予約のままのときだけ始める (読んだ後に取り消されたら始めない)。
+    res = await db.execute(
+        update(KaipokeMonthSend)
+        .where(KaipokeMonthSend.id == run.id, KaipokeMonthSend.state == "scheduled")
+        .values(
+            state="running",
+            started_at=current,
+            heartbeat_at=current,
+            weeks=weeks,
+            updated_at=current,
+        )
+        .execution_options(synchronize_session=False)
+    )
     await db.commit()
-    tick.started.append(str(run.id))
+    if getattr(res, "rowcount", 0):
+        tick.started.append(str(run.id))
     return tick
 
 
-async def _drop(db: AsyncSession, run: KaipokeMonthSend, reason: str) -> None:
+async def _drop(db: AsyncSession, run: KaipokeMonthSend, reason: str) -> bool:
+    """予約を取り下げて知らせる。予約のままのときだけ (取り消された後なら何もしない)。"""
     from app.services.checkin.notify import _active_admin_manager_users, _create_idempotent
 
-    run.state = "failed"
-    run.finished_at = datetime.now(UTC)
-    run.error = reason
+    now = datetime.now(UTC)
+    res = await db.execute(
+        update(KaipokeMonthSend)
+        .where(KaipokeMonthSend.id == run.id, KaipokeMonthSend.state == "scheduled")
+        .values(state="failed", finished_at=now, error=reason, updated_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if not getattr(res, "rowcount", 0):
+        await db.commit()
+        return False
     y, m = run.month.split("-")
     await _create_idempotent(
         db,
@@ -586,6 +761,7 @@ async def _drop(db: AsyncSession, run: KaipokeMonthSend, reason: str) -> None:
         body=f"理由: {reason}\nカイポケ連携の「月末の準備」から、もう一度送ってください。",
     )
     await db.commit()
+    return True
 
 
 # --- 送る (背景) ------------------------------------------------------------------------
@@ -911,6 +1087,16 @@ async def run_month_send(
     db: AsyncSession, run_id: uuid.UUID, steps: Steps
 ) -> KaipokeMonthSend | None:
     """1 回の本体: 週ごとに順に送り、決着させる。"""
+    token = _IN_RUNNER.set(True)
+    try:
+        return await _run_month_send(db, run_id, steps)
+    finally:
+        _IN_RUNNER.reset(token)
+
+
+async def _run_month_send(
+    db: AsyncSession, run_id: uuid.UUID, steps: Steps
+) -> KaipokeMonthSend | None:
     run = await _load(db, run_id)
     if run is None or run.state != "running":
         await db.rollback()
@@ -943,21 +1129,16 @@ async def run_month_send(
             if w["state"] in (W_READING, W_SENDING) and not w.get("apply_job_id"):
                 w["state"] = W_WAITING
     except asyncio.CancelledError:
+        # らく助が止まるとき: 例外のときと同じに、途中の週を閉じてから終える。
+        _close_interrupted(weeks)
         await asyncio.shield(_finish(db, run_id, weeks, state="failed", error=MSG_STALE))
         raise
-    except Exception as exc:  # noqa: BLE001 — 黙って死なせない (running が残る)
+    except Exception:  # noqa: BLE001 — 黙って死なせない (running が残る)
+        # 中身はログにだけ書く (画面には決まった言葉だけを出す)。
         logger.exception("month send %s failed", run_id)
         await db.rollback()
-        final_state, error = "failed", f"途中で止まりました（{str(exc)[:200]}）"
-        for w in weeks:
-            if w["state"] == W_READING:
-                w.update(state=W_FAILED, error="読み直している途中で止まりました")
-            elif w["state"] == W_SENDING:
-                w.update(
-                    state=W_FAILED,
-                    error="送っている途中で止まりました（カイポケの画面で確かめてください）",
-                    unknown_possible=True,
-                )
+        final_state, error = "failed", MSG_CRASH
+        _close_interrupted(weeks)
     await _finish(db, run_id, weeks, state=final_state, error=error)
     return await _load(db, run_id)
 
@@ -1010,6 +1191,7 @@ __all__ = [
     "cancel_schedule",
     "count_job",
     "default_steps",
+    "ensure_not_sending",
     "overview",
     "request_stop",
     "retry",

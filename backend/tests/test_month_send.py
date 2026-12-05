@@ -14,13 +14,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import time as time_mod
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app.core.security import create_access_token, hash_password
 from app.models import User
@@ -579,8 +581,12 @@ async def test_api_tonight_and_cancel_schedule(client, db, stub_kaipoke, no_back
 
     res = await client.delete(f"{BASE}/month-send/{active['id']}/schedule", headers=_bearer(user))
     assert res.status_code == 200
-    assert res.json()["active"] is None
-    assert res.json()["latest"]["state"] == "cancelled"
+    body = res.json()
+    assert body["active"] is None
+    # 取り消した予約は「最後に送った」に入れず、分けて返す。
+    assert body["latest"] is None
+    assert body["last_schedule"]["state"] == "cancelled"
+    assert body["step"]["state"] == "none" and body["step"]["last_sent_at"] is None
 
 
 @pytest.mark.asyncio
@@ -792,3 +798,334 @@ async def test_default_steps_use_the_existing_diff_and_apply(db, fast) -> None:
     job = await db.get(KaipokeJob, uuid.UUID(week["apply_job_id"]), populate_existing=True)
     assert job.status == "completed"
     assert job.params["partial"] is True
+
+
+# --- レビューの指摘 (H1・M2〜M11・L19) ----------------------------------------------------
+
+
+async def _stale(db, run: KaipokeMonthSend) -> None:
+    run.heartbeat_at = datetime.now(UTC) - timedelta(minutes=ms.STALE_MINUTES + 1)
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_cron_settles_a_stale_run_before_reading_active(
+    client, db, stub_kaipoke, no_background
+) -> None:
+    """H1: 見張りが止まった 1 回は、画面を開かなくても cron が閉じる。"""
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    await _stale(db, run)
+    res = await client.post("/api/v1/monthly-actual/scheduled/run", headers=_bearer(user))
+    assert res.status_code == 200, res.text
+    # 閉じたので、月の実績の予約を止めない。
+    assert "held" not in res.json()
+    got = await db.get(KaipokeMonthSend, run.id, populate_existing=True)
+    assert got.state == "failed" and got.error == ms.MSG_STALE
+
+
+@pytest.mark.asyncio
+async def test_run_due_settles_a_stale_run_first(db) -> None:
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    await _stale(db, run)
+    await ms.run_due(db)
+    got = await db.get(KaipokeMonthSend, run.id, populate_existing=True)
+    assert got.state == "failed"
+
+
+class _BoomSteps(FakeSteps):
+    def __init__(self, db, exc: BaseException) -> None:
+        super().__init__(db)
+        self.exc = exc
+
+    async def apply(self, db, _user, sheet_id, month):  # type: ignore[override]
+        raise self.exc
+
+
+@pytest.mark.asyncio
+async def test_crash_closes_weeks_and_hides_the_detail(db, fast) -> None:
+    """M6: 思わぬ失敗の中身は画面に出さない。送っている途中の週は結果不明のおそれ。"""
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    done = await ms.run_month_send(
+        db, run.id, _BoomSteps(db, RuntimeError("secret detail")).steps()
+    )
+    assert done.state == "failed"
+    assert done.error == ms.MSG_CRASH and "secret" not in done.error
+    w0 = done.weeks[0]
+    assert w0["state"] == "failed" and w0["unknown_possible"] is True
+    assert all(w["state"] == "not_sent" for w in done.weeks[1:])
+
+
+@pytest.mark.asyncio
+async def test_cancel_closes_weeks_like_the_exception_path(db, fast) -> None:
+    """M5: らく助が止まるとき (CancelledError) も、送っている途中の週を同じに閉じる。"""
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    with pytest.raises(asyncio.CancelledError):
+        await ms.run_month_send(db, run.id, _BoomSteps(db, asyncio.CancelledError()).steps())
+    got = await db.get(KaipokeMonthSend, run.id, populate_existing=True)
+    assert got.state == "failed" and got.error == ms.MSG_STALE
+    w0 = got.weeks[0]
+    assert w0["state"] == "failed" and w0["unknown_possible"] is True
+    assert all(w["state"] == "not_sent" for w in got.weeks[1:])
+    # 結果の分からない週は送り直しに入れない。送っていない週は入れる。
+    assert w0["week_start"] not in ms.retry_weeks(got)
+
+
+async def _seed_changed_visit(db, month: str) -> None:
+    office = Office(name="稲毛", code="INAGE-CH")
+    db.add(office)
+    await db.flush()
+    patient = Patient(
+        code="PT-MS-CH",
+        name="山田　花子",
+        status="active",
+        insurance="medical",
+        primary_office_id=office.id,
+    )
+    db.add(patient)
+    await db.flush()
+    first = date.fromisoformat(f"{month}-01")
+    db.add(
+        Visit(
+            patient_id=patient.id,
+            visit_date=first + timedelta(days=9),
+            start_time=time(10, 0),
+            end_time=time(10, 35),
+            type="regular",
+            status="planned",
+            source="auto",
+            required_staff_count=1,
+        )
+    )
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_step_follows_the_retry_chain(db, fast) -> None:
+    """M4・M7: 送り直しの後は、もとの 1 回の週も合わせて見る。変えたかは、もとの送り始めから。"""
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    weeks = [w["week_start"] for w in run.weeks]
+    first = await ms.run_month_send(
+        db,
+        run.id,
+        FakeSteps(
+            db,
+            {
+                weeks[0]: [("success", None), ("excluded", "unassigned")],
+                weeks[1]: [("failed", "entry_not_found")],
+            },
+        ).steps(),
+    )
+    assert ms.retry_weeks(first) == [weeks[1]]
+    again = await ms.retry(db, run_id=first.id, mode="now", user_id=user.id)
+    again = await ms.run_month_send(db, again.id, FakeSteps(db).steps())
+    assert again.state == "completed"
+
+    step = await ms.step_state(db, again, _today())
+    assert step["state"] == "done"
+    # 担当なしで送らなかった行は、もとの 1 回の週から数える (済みは止めない)。
+    assert step["excluded"] == {"unassigned": 1}
+    assert step["totals"]["failed"] == 0
+
+    # もとの 1 回を送り始めた後・送り直しの前に変えた → 済みにしない。
+    first.started_at = datetime.now(UTC) - timedelta(minutes=1)
+    again.started_at = datetime.now(UTC) + timedelta(minutes=1)
+    await db.commit()
+    await _seed_changed_visit(db, run.month)
+    step = await ms.step_state(db, again, _today())
+    assert step["state"] == "not_done" and step["changed_after"] is True
+
+
+@pytest.mark.asyncio
+async def test_unknown_week_left_out_of_the_retry_keeps_not_done(db, fast) -> None:
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    weeks = [w["week_start"] for w in run.weeks]
+    first = await ms.run_month_send(
+        db,
+        run.id,
+        FakeSteps(
+            db,
+            {weeks[0]: [("unknown", "register_failed")], weeks[1]: [("failed", "user_not_found")]},
+        ).steps(),
+    )
+    again = await ms.retry(db, run_id=first.id, mode="now", user_id=user.id)
+    again = await ms.run_month_send(db, again.id, FakeSteps(db).steps())
+    step = await ms.step_state(db, again, _today())
+    assert step["state"] == "not_done"
+    assert step["totals"]["unknown"] == 1 and step["totals"]["failed"] == 0
+
+
+@pytest.mark.asyncio
+async def test_cancelled_schedule_does_not_hide_the_last_send(db, fast) -> None:
+    """M2: 取り消した予約は「最後に送った」にしない。前に送った 1 回をそのまま返す。"""
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    sent = await ms.run_month_send(db, run.id, FakeSteps(db).steps())
+    sched = await ms.start(db, month=run.month, mode="tonight", user_id=user.id)
+    view = await ms.overview(db, run.month)
+    assert view["step"]["state"] == "scheduled"
+    assert view["step"]["last_sent_at"] is not None
+    await ms.cancel_schedule(db, run_id=sched.id)
+    view = await ms.overview(db, run.month)
+    assert view["latest"]["id"] == str(sent.id)
+    assert view["last_schedule"]["state"] == "cancelled"
+    assert view["step"]["state"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_stop_and_cancel_are_state_conditional(db) -> None:
+    """M11: 予約が送り始めた直後の［止める］は印になり、取り消しにはならない。"""
+    user = await _admin(db)
+    run = await ms.start(db, month=_next_month(), mode="tonight", user_id=user.id)
+    await db.execute(
+        update(KaipokeMonthSend)
+        .where(KaipokeMonthSend.id == run.id)
+        .values(state="running", started_at=datetime.now(UTC))
+    )
+    await db.commit()
+
+    with pytest.raises(ms.MonthSendError) as e:
+        await ms.cancel_schedule(db, run_id=run.id)
+    assert e.value.status_code == 409
+    got = await db.get(KaipokeMonthSend, run.id, populate_existing=True)
+    assert got.state == "running" and got.stop_requested is False
+
+    got = await ms.request_stop(db, run_id=run.id)
+    assert got.state == "running" and got.stop_requested is True
+
+    await db.execute(
+        update(KaipokeMonthSend).where(KaipokeMonthSend.id == run.id).values(state="stopped")
+    )
+    await db.commit()
+    with pytest.raises(ms.MonthSendError) as e:
+        await ms.request_stop(db, run_id=run.id)
+    assert e.value.status_code == 409
+    with pytest.raises(ms.MonthSendError) as e:
+        await ms.request_stop(db, run_id=uuid.uuid4())
+    assert e.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_run_due_does_not_start_a_schedule_cancelled_meanwhile(db, monkeypatch) -> None:
+    """M11: 予約を読んだ後・始める前に取り消されたら、始めない。"""
+    from app.services.kaipoke import sources
+
+    user = await _admin(db)
+    run = await ms.start(db, month=_next_month(), mode="tonight", user_id=user.id)
+
+    async def cancel_meanwhile(db_, **_k):
+        await ms.cancel_schedule(db_, run_id=run.id)
+        return []
+
+    monkeypatch.setattr(sources, "active_rpa_jobs", cancel_meanwhile)
+    at = run.scheduled_at if run.scheduled_at.tzinfo else run.scheduled_at.replace(tzinfo=UTC)
+    tick = await ms.run_due(db, now=at + timedelta(minutes=1))
+    assert tick.started == []
+    got = await db.get(KaipokeMonthSend, run.id, populate_existing=True)
+    assert got.state == "cancelled" and got.started_at is None
+
+
+@pytest.mark.asyncio
+async def test_week_and_actual_sends_wait_while_a_month_send_runs(client, db, stub_kaipoke) -> None:
+    """M9: まとめて送っている間は、週ごとの送信と月の実績の送信を 409 で止める。"""
+    user = await _admin(db)
+    await _start_now(db, user)
+    res = await client.post(
+        f"{BASE}/apply",
+        json={"sheetId": str(uuid.uuid4()), "dryRun": False},
+        headers=_bearer(user),
+    )
+    assert res.status_code == 409, res.text
+    assert res.json()["detail"] == ms.MSG_SENDING_GUARD
+    t = _today()
+    prev = f"{t.year - (t.month == 1):04d}-{(t.month - 2) % 12 + 1:02d}"
+    res = await client.post(
+        f"/api/v1/monthly-actual/{prev}/apply", json={"dry_run": False}, headers=_bearer(user)
+    )
+    assert res.status_code == 409, res.text
+    assert res.json()["detail"] == ms.MSG_SENDING_GUARD
+    # カイポケは呼ばない。
+    assert stub_kaipoke.calls == []
+
+
+@pytest.mark.asyncio
+async def test_overview_lists_monthly_actual_schedules(db) -> None:
+    """M10: 22 時に月の実績の予約も入っているかを画面に知らせる。"""
+    from app.models.monthly_actual import MonthlyActualRun
+
+    at = datetime.now(UTC) + timedelta(hours=2)
+    db.add(MonthlyActualRun(month="2026-11", scheduled_at=at))
+    await db.commit()
+    view = await ms.overview(db, _next_month())
+    assert [s["month"] for s in view["actual_schedules"]] == ["2026-11"]
+    assert view["actual_schedules"][0]["scheduled_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_month_status_timing_with_800_visits(db) -> None:
+    """L19: 800 件の訪問で、今月のようす (1 か月) を数える時間を測る (目安 2 秒以内)。"""
+    mst.clear_cache()
+    month = _next_month()
+    first, last = ms.month_bounds(month)
+    office = Office(name="稲毛", code="IN-PERF")
+    db.add(office)
+    await db.flush()
+    staff = []
+    for i in range(10):
+        st = Staff(name=f"職員　{i:02d}", role="staff", primary_office_id=office.id)
+        st.qualification = "看護師"
+        db.add(st)
+        staff.append(st)
+    patients = []
+    for i in range(40):
+        pt = Patient(
+            code=f"PT-PERF-{i:03d}",
+            name=f"利用者　{i:03d}",
+            status="active",
+            insurance="medical",
+            primary_office_id=office.id,
+        )
+        db.add(pt)
+        patients.append(pt)
+    await db.flush()
+    days = (last - first).days + 1
+    for n in range(800):
+        db.add(
+            Visit(
+                patient_id=patients[n % 40].id,
+                visit_date=first + timedelta(days=n % days),
+                start_time=time(8 + (n // days) % 10, 0),
+                end_time=time(8 + (n // days) % 10, 35),
+                type="regular",
+                status="planned",
+                source="auto",
+                required_staff_count=1,
+                primary_staff_id=staff[n % 10].id,
+            )
+        )
+    await db.commit()
+    await save_snapshot(
+        db,
+        office_id=None,
+        month=month,
+        week_start=None,
+        csv_text=",".join(HEADER) + "\r\n",
+        source_op="test",
+    )
+    await db.commit()
+
+    t0 = time_mod.perf_counter()
+    got = await mst.month_status(db, month)
+    elapsed = time_mod.perf_counter() - t0
+    print(f"month_status 800 visits: {elapsed:.2f}s unsent={got['unsent']}")
+    assert got["unsent"] > 0
+    assert elapsed < 10.0  # 試験の機械の揺れを見込む。本番の目安は 2 秒以内。
+    # 2 回目は前の答えを使う。
+    t0 = time_mod.perf_counter()
+    await mst.month_status(db, month)
+    assert time_mod.perf_counter() - t0 < 1.0

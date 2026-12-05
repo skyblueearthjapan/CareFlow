@@ -2184,6 +2184,13 @@ async def trigger_apply(
     kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
 ) -> JobAccepted:
     await _raise_if_source_job_running(db)
+    # 月をまとめて送っている途中は 409 (まとめて送る本体が中で呼ぶときだけ通る・§15)。
+    from app.services.kaipoke import month_send
+
+    try:
+        await month_send.ensure_not_sending(db)
+    except month_send.MonthSendError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     sheet = await db.scalar(
         select(CorrectionSheet)
         .where(CorrectionSheet.id == payload.sheet_id)
