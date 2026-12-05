@@ -11,6 +11,10 @@
  * 2026-08-23 (PO 決定・案A): 横スクロールバーは **上の1本に統一**。下のブラウザ既定バーは
  * 非表示にし(横スワイプ/Shift+ホイールは従来どおり効く)、代わりに盤面の空いている部分を
  * 掴んでドラッグすると横に動く(パン)。初回だけ小さなヒントを出す。
+ *
+ * 2026-12-05 (PO 決定): `stickyHeader` を渡すと、上のバーの下に見出しを置き、2 つを 1 つの
+ * sticky の箱にまとめる。見出しは overflow-hidden の箱に入れ、本体の scrollLeft を写して
+ * 表と一緒に横へ動かす (本体の中の th は本体がスクロールの箱になるため縦に固定できない)。
  */
 import * as React from 'react';
 
@@ -33,12 +37,22 @@ export interface SyncedHScrollProps {
   dragToPan?: boolean;
   /** 初回ヒントの localStorage キー。null でヒント無し。 */
   hintKey?: string | null;
+  /** 縦スクロール中も上に残す見出し。上のバーと同じ sticky の箱に入り、本体と一緒に横へ動く。 */
+  stickyHeader?: React.ReactNode;
 }
+
+/**
+ * stickyHeader の箱に付ける印。dnd-kit の当たり判定 (`coverAwareCollisionDetection`) が
+ * これを見て、見出しの下にもぐった本体のセルへ落とさないようにする。
+ */
+export const DND_COVER_ATTR = 'data-dnd-cover';
 
 /** パン対象外 = 操作要素やドラッグ要素(およびその子孫)。 */
 const NO_PAN_SELECTOR =
   'button, a, input, select, textarea, [role="button"], [draggable="true"], [data-no-pan], [contenteditable="true"]';
 const PAN_THRESHOLD_PX = 4;
+/** ホイールが行単位 (deltaMode 1) のときの 1 行の幅。 */
+const WHEEL_LINE_PX = 16;
 
 export function SyncedHScroll({
   children,
@@ -50,8 +64,10 @@ export function SyncedHScroll({
   singleBar = true,
   dragToPan = true,
   hintKey = 'carelink-hscroll-hint-v1',
+  stickyHeader,
 }: SyncedHScrollProps) {
   const topRef = React.useRef<HTMLDivElement>(null);
+  const headRef = React.useRef<HTMLDivElement>(null);
   const bodyRef = React.useRef<HTMLDivElement>(null);
   const [scrollWidth, setScrollWidth] = React.useState(0);
   const [clientWidth, setClientWidth] = React.useState(0);
@@ -87,6 +103,31 @@ export function SyncedHScroll({
   }, []);
 
   const needsScroll = scrollWidth > clientWidth + 1;
+  const hasHeader = stickyHeader != null;
+
+  // 見出しは自分では動かない (overflow-hidden) ので、横のホイールは本体へ渡す。
+  // React の onWheel は passive で preventDefault できず、Mac では見出しの上の横スワイプが
+  // ブラウザの「戻る」になる。そのため passive: false で付け、横向きのときは既定の動きを止める。
+  // 縦向きが主のときは触らない (外側の縦スクロールをそのまま効かせる)。
+  React.useEffect(() => {
+    const head = headRef.current;
+    if (!head) return;
+    const onWheel = (e: WheelEvent) => {
+      const body = bodyRef.current;
+      if (!body || e.deltaX === 0 || Math.abs(e.deltaX) < Math.abs(e.deltaY)) return;
+      // deltaMode: 0 = px / 1 = 行 (1 行 16px とみなす) / 2 = 画面 (本体の見えている幅)。
+      const unit =
+        e.deltaMode === WheelEvent.DOM_DELTA_LINE
+          ? WHEEL_LINE_PX
+          : e.deltaMode === WheelEvent.DOM_DELTA_PAGE
+            ? body.clientWidth
+            : 1;
+      e.preventDefault();
+      body.scrollLeft += e.deltaX * unit;
+    };
+    head.addEventListener('wheel', onWheel, { passive: false });
+    return () => head.removeEventListener('wheel', onWheel);
+  }, [hasHeader]);
 
   // ─── 初回ヒント ───
   const [hint, setHint] = React.useState(false);
@@ -154,25 +195,48 @@ export function SyncedHScroll({
     }
   };
 
+  const topBar = (
+    <div
+      ref={topRef}
+      aria-hidden="true"
+      data-testid={testId ? `${testId}-top-scrollbar` : undefined}
+      className={cn(
+        'overflow-x-auto overflow-y-hidden bg-bg-base',
+        // 見出しがあるときは外側の箱ごと sticky にする。
+        !hasHeader && sticky && `sticky ${topOffsetClassName} z-[2]`,
+        needsScroll ? 'h-3.5' : 'h-0',
+        topClassName,
+      )}
+      onScroll={() => {
+        sync(topRef.current, bodyRef.current);
+        if (hint) dismissHint();
+      }}
+    >
+      <div style={{ width: scrollWidth, height: 1 }} />
+    </div>
+  );
+
   return (
     <div data-testid={testId}>
-      <div
-        ref={topRef}
-        aria-hidden="true"
-        data-testid={testId ? `${testId}-top-scrollbar` : undefined}
-        className={cn(
-          'overflow-x-auto overflow-y-hidden bg-bg-base',
-          sticky && `sticky ${topOffsetClassName} z-[2]`,
-          needsScroll ? 'h-3.5' : 'h-0',
-          topClassName,
-        )}
-        onScroll={() => {
-          sync(topRef.current, bodyRef.current);
-          if (hint) dismissHint();
-        }}
-      >
-        <div style={{ width: scrollWidth, height: 1 }} />
-      </div>
+      {hasHeader ? (
+        <div
+          data-testid={testId ? `${testId}-sticky` : undefined}
+          {...{ [DND_COVER_ATTR]: 'true' }}
+          className={cn(sticky && `sticky ${topOffsetClassName} z-[3]`)}
+        >
+          {topBar}
+          <div
+            ref={headRef}
+            data-testid={testId ? `${testId}-header` : undefined}
+            // 横スワイプの行き止まりでブラウザの「戻る」に抜けないようにする。
+            className="overflow-hidden overscroll-x-contain"
+          >
+            {stickyHeader}
+          </div>
+        </div>
+      ) : (
+        topBar
+      )}
       {hint && needsScroll ? (
         <div
           role="status"
@@ -197,11 +261,19 @@ export function SyncedHScroll({
         ref={bodyRef}
         className={cn(
           'overflow-x-auto',
+          // 横スワイプの行き止まりでブラウザの「戻る」に抜けないようにする。
+          hasHeader && 'overscroll-x-contain',
           singleBar && 'scrollbar-none',
           dragToPan && needsScroll && (panning ? 'cursor-grabbing select-none' : 'cursor-grab'),
           className,
         )}
-        onScroll={() => sync(bodyRef.current, topRef.current)}
+        onScroll={() => {
+          sync(bodyRef.current, topRef.current);
+          // 見出しは上のバーからの同期中も含め、本体の位置へ必ずそろえる。
+          if (headRef.current && bodyRef.current) {
+            headRef.current.scrollLeft = bodyRef.current.scrollLeft;
+          }
+        }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={endPan}

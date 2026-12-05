@@ -183,6 +183,7 @@ import { CourseWeekOverview, type WeekOverviewVisit } from './CourseWeekOverview
 import { StaffWeekBoard } from './StaffWeekBoard';
 import { compareByStaffCode } from '@/lib/kana-sort';
 import {
+  coverAwareCollisionDetection,
   resolveDropTarget,
   UNASSIGNED_ROW_KEY,
   type BoardDragState,
@@ -6556,7 +6557,13 @@ export function CourseDayTablePanel({
   );
 
   return (
-    <DndContext sensors={sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+    <DndContext
+      sensors={sensors}
+      // 職員の週リストの上に残る見出しの下に隠れたセルへは落とさない (2026-12-05)。
+      collisionDetection={coverAwareCollisionDetection}
+      onDragStart={handleDragStart}
+      onDragEnd={handleDragEnd}
+    >
       {/* lg 以上は flex 高さチェーン (ページ非スクロール)。ツールバー等は固定行、
           タイムライン領域とプールだけが内部スクロールする。 */}
       <section
