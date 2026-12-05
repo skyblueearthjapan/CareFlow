@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Final
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import DBAPIError
 
 from app.db.session import get_session_factory
 from app.models.kaipoke_job import KaipokeJob, KaipokeJobItem
@@ -126,6 +127,10 @@ MSG_TIMEOUT: Final = (
     f"{WEEK_DEADLINE_MINUTES} 分たっても送り終わらなかったため、見張りをやめました"
     "（カイポケの画面で確かめてください）"
 )
+
+
+#: 始める鍵を 10 秒待っても取れなかったとき (409)。
+MSG_LOCK_BUSY: Final = "ほかの送信を始めています。少し待ってからもう一度押してください"
 
 
 class MonthSendError(RuntimeError):
@@ -363,9 +368,27 @@ async def ensure_not_sending(db: AsyncSession) -> None:
 
 
 async def _take_start_lock(db: AsyncSession) -> None:
-    """PG の advisory lock (トランザクションの終わりまで)。SQLite (試験) では何もしない。"""
-    if db.get_bind().dialect.name == "postgresql":
+    """PG の advisory lock (トランザクションの終わりまで)。SQLite (試験) では何もしない。
+
+    待つのは ``lock_timeout`` まで (10 秒)。待ちきれなければ 409 (押した人にもう一度押してもらう)。
+    """
+    if db.get_bind().dialect.name != "postgresql":
+        return
+    try:
+        await db.execute(text("SET LOCAL lock_timeout = '10s'"))
         await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _START_LOCK_KEY})
+    except DBAPIError as exc:
+        if not _is_lock_timeout(exc):
+            raise
+        await db.rollback()
+        raise MonthSendError(409, MSG_LOCK_BUSY) from exc
+
+
+def _is_lock_timeout(exc: DBAPIError) -> bool:
+    """``lock_timeout`` で待ちきれなかったか (SQLSTATE 55P03 lock_not_available)。"""
+    orig = getattr(exc, "orig", None)
+    code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    return code == "55P03"
 
 
 def _close_interrupted(weeks: list[dict[str, Any]]) -> None:
@@ -730,7 +753,11 @@ async def run_due(db: AsyncSession, now: datetime | None = None) -> DueTick:
             tick.dropped.append(str(run.id))
         return tick
     # 週ごとの送信がジョブを作る間は待つ (同じ鍵・下の commit で外れる)。
-    await _take_start_lock(db)
+    try:
+        await _take_start_lock(db)
+    except MonthSendError:  # 鍵が 10 秒で取れない → 次の回に
+        tick.waiting.append(str(run.id))
+        return tick
     if await active_rpa_jobs(db):
         await db.commit()
         tick.waiting.append(str(run.id))
@@ -1172,9 +1199,12 @@ async def _close_cancelled(
 ) -> None:
     try:
         await db.rollback()
-    except Exception:  # noqa: BLE001 — 捨てられなくても閉じには進む
-        logger.exception("month send %s could not roll back", run_id)
-    await _finish(db, run_id, weeks, state="failed", error=MSG_STALE)
+        await _finish(db, run_id, weeks, state="failed", error=MSG_STALE, reraise=True)
+        return
+    except Exception:  # noqa: BLE001 — 捨てられない・閉じられないときは新しいセッションで閉じる
+        logger.exception("month send %s could not be closed; retrying with a new session", run_id)
+    async with get_session_factory()() as fresh:
+        await _finish(fresh, run_id, weeks, state="failed", error=MSG_STALE)
 
 
 async def _finish(
@@ -1184,7 +1214,9 @@ async def _finish(
     *,
     state: str,
     error: str | None,
+    reraise: bool = False,
 ) -> None:
+    """1 回を閉じる (commit する)。失敗はログだけ (``reraise`` のときは投げ直す)。"""
     for w in weeks:
         if w["state"] == W_WAITING:
             w["state"] = W_NOT_SENT
@@ -1203,6 +1235,8 @@ async def _finish(
         )
         await db.commit()
     except Exception:  # noqa: BLE001 — ここはログだけ
+        if reraise:
+            raise
         logger.exception("month send %s could not be closed", run_id)
 
 

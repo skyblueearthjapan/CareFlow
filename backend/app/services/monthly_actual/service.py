@@ -982,6 +982,14 @@ async def start_apply(
         ]
     await db.commit()  # 読んだだけのトランザクションを閉じてから鍵を取る
 
+    # 上の commit で、API が先に取った「まとめて送る」の鍵も外れる。ジョブを作る同じ
+    # トランザクションで取り直し、鍵の順を「まとめて送る → ジョブ」にそろえて commit まで持つ。
+    from app.services.kaipoke import month_send
+
+    try:
+        await month_send.ensure_not_sending(db)
+    except month_send.MonthSendError as exc:
+        raise MonthlyActualError(exc.status_code, exc.detail) from exc
     job = await sources.start_source_job(
         db,
         op=OP_MONTHLY_ACTUAL_APPLY,

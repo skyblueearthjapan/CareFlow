@@ -922,6 +922,113 @@ async def test_guards_take_the_start_lock_before_checking(db, monkeypatch) -> No
     assert taken == ["lock"] and tick.started == [str(run.id)]
 
 
+class _FakeOrigError(Exception):
+    def __init__(self, sqlstate: str) -> None:
+        super().__init__(sqlstate)
+        self.sqlstate = sqlstate
+
+
+class _FakePgSession:
+    """PG のふりをするセッション。advisory lock を取る文で ``error`` を投げる。"""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.sql: list[str] = []
+        self.rolled_back = False
+
+    def get_bind(self):
+        class _Bind:
+            class dialect:  # noqa: N801
+                name = "postgresql"
+
+        return _Bind()
+
+    async def execute(self, stmt, *_a: Any, **_k: Any) -> None:
+        self.sql.append(str(stmt))
+        if "pg_advisory_xact_lock" in str(stmt):
+            raise self.error
+
+    async def rollback(self) -> None:
+        self.rolled_back = True
+
+
+@pytest.mark.asyncio
+async def test_start_lock_waits_ten_seconds_then_409() -> None:
+    """L1: PG では lock_timeout を 10 秒にしてから鍵を取る。待ちきれなければ 409。"""
+    from sqlalchemy.exc import OperationalError
+
+    fake = _FakePgSession(OperationalError("SELECT 1", {}, _FakeOrigError("55P03")))
+    with pytest.raises(ms.MonthSendError) as info:
+        await ms._take_start_lock(fake)  # type: ignore[arg-type]
+    assert info.value.status_code == 409 and info.value.detail == ms.MSG_LOCK_BUSY
+    assert fake.sql[0] == "SET LOCAL lock_timeout = '10s'"
+    assert "pg_advisory_xact_lock" in fake.sql[1]
+    assert fake.rolled_back is True
+
+    # ほかの DB の失敗は 409 にしない (そのまま投げる)。
+    other = _FakePgSession(OperationalError("SELECT 1", {}, _FakeOrigError("08006")))
+    with pytest.raises(OperationalError):
+        await ms._take_start_lock(other)  # type: ignore[arg-type]
+    assert other.rolled_back is False
+
+
+@pytest.mark.asyncio
+async def test_start_lock_does_nothing_on_sqlite(db) -> None:
+    await ms._take_start_lock(db)  # SET LOCAL も advisory lock も流さない (SQLite に無い)
+
+
+class _BrokenSession:
+    """rollback か UPDATE で失敗するセッション (止まるときの閉じを新しいセッションに任せる)。"""
+
+    def __init__(self, *, fail_rollback: bool) -> None:
+        self.fail_rollback = fail_rollback
+
+    async def rollback(self) -> None:
+        if self.fail_rollback:
+            raise RuntimeError("connection is gone")
+
+    async def execute(self, *_a: Any, **_k: Any) -> None:
+        raise RuntimeError("connection is gone")
+
+    async def commit(self) -> None:  # pragma: no cover
+        raise RuntimeError("connection is gone")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_rollback", [True, False])
+async def test_close_cancelled_retries_with_a_fresh_session(db, fail_rollback) -> None:
+    """L2: 捨てる・閉じるが失敗しても、新しいセッションで「途中で止まりました」に閉じる。"""
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    run_id = run.id
+    weeks = [dict(w) for w in run.weeks]
+    await ms._close_cancelled(
+        _BrokenSession(fail_rollback=fail_rollback),  # type: ignore[arg-type]
+        run_id,
+        weeks,
+    )
+    got = await db.get(KaipokeMonthSend, run_id, populate_existing=True)
+    assert got.state == "failed" and got.error == ms.MSG_STALE
+    assert all(w["state"] != "waiting" for w in got.weeks)
+
+
+@pytest.mark.asyncio
+async def test_due_tick_waits_when_the_start_lock_is_busy(db, monkeypatch) -> None:
+    """L1: 予約の始まりで鍵が 10 秒取れなければ、次の回まで待つ (cron を落とさない)。"""
+    user = await _admin(db)
+    run = await ms.start(db, month=_next_month(), mode="tonight", user_id=user.id)
+    at = run.scheduled_at if run.scheduled_at.tzinfo else run.scheduled_at.replace(tzinfo=UTC)
+
+    async def busy(_db) -> None:
+        raise ms.MonthSendError(409, ms.MSG_LOCK_BUSY)
+
+    monkeypatch.setattr(ms, "_take_start_lock", busy)
+    tick = await ms.run_due(db, now=at + timedelta(minutes=1))
+    assert tick.started == [] and tick.waiting == [str(run.id)]
+    got = await db.get(KaipokeMonthSend, run.id, populate_existing=True)
+    assert got.state == "scheduled"
+
+
 @pytest.mark.asyncio
 async def test_step_returns_latest_week_results_across_the_retry_chain(db, fast) -> None:
     """もとの 1 回で結果不明 2 件・送り直しはきれい → 札の数も週の行も、結果不明 2 件のまま。"""
