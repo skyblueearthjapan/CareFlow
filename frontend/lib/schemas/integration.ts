@@ -141,6 +141,8 @@ export const ExpandRequestSchema = z.object({
   mode: z.enum(['skip_existing', 'overwrite']).optional(),
   /** 任意。利用者の内部 ID。1 名ずつの上書きに使う。 */
   userIds: z.array(z.string().regex(/^\d+$/)).optional(),
+  /** 月全体をもう一度展開する（展開済み・途中で止まった月）ときに、確かめた後で true。 */
+  confirmReexpand: z.boolean().optional(),
 });
 export type ExpandRequest = z.infer<typeof ExpandRequestSchema>;
 
@@ -280,6 +282,12 @@ export const ExpandStatusSchema = z.object({
   stopped: z.boolean().optional(),
   stopReason: z.string().nullable().optional(),
   notVisitedCount: z.number().optional(),
+  /** いちばん新しい展開が送る前に断られた（カイポケには何も書いていない）。 */
+  notStarted: z.boolean().optional(),
+  notStartedError: z.string().nullable().optional(),
+  notStartedUserIds: z.array(z.string()).optional(),
+  /** 月全体の展開を始めて途中で止まった（一部を書いたかもしれない）。 */
+  interrupted: z.boolean().optional(),
 });
 export type ExpandStatus = z.infer<typeof ExpandStatusSchema>;
 

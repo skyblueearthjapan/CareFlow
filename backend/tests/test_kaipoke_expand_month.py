@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+import httpx
 import pytest
 from sqlalchemy import select
 
@@ -60,6 +61,19 @@ class Stub:
 
     async def expand_result(self):
         return self._dispatch("expand_result", None)
+
+    # ライブモニター・定期 cron の経路 (12/5 レビュー)
+    async def status(self):
+        return self._dispatch("status", None)
+
+    async def apply_result(self):
+        return self._dispatch("apply_result", None)
+
+    async def export_result(self):
+        return self._dispatch("export_result", None)
+
+    async def logs(self, *, tail: int = 60):
+        return self._dispatch("logs", tail)
 
 
 @pytest.fixture
@@ -337,3 +351,198 @@ async def test_reconcile_does_not_close_fresh_async_expand(db) -> None:
     await db.commit()
     out = await integ._reconcile_latest_job(db, kaipoke_idle=True, result_payload=None)
     assert out is not None and out.status == "running"
+
+
+# --- レビュー指摘 (12/5) ------------------------------------------------------
+
+
+async def _job(db, job_id: str) -> KaipokeJob:
+    job = await db.scalar(select(KaipokeJob).where(KaipokeJob.id == integ._safe_uuid(job_id)))
+    assert job is not None
+    return job
+
+
+async def _complete_main(client, db, admin, stub) -> str:
+    job_id = await _start(client, admin, stub)
+    stub.responses["expand_result"] = {
+        "status": "completed",
+        "job_id": job_id,
+        "result": {"users": USERS, "engine": "http", "mode": "skip_existing"},
+    }
+    await _status(client, admin)
+    # SQLite の created_at は秒の粒度。後のジョブと並びが入れ替わらないよう前へずらす。
+    job = await _job(db, job_id)
+    job.created_at = datetime.now(UTC) - timedelta(minutes=1)
+    await db.commit()
+    return job_id
+
+
+@pytest.mark.asyncio
+async def test_live_snapshot_settles_async_expand(client, db, stub) -> None:
+    admin = await _admin(db)
+    job_id = await _start(client, admin, stub)
+    stub.responses["status"] = {"current_task": {"running": False}}
+    stub.responses["expand_result"] = {
+        "status": "completed",
+        "job_id": job_id,
+        "result": {"users": USERS, "engine": "http"},
+    }
+    res = await client.get("/api/v1/integrations/live", headers=_bearer(admin))
+    assert res.status_code == 200, res.text
+    job = await _job(db, job_id)
+    await db.refresh(job)
+    assert job.status == "completed" and job.result_summary["result"]["users"][0]["name"] == "山田"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_jobs_cron_settles_async_expand(client, db, stub) -> None:
+    admin = await _admin(db)
+    job_id = await _start(client, admin, stub)
+    stub.responses["status"] = {"current_task": {"running": False}}
+    stub.responses["expand_result"] = {"status": "failed", "job_id": job_id, "error": "ログイン"}
+    res = await client.post("/api/v1/integrations/reconcile-jobs", headers=_bearer(admin))
+    assert res.status_code == 200, res.text
+    job = await _job(db, job_id)
+    await db.refresh(job)
+    assert job.status == "failed" and job.result_summary["error"] == "ログイン"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_closes_old_async_expand_without_other_ops_result(db) -> None:
+    job = KaipokeJob(
+        job_type="fetch",
+        week_start=date(2027, 1, 1),
+        params={"op": "expand", "month": NEXT, "async": True},
+        status="running",
+        started_at=datetime.now(UTC) - timedelta(minutes=200),
+        created_at=datetime.now(UTC) - timedelta(minutes=200),
+    )
+    db.add(job)
+    await db.commit()
+    export_payload = {"status": "completed", "result": {"csv_rows": 10, "success": 3}}
+    out = await integ._reconcile_latest_job(db, kaipoke_idle=True, result_payload=export_payload)
+    assert out is not None and out.status == "completed"
+    assert out.result_summary.get("result_unknown") is True
+    assert "result" not in out.result_summary
+
+
+@pytest.mark.asyncio
+async def test_status_no_result_with_matching_job_id_closes_after_hold(client, db, stub) -> None:
+    admin = await _admin(db)
+    job_id = await _start(client, admin, stub)
+    stub.responses["expand_result"] = {"status": "no_result", "job_id": job_id}
+    job = await _job(db, job_id)
+    job.started_at = datetime.now(UTC) - timedelta(minutes=60)
+    await db.commit()
+    body = await _status(client, admin)
+    assert body["running"] is True  # 180 分までは待つ
+
+    job.started_at = datetime.now(UTC) - timedelta(minutes=integ._EXPAND_ASYNC_HOLD_MINUTES + 1)
+    await db.commit()
+    body = await _status(client, admin)
+    assert body["running"] is False and body["resultUnknown"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        kc_module.KaipokeApiError(400, {"success": False, "error": "month_required"}),
+        kc_module.KaipokeApiError(502, {"error": "network", "connect": True}),
+    ],
+)
+async def test_not_started_failure_keeps_previous_result(client, db, stub, error) -> None:
+    admin = await _admin(db)
+    await _complete_main(client, db, admin, stub)
+
+    stub.errors["expand"] = error
+    res = await client.post(
+        "/api/v1/integrations/expand",
+        headers=_bearer(admin),
+        json={"month": NEXT, "confirmReexpand": True},
+    )
+    assert res.status_code in (400, 502)
+    del stub.errors["expand"]
+
+    body = await _status(client, admin)
+    assert body["notStarted"] is True and body["notStartedError"]
+    # 前の本当の結果がそのまま見える
+    assert body["jobStatus"] == "completed" and body["counts"]["success"] == 1
+    assert body["expanded"] is True and body["interrupted"] is False
+
+
+@pytest.mark.asyncio
+async def test_not_started_first_try_does_not_look_expanded(client, db, stub) -> None:
+    admin = await _admin(db)
+    stub.errors["expand"] = kc_module.KaipokeApiError(502, {"error": "network", "connect": True})
+    res = await client.post(
+        "/api/v1/integrations/expand", headers=_bearer(admin), json={"month": NEXT}
+    )
+    assert res.status_code == 502
+    body = await _status(client, admin)
+    assert body["notStarted"] is True and "つながりません" in body["notStartedError"]
+    assert body["expanded"] is False and body["interrupted"] is False
+    assert body["jobStatus"] is None
+    # 送っていないので、確かめなしでもう一度押せる
+    del stub.errors["expand"]
+    await _start(client, admin, stub)
+
+
+@pytest.mark.asyncio
+async def test_failure_after_send_marks_month_interrupted(client, db, stub) -> None:
+    admin = await _admin(db)
+    # 接続の後の失敗 (connect の印なし) は、送ったかもしれない
+    stub.errors["expand"] = kc_module.KaipokeApiError(502, {"error": "network"})
+    res = await client.post(
+        "/api/v1/integrations/expand", headers=_bearer(admin), json={"month": NEXT}
+    )
+    assert res.status_code == 502
+    del stub.errors["expand"]
+    body = await _status(client, admin)
+    assert body["notStarted"] is False
+    assert body["expanded"] is False and body["interrupted"] is True
+
+
+@pytest.mark.asyncio
+async def test_settled_failed_expand_is_interrupted_and_needs_confirm(client, db, stub) -> None:
+    admin = await _admin(db)
+    job_id = await _start(client, admin, stub)
+    stub.responses["expand_result"] = {"status": "failed", "job_id": job_id, "error": "途中"}
+    body = await _status(client, admin)
+    assert body["interrupted"] is True and body["expanded"] is False
+
+    stub.responses["expand"] = {"success": True, "async": True, "status": "started"}
+    res = await client.post(
+        "/api/v1/integrations/expand", headers=_bearer(admin), json={"month": NEXT}
+    )
+    assert res.status_code == 409 and "途中で止まっています" in res.json()["detail"]
+    await _start(client, admin, stub, confirmReexpand=True)
+
+
+@pytest.mark.asyncio
+async def test_reexpand_of_expanded_month_needs_confirm(client, db, stub) -> None:
+    admin = await _admin(db)
+    await _complete_main(client, db, admin, stub)
+    n = len([c for c in stub.calls if c[0] == "expand"])
+    res = await client.post(
+        "/api/v1/integrations/expand", headers=_bearer(admin), json={"month": NEXT}
+    )
+    assert res.status_code == 409 and "もう展開しています" in res.json()["detail"]
+    assert len([c for c in stub.calls if c[0] == "expand"]) == n  # RPA には送らない
+
+    # 1 名ずつの上書きは確かめなしで受ける (画面のダイアログで確かめる)
+    await _start(client, admin, stub, mode="overwrite", userIds=["102"])
+    stub.responses["expand_result"] = {"status": "completed", "job_id": "x", "result": {}}
+    await _start(client, admin, stub, confirmReexpand=True)
+
+
+@pytest.mark.asyncio
+async def test_client_marks_connect_error() -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as http:
+        kc = kc_module.KaipokeClient(base_url="http://rpa.invalid", token="t", client=http)
+        with pytest.raises(kc_module.KaipokeApiError) as ei:
+            await kc.expand({"month": NEXT})
+    assert ei.value.status_code == 502 and ei.value.body["connect"] is True

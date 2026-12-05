@@ -630,6 +630,10 @@ async def _reconcile_latest_job(
             return job
 
     payload = result_payload or {}
+    if _async_expand:
+        # 展開の結果は /api/expand/result にしか無い。ここに来る apply / export の結果は
+        # 別の処理のものなので取り込まず、「結果が分からない」で閉じる (12/5 レビュー)。
+        payload = {}
     if payload.get("status") == "error" or payload.get("error"):
         job.status = "failed"
         job.result_summary = {**(job.result_summary or {}), "error": payload.get("error")}
@@ -764,6 +768,8 @@ async def get_live_snapshot(
     except KaipokeApiError:
         pass
 
+    # async の月の展開は /api/expand/result で決着させる (画面を開いていない月でも)。
+    await _settle_async_expand_jobs(db, kaipoke)
     latest = await _reconcile_latest_job(
         db, kaipoke_idle=not running, result_payload=result_payload
     )
@@ -835,6 +841,7 @@ async def reconcile_jobs(
         except KaipokeApiError:
             pass
 
+    await _settle_async_expand_jobs(db, kaipoke)
     job = await _reconcile_latest_job(db, kaipoke_idle=not running, result_payload=result_payload)
     settled = job is not None and job.status not in _ACTIVE_JOB_STATUSES
     return {"reachable": True, "running": running, "settled": settled}
@@ -1226,8 +1233,16 @@ async def _settle_async_expand_jobs(db, kaipoke: KaipokeClient) -> None:
             elif r_status == "failed":
                 job.status = "failed"
                 summary["error"] = str(res.get("error") or "展開が失敗しました")
+            elif r_status == "running":
+                continue
             else:
-                continue  # running
+                # no_result など：job_id は合うのに結果が無い。いつまでも走っている扱いに
+                # しないよう、_EXPAND_ASYNC_HOLD_MINUTES を過ぎたら「結果が分からない」で閉じる。
+                started = _aware(job.started_at or job.created_at)
+                if started is None or now - started < timedelta(minutes=_EXPAND_ASYNC_HOLD_MINUTES):
+                    continue
+                job.status = "completed"
+                summary["result_unknown"] = True
         else:
             started = _aware(job.started_at or job.created_at)
             if started is None or now - started < timedelta(minutes=_EXPAND_RESULT_LOST_MINUTES):
@@ -1239,6 +1254,43 @@ async def _settle_async_expand_jobs(db, kaipoke: KaipokeClient) -> None:
         changed = True
     if changed:
         await _commit_or_409(db)
+
+
+def _expand_not_started(job: KaipokeJob) -> bool:
+    """RPA に届く前・RPA が書く前に断った展開 (カイポケには何も書いていない)。"""
+    return bool((job.result_summary or {}).get("not_started"))
+
+
+async def _month_expand_jobs(db, month: str) -> list[KaipokeJob]:
+    """その月の展開ジョブ (月全体・1 名ずつ) を新しい順に。"""
+    return list(
+        (
+            await db.scalars(
+                select(KaipokeJob)
+                .where(
+                    KaipokeJob.params["op"].astext == "expand",
+                    KaipokeJob.params["month"].astext == month,
+                )
+                .order_by(KaipokeJob.created_at.desc())
+                .limit(50)
+            )
+        ).all()
+    )
+
+
+def _month_wide_started(jobs: list[KaipokeJob]) -> tuple[KaipokeJob | None, KaipokeJob | None]:
+    """(展開済みの月全体のジョブ, 始めて途中で止まった月全体のジョブ)。
+
+    送る前に断ったジョブ (not_started) はどちらにも数えない。
+    """
+    month_wide = [
+        j for j in jobs if not (j.params or {}).get("user_ids") and not _expand_not_started(j)
+    ]
+    expanded = next(
+        (j for j in month_wide if j.status in ("completed", "running", "pending")), None
+    )
+    interrupted = next((j for j in month_wide if j.status == "failed"), None)
+    return expanded, interrupted
 
 
 def _expand_result_of(job: KaipokeJob) -> dict[str, Any] | None:
@@ -1269,22 +1321,16 @@ async def get_expand_status(
     """
     await _settle_async_expand_jobs(db, kaipoke)
 
-    jobs = (
-        await db.scalars(
-            select(KaipokeJob)
-            .where(
-                KaipokeJob.params["op"].astext == "expand",
-                KaipokeJob.params["month"].astext == month,
-            )
-            .order_by(KaipokeJob.created_at.desc())
-            .limit(50)
-        )
-    ).all()
-    month_wide = [j for j in jobs if not (j.params or {}).get("user_ids")]
-    expanded_job = next(
-        (j for j in month_wide if j.status in ("completed", "running", "pending")), None
-    )
+    jobs = await _month_expand_jobs(db, month)
+    expanded_job, interrupted_job = _month_wide_started(jobs)
+    # 送る前に断ったジョブは「最後の結果」に選ばない (前の本当の結果を見せ続ける)。
+    month_wide = [
+        j for j in jobs if not (j.params or {}).get("user_ids") and not _expand_not_started(j)
+    ]
     main = month_wide[0] if month_wide else None
+    # いちばん新しいジョブが送る前に断られたなら、その理由を出す。
+    latest = jobs[0] if jobs else None
+    not_started_job = latest if latest is not None and _expand_not_started(latest) else None
     main_created = _aware(main.created_at) if main else None
     followup_jobs = [
         j
@@ -1337,6 +1383,18 @@ async def get_expand_status(
         stopped=bool(res.get("stopped")),
         stop_reason=res.get("stop_reason"),
         not_visited_count=int(res.get("not_visited_count") or 0),
+        not_started=not_started_job is not None,
+        not_started_error=(
+            str((not_started_job.result_summary or {}).get("error") or "")
+            if not_started_job is not None
+            else None
+        ),
+        not_started_user_ids=(
+            [str(u) for u in (not_started_job.params or {}).get("user_ids") or []]
+            if not_started_job is not None
+            else []
+        ),
+        interrupted=expanded_job is None and interrupted_job is not None,
     )
 
 
@@ -1369,6 +1427,20 @@ async def trigger_expand(
             ),
         )
     await _raise_if_source_job_running(db)
+    if payload.user_ids is None and not payload.confirm_reexpand:
+        # 月全体の 2 回目は上書きになりうる。画面で確かめた後 (confirmReexpand) だけ受ける。
+        _expanded, _interrupted = _month_wide_started(await _month_expand_jobs(db, payload.month))
+        if _expanded is not None or _interrupted is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "この月はもう展開しています。もう一度展開するときは、"
+                    "画面で確かめてから押してください。"
+                    if _expanded is not None
+                    else "この月は前に展開を始めて途中で止まっています。"
+                    "もう一度展開するときは、画面で確かめてから押してください。"
+                ),
+            )
     params: dict[str, Any] = {"op": "expand", "month": payload.month, "dry_run": False}
     if payload.mode is not None:
         params["mode"] = payload.mode
@@ -1410,6 +1482,22 @@ async def trigger_expand(
         job.status = "failed"
         job.completed_at = datetime.now(UTC)
         job.result_summary = {"error": str(exc), "body": exc.body}
+        # RPA が書く前に断った (4xx)・RPA につながらなかった (接続の失敗) ときは、
+        # カイポケに何も書いていない。画面で「送っていません」と出し、前の結果を残す。
+        _connect_failed = (
+            exc.status_code == 502 and isinstance(exc.body, dict) and bool(exc.body.get("connect"))
+        )
+        if 400 <= exc.status_code < 500 or _connect_failed:
+            reason = exc.body.get("error") if isinstance(exc.body, dict) else None
+            job.result_summary = {
+                **job.result_summary,
+                "not_started": True,
+                "error": (
+                    "カイポケの展開につながりませんでした"
+                    if _connect_failed
+                    else f"カイポケの展開が断りました：{reason or exc}"
+                ),
+            }
         await _commit_or_409(db)
         if exc.status_code == 400:
             # 月・mode などを RPA が書く前に断った。理由をそのまま返す。

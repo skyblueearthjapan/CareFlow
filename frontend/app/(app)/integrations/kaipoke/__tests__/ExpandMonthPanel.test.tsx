@@ -177,4 +177,55 @@ describe('ExpandMonthPanel', () => {
     render(<ExpandMonthPanel busy={false} credentialsConfigured />);
     expect(screen.getByText(/展開が止まりました：ログインできません/)).toBeInTheDocument();
   });
+
+  // ---- レビュー指摘 (12/5) ----
+
+  it('送る前に断られたときは「送っていません」と理由を出し、前の結果はそのまま', () => {
+    state.data = {
+      ...RESULT,
+      notStarted: true,
+      notStartedError: 'カイポケの展開につながりませんでした',
+    };
+    render(<ExpandMonthPanel busy={false} credentialsConfigured />);
+    expect(screen.getByTestId('expand-not-started')).toHaveTextContent(
+      '送っていません（カイポケには何も書いていません）：カイポケの展開につながりませんでした',
+    );
+    expect(screen.getByTestId('expand-counts')).toHaveTextContent('新しく展開1');
+    expect(screen.queryByText(/展開が止まりました/)).not.toBeInTheDocument();
+  });
+
+  it('途中で止まった月は注意を出し、確かめた後に confirmReexpand を送る', async () => {
+    state.data = {
+      month: 'x',
+      expanded: false,
+      interrupted: true,
+      jobStatus: 'failed',
+      error: '途中で切れました',
+    };
+    const user = userEvent.setup();
+    render(<ExpandMonthPanel busy={false} credentialsConfigured />);
+    expect(screen.getByTestId('expand-interrupted')).toHaveTextContent(
+      'この月は前に展開を始めて途中で止まっています。もう一度押すと上書きになることがあります',
+    );
+    await user.click(screen.getByRole('button', { name: 'この月を展開する' }));
+    expect(screen.getAllByText(/前に展開を始めて途中で止まっています/).length).toBeGreaterThan(1);
+    await user.click(screen.getByRole('button', { name: '展開する' }));
+    expect(state.mutateAsync).toHaveBeenCalledWith({
+      month: expandableMonths()[0],
+      confirmReexpand: true,
+    });
+  });
+
+  it('展開済みの月をもう一度展開するときは confirmReexpand を送る', async () => {
+    state.data = RESULT;
+    const user = userEvent.setup();
+    render(<ExpandMonthPanel busy={false} credentialsConfigured />);
+    expect(screen.queryByTestId('expand-interrupted')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '月全体をもう一度展開' }));
+    await user.click(screen.getByRole('button', { name: '展開する' }));
+    expect(state.mutateAsync).toHaveBeenCalledWith({
+      month: expandableMonths()[0],
+      confirmReexpand: true,
+    });
+  });
 });

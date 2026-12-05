@@ -66,7 +66,8 @@ export function ExpandMonthPanel({
         });
         toast.success(`${c.user.name} 様の上書きの展開を始めました。終わるとここに結果が出ます。`);
       } else {
-        await expand.mutateAsync({ month });
+        // 展開済み・途中で止まった月は、確かめた印を付けて送る (BE は無いと 409 で断る)。
+        await expand.mutateAsync(c.again ? { month, confirmReexpand: true } : { month });
         toast.success(`${monthLabel(month)}の展開を始めました。終わるとここに結果が出ます。`);
       }
     } catch (e) {
@@ -122,13 +123,30 @@ export function ExpandMonthPanel({
         ) : (
           <Button
             size="sm"
-            onClick={() => setConfirm({ kind: 'month', again: false })}
+            onClick={() => setConfirm({ kind: 'month', again: Boolean(data?.interrupted) })}
             disabled={blocked}
           >
             この月を展開する
           </Button>
         )}
       </div>
+      {data && !status.isError && !mainRunning && !data.expanded && data.interrupted && (
+        <p
+          className="rounded-md border border-warning bg-warning-bg px-3 py-2 text-sm text-warning-strong"
+          data-testid="expand-interrupted"
+        >
+          この月は前に展開を始めて途中で止まっています。もう一度押すと上書きになることがあります
+        </p>
+      )}
+      {data && !status.isError && data.notStarted && (
+        <p
+          className="rounded-md border border-border-default bg-bg-muted px-3 py-2 text-sm text-text-primary"
+          data-testid="expand-not-started"
+        >
+          送っていません（カイポケには何も書いていません）
+          {data.notStartedError ? `：${data.notStartedError}` : ''}
+        </p>
+      )}
       <p className="text-xs text-text-muted">
         選べるのは来月から 3 か月先までです。いまの月と過ぎた月は展開しません。
       </p>
@@ -172,7 +190,9 @@ export function ExpandMonthPanel({
                     <p className="text-warning-strong">
                       ロボット（RPA）で動いているときは、予定がある方も上書きします。
                       {confirm?.kind === 'month' && confirm.again
-                        ? 'この月はもう展開しています。手で入れた予定や送った変更が消えることがあります。'
+                        ? data?.expanded
+                          ? 'この月はもう展開しています。手で入れた予定や送った変更が消えることがあります。'
+                          : 'この月は前に展開を始めて途中で止まっています。もう一度押すと上書きになることがあります。'
                         : ''}
                     </p>
                     <p className="text-text-muted">

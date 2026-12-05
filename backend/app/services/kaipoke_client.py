@@ -234,6 +234,11 @@ class KaipokeClient:
             resp = await self._client.request(method, url, **kwargs)
         except httpx.TimeoutException as exc:
             raise KaipokeApiError(504, {"error": "timeout"}, message=str(exc)) from exc
+        except httpx.ConnectError as exc:
+            # つながる前の失敗 (要求は RPA に届いていない)。展開は「送っていない」と言える。
+            raise KaipokeApiError(
+                502, {"error": "network", "connect": True}, message=str(exc)
+            ) from exc
         except httpx.RequestError as exc:
             raise KaipokeApiError(502, {"error": "network"}, message=str(exc)) from exc
 

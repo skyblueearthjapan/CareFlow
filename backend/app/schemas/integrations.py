@@ -197,6 +197,12 @@ class ExpandStatusRead(BaseModel):
     stopped: bool = False
     stop_reason: str | None = Field(default=None, alias="stopReason")
     not_visited_count: int = Field(default=0, alias="notVisitedCount")
+    # いちばん新しい展開が送る前に断られた (RPA の断り・つながらない)。カイポケには書いていない。
+    not_started: bool = Field(default=False, alias="notStarted")
+    not_started_error: str | None = Field(default=None, alias="notStartedError")
+    not_started_user_ids: list[str] = Field(default_factory=list, alias="notStartedUserIds")
+    # 月全体の展開を始めて途中で止まった (一部を書いたかもしれない) が、展開済みのジョブは無い。
+    interrupted: bool = False
 
 
 class WeekScheduleRead(BaseModel):
@@ -261,6 +267,8 @@ class IntegrationExpandRequest(BaseModel):
     user_ids: list[Annotated[str, Field(pattern=r"^\d+$")]] | None = Field(
         default=None, alias="userIds", min_length=1, max_length=200
     )
+    # 月全体をもう一度展開する (展開済み・途中で止まった月) ときは、画面で確かめた後に true を送る。
+    confirm_reexpand: bool = Field(default=False, alias="confirmReexpand")
 
 
 class IntegrationExportRequest(BaseModel):
