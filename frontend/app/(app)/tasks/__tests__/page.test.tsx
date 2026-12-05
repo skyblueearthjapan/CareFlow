@@ -309,4 +309,17 @@ describe('TasksPage の探す欄', () => {
     expect(box.compareDocumentPosition(staff) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(staff.className).toContain('h-10');
   });
+
+  it('並びの部品はどれも h-10 (状態の札も探す欄・看護師とそろえる)', () => {
+    render(<TasksPage />);
+    const row = screen.getByTestId('tasks-filter-row');
+    const tall = (el: Element) => expect(el.className).toMatch(/(^|\s)h-10(\s|$)/);
+    tall(screen.getByTestId('tasks-search'));
+    tall(screen.getByTestId('tasks-staff-filter'));
+    const chips = within(row)
+      .getAllByRole('button')
+      .filter((b) => b.hasAttribute('aria-pressed'));
+    expect(chips).toHaveLength(6);
+    chips.forEach(tall);
+  });
 });

@@ -265,6 +265,15 @@ describe('RecordsPage — 音声記録タブ', () => {
     expect(bar.firstElementChild?.firstElementChild?.contains(box)).toBe(true);
   });
 
+  it('絞り込みの並びの部品はどれも h-10 (一覧の並びとそろえる・PO 12/5)', () => {
+    render(<RecordsPage />);
+    const tall = (el: Element | null) => expect(el?.className).toMatch(/(^|\s)h-10(\s|$)/);
+    tall(screen.getByLabelText('訪問記録を検索'));
+    tall(screen.getByText('患者: すべて').closest('button'));
+    for (const name of ['スタッフ', '拠点', '状態', '確認済み']) tall(screen.getByLabelText(name));
+    tall(screen.getByRole('tablist', { name: '期間' }));
+  });
+
   it('検索欄は 100 文字で切る (M-1)', () => {
     render(<RecordsPage />);
     const box = screen.getByLabelText('訪問記録を検索') as HTMLInputElement;

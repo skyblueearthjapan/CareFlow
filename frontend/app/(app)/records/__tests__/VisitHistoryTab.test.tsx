@@ -360,12 +360,26 @@ describe('VisitHistoryTab — 絞り込み・並び・ページ', () => {
     // 患者様の選択は「患者: すべて」の 1 つだけ。
     expect(screen.getAllByText('患者: すべて')).toHaveLength(1);
     const box = screen.getByLabelText('打刻履歴を検索') as HTMLInputElement;
-    expect(box.placeholder).toBe('看護師名で検索');
+    expect(box.placeholder).toBe('スタッフ名で検索');
     expect(box.placeholder).not.toContain('患者');
     const patientPicker = screen.getByText('患者: すべて').closest('button') as HTMLElement;
     expect(
       box.compareDocumentPosition(patientPicker) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+
+  it('絞り込みの並びの部品はどれも h-10 (一覧の並びとそろえる・PO 12/5)', () => {
+    render(<VisitHistoryTab />);
+    const tall = (el: Element | null) => expect(el?.className).toMatch(/(^|\s)h-10(\s|$)/);
+    tall(screen.getByLabelText('打刻履歴を検索'));
+    tall(screen.getByText('患者: すべて').closest('button'));
+    for (const name of ['スタッフ', '拠点', '打刻']) tall(screen.getByLabelText(name));
+    tall(screen.getByRole('group', { name: '期間' }));
+    tall(screen.getByRole('group', { name: '並び' }));
+    tall(screen.getByRole('button', { name: '前の期間' }));
+    tall(screen.getByRole('button', { name: '次の期間' }));
+    tall(screen.getByTestId('history-export-button'));
+    tall(screen.getByTestId('history-print-button'));
   });
 
   it('50 件を超えるときだけページャを出し、条件を変えると 1 ページ目へ戻る', () => {

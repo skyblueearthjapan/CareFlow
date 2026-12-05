@@ -9,11 +9,13 @@
  *   `debounceMs={0}` なら打つたびにすぐ呼ぶ (画面の側で待ちを持っているとき用)。
  * - 外から `value` が変わったら (「絞り込みを解除」など) 入力も合わせる。
  * - 置き場所は並びの左端。箱は `relative flex-1 min-w-[220px]` (className で変えられる)。
+ * - 太さは h-10 だけ (一覧・訪問記録の並びのほかの部品も h-10 にそろえる・PO 12/5)。
  */
 import * as React from 'react';
 import { Search, X } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
+import { inputFocusCls } from '@/components/ui/input';
 
 export const SEARCH_DEBOUNCE_MS = 300;
 
@@ -24,8 +26,6 @@ export interface SearchInputProps
   /** 待った後 (× のときはすぐ) に呼ぶ。 */
   onChange: (value: string) => void;
   debounceMs?: number;
-  /** `sm` は h-8・13px (訪問記録の小さめの並び用)。 */
-  size?: 'default' | 'sm';
   /** 外側の箱 (幅・並びの調整)。 */
   className?: string;
   inputClassName?: string;
@@ -39,7 +39,6 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
       value,
       onChange,
       debounceMs = SEARCH_DEBOUNCE_MS,
-      size = 'default',
       className,
       inputClassName,
       clearAriaLabel = '検索の文字を消す',
@@ -93,16 +92,11 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
       innerRef.current?.focus();
     };
 
-    const sm = size === 'sm';
-
     return (
       <div className={cn('relative min-w-[220px] flex-1', className)}>
         <Search
           aria-hidden="true"
-          className={cn(
-            'pointer-events-none absolute top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted',
-            sm ? 'left-2.5' : 'left-3',
-          )}
+          className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted"
         />
         <input
           ref={innerRef}
@@ -112,11 +106,11 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
           disabled={disabled}
           className={cn(
             'flex w-full rounded-md border border-border-default bg-bg-base text-text-primary placeholder:text-text-muted',
-            'focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light',
+            inputFocusCls,
             'disabled:cursor-not-allowed disabled:opacity-50',
             // ブラウザ既定の × は出さない (自前の × とそろえる)。
             '[&::-webkit-search-cancel-button]:appearance-none',
-            sm ? 'h-8 pl-8 pr-8 text-[13px]' : 'h-10 py-2 pl-9 pr-9 text-sm',
+            'h-10 py-2 pl-9 pr-9 text-sm',
             inputClassName,
           )}
           {...inputProps}
@@ -126,10 +120,7 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
             type="button"
             onClick={clear}
             aria-label={clearAriaLabel}
-            className={cn(
-              'absolute top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted hover:text-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary',
-              sm ? 'right-1' : 'right-2',
-            )}
+            className="absolute right-2 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-sm text-text-muted hover:text-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>

@@ -129,13 +129,14 @@ const EMPTY_FILTER: HistoryFilterState = {
 };
 
 const selectCls =
-  'h-8 rounded-md border border-border-default bg-bg-base px-2 text-[13px] text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light';
+  'h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light';
 
-const segCls = 'inline-flex h-8 overflow-hidden rounded-lg border border-border-default';
+const segCls = 'inline-flex h-10 overflow-hidden rounded-md border border-border-default';
 
 function segButtonCls(active: boolean, first: boolean): string {
   return cn(
-    'px-3 py-1 text-[13px]',
+    // 枠の中の押しボタンなので、輪は内側に出す (外側は枠に切られる)。光る色は探す欄とそろえる。
+    'px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-primary-light',
     !first && 'border-l border-border-default',
     active
       ? 'bg-brand-primary font-bold text-white'
@@ -414,11 +415,11 @@ export function VisitHistoryTab() {
             </div>
 
             {range.unit === 'custom' ? (
-              <div className="flex items-center gap-1.5 text-[13px] text-text-secondary">
+              <div className="flex items-center gap-1.5 text-sm text-text-secondary">
                 <Input
                   type="date"
                   aria-label="期間の開始日"
-                  className="h-8 w-auto px-2 text-[13px]"
+                  className="w-auto"
                   value={range.from}
                   onChange={(e) => {
                     const from = e.target.value;
@@ -430,7 +431,7 @@ export function VisitHistoryTab() {
                 <Input
                   type="date"
                   aria-label="期間の終了日"
-                  className="h-8 w-auto px-2 text-[13px]"
+                  className="w-auto"
                   value={range.to}
                   onChange={(e) => {
                     const to = e.target.value;
@@ -445,12 +446,12 @@ export function VisitHistoryTab() {
                   type="button"
                   aria-label="前の期間"
                   onClick={() => changeRange(shiftRange(range, -1))}
-                  className="flex h-7 w-7 items-center justify-center rounded-md border border-border-default bg-bg-base text-text-secondary hover:bg-bg-muted"
+                  className="flex h-10 w-10 items-center justify-center rounded-md border border-border-default bg-bg-base text-text-secondary hover:bg-bg-muted focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light"
                 >
                   <ChevronLeft className="h-4 w-4" aria-hidden="true" />
                 </button>
                 <span
-                  className="tnum min-w-[236px] text-center text-[13px] font-bold text-text-primary"
+                  className="tnum min-w-[252px] text-center text-sm font-bold text-text-primary"
                   data-testid="history-range-label"
                 >
                   {formatRangeLabel(range.from, range.to)}
@@ -459,7 +460,7 @@ export function VisitHistoryTab() {
                   type="button"
                   aria-label="次の期間"
                   onClick={() => changeRange(shiftRange(range, 1))}
-                  className="flex h-7 w-7 items-center justify-center rounded-md border border-border-default bg-bg-base text-text-secondary hover:bg-bg-muted"
+                  className="flex h-10 w-10 items-center justify-center rounded-md border border-border-default bg-bg-base text-text-secondary hover:bg-bg-muted focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light"
                 >
                   <ChevronRight className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -471,7 +472,6 @@ export function VisitHistoryTab() {
             <Button
               type="button"
               variant="outline"
-              size="sm"
               onClick={() => void runExport()}
               disabled={tooLong || exportFile.isPending}
               title="いまの絞り込みのまま Excel（.xlsx）で出力します"
@@ -482,7 +482,6 @@ export function VisitHistoryTab() {
             </Button>
             <Button
               type="button"
-              size="sm"
               onClick={() => setPrintOpen(true)}
               disabled={tooLong}
               data-testid="history-print-button"
@@ -495,11 +494,10 @@ export function VisitHistoryTab() {
           <div className="flex flex-wrap items-center gap-2">
             {/* 探す欄は左端・患者様は右の選択 1 つで選ぶ (PO 12/5)。 */}
             <SearchInput
-              size="sm"
               // 待ちと 2 文字の決まりは上の text の effect が持つので、ここではすぐ流す。
               debounceMs={0}
               aria-label="打刻履歴を検索"
-              placeholder="看護師名で検索"
+              placeholder="スタッフ名で検索"
               // BE の `staff_q` は 100 字まで（超えると 422 で一覧ごと読めなくなる）。
               maxLength={SEARCH_MAX_LEN}
               value={text}
@@ -521,7 +519,7 @@ export function VisitHistoryTab() {
               clearable
               clearLabel="患者: すべて"
               placeholder="患者: すべて"
-              className="h-8 w-56 px-2 text-[13px] font-normal"
+              className="w-56 px-3 font-normal"
             />
 
             <select

@@ -129,7 +129,7 @@ export function normalizeSearchTerm(raw: string): string {
 }
 
 const selectCls =
-  'h-8 rounded-md border border-border-default bg-bg-base px-2 text-[13px] text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light';
+  'h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light';
 
 interface RecordsFilterBarProps {
   value: RecordsFilterState;
@@ -185,7 +185,6 @@ export function RecordsFilterBar({
       <div className="flex flex-wrap items-center gap-2">
         {/* 検索 (左端・PO 12/5)。患者様は下の選択 1 つで選ぶので、患者名には当てない。 */}
         <SearchInput
-          size="sm"
           // 待ちと 2 文字の決まりは上の text の effect が持つので、ここではすぐ流す。
           debounceMs={0}
           aria-label="訪問記録を検索"
@@ -207,7 +206,7 @@ export function RecordsFilterBar({
         <div
           role="tablist"
           aria-label="期間"
-          className="inline-flex h-8 overflow-hidden rounded-lg border border-border-default"
+          className="inline-flex h-10 overflow-hidden rounded-md border border-border-default"
         >
           {RECORD_PERIOD_TABS.map((t, i) => (
             <button
@@ -217,7 +216,8 @@ export function RecordsFilterBar({
               aria-selected={value.tab === t.key}
               onClick={() => patch({ tab: t.key })}
               className={[
-                'px-3 py-1 text-[13px]',
+                // 枠の中の押しボタンなので、輪は内側に出す。光る色は探す欄とそろえる。
+                'px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-primary-light',
                 i > 0 ? 'border-l border-border-default' : '',
                 value.tab === t.key
                   ? 'bg-brand-primary font-bold text-white'
@@ -244,7 +244,7 @@ export function RecordsFilterBar({
           clearable
           clearLabel="患者: すべて"
           placeholder="患者: すべて"
-          className="h-8 w-56 px-2 text-[13px] font-normal"
+          className="w-56 px-3 font-normal"
         />
 
         <select

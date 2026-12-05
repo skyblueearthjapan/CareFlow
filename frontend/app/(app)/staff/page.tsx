@@ -241,7 +241,8 @@ export default function StaffPage() {
                   setPage(0);
                 }}
                 className={cn(
-                  'px-3 py-2 transition-colors',
+                  // 枠の中の押しボタンなので、輪は内側に出す。光る色は探す欄とそろえる。
+                  'px-3 py-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-primary-light',
                   sortOrder === opt.value
                     ? 'bg-brand-primary font-medium text-white'
                     : 'bg-bg-base text-text-secondary hover:bg-bg-muted',

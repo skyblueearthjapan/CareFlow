@@ -23,6 +23,7 @@ import { RakusukeTitle } from '@/components/brand/Rakusuke';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { FilterChip } from '@/components/ui/filter-chip';
+import { inputFocusCls } from '@/components/ui/input';
 import { SearchInput } from '@/components/ui/search-input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/sonner';
@@ -227,6 +228,8 @@ export default function TasksPage() {
                   key={f.key}
                   active={statusFilter === f.key}
                   onClick={() => setStatusFilter(f.key)}
+                  // 並びのほかの部品 (探す欄・看護師) と同じ太さ・光り方にする。
+                  className={cn('h-10 py-0', inputFocusCls)}
                 >
                   {f.label}
                 </FilterChip>
