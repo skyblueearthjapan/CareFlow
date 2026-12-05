@@ -583,6 +583,13 @@ async def test_filters_and_sort(client, db) -> None:
     assert await names(q="加藤") == ["加藤 二"]
     assert await names(q="上田") == ["伊藤 三", "加藤 二"]
     assert await names(q="加") == ["伊藤 三", "佐藤 一", "加藤 二"]
+    # staff_q は予定担当名・打刻者名だけ (画面の「看護師名で検索」)。患者名には当てない。
+    assert await names(staff_q="上田") == ["伊藤 三", "加藤 二"]
+    assert await names(staff_q="青木") == ["佐藤 一", "加藤 二"]
+    assert await names(staff_q="加藤") == []
+    assert await names(staff_q="上") == ["伊藤 三", "佐藤 一", "加藤 二"]
+    # q と staff_q は両方満たす行だけ。
+    assert await names(q="加藤", staff_q="上田") == ["加藤 二"]
 
     res = await client.get(URL, headers=headers, params={**_range(), "state": "bogus"})
     assert res.status_code == 422

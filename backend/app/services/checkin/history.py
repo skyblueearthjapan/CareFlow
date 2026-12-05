@@ -498,16 +498,23 @@ def filter_rows(
     staff_id: UUID | None = None,
     state: str | None = None,
     q: str | None = None,
+    staff_q: str | None = None,
 ) -> list[HistoryRow]:
     """絞り込み (設計 §3 の共通クエリ)。
 
     ``scope_staff_id`` は staff ロールの可視範囲 (自分が担当集合に入る訪問・主担当が
     空で自分がコース担当の訪問・自分が打刻した訪問)。``staff_id`` は画面の絞り込み (予定の担当 **または** 実際の
-    打刻者が一致)。``q`` は 2 文字未満なら無視する。
+    打刻者が一致)。``q`` は 患者名・予定の担当・打刻者の名前に当てる (らく助エージェントが
+    q=患者名 で引く)。``staff_q`` は 予定の担当・打刻者の名前だけに当てる (画面の
+    「看護師名で検索」)。どちらも 2 文字未満なら無視する。
     """
-    needle = (q or "").strip().casefold()
-    if len(needle) < 2:
-        needle = ""
+
+    def _needle(text: str | None) -> str:
+        n = (text or "").strip().casefold()
+        return n if len(n) >= 2 else ""
+
+    needle = _needle(q)
+    staff_needle = _needle(staff_q)
 
     def keep(r: HistoryRow) -> bool:
         if scope_staff_id is not None and scope_staff_id not in r.related_staff_ids:
@@ -533,6 +540,11 @@ def filter_rows(
         if needle and not any(
             needle in (name or "").casefold()
             for name in (r.patient_name, r.planned_staff_name, r.actual_staff_name)
+        ):
+            return False
+        if staff_needle and not any(
+            staff_needle in (name or "").casefold()
+            for name in (r.planned_staff_name, r.actual_staff_name)
         ):
             return False
         return True
