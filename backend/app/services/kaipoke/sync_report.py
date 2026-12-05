@@ -51,6 +51,8 @@ ATTENTION_REASONS = frozenset(
         # 止めたために送っていない行 (書いていない)。送り直しが要る。
         "not_attempted_page_broken",
         "not_attempted_after_unknown",
+        # 新しい日にもう同じ行がある日付の変更 (書いていない)。どちらを残すかを人が見る。
+        "new_date_row_exists",
     }
 )
 

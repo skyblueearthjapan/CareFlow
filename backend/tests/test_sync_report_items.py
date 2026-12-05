@@ -585,6 +585,24 @@ def test_classify_apply_detail_not_attempted_is_not_a_safe_skip() -> None:
     )
 
 
+def test_classify_apply_detail_new_date_row_exists_is_failed_and_needs_attention() -> None:
+    """日付の変更で新しい日にもう同じ行がある (直接送信が書かずに返す) 行は、失敗・要対応。"""
+    from app.services.kaipoke.sync_report import ATTENTION_REASONS, needs_attention
+
+    detail = {
+        "status": "failed",
+        "reason": "new_date_row_exists",
+        "message": "new_row_already_present",
+    }
+    assert sri.classify_apply_detail(detail) == (
+        "failed",
+        "new_date_row_exists",
+        "新しい日に同じ予定がすでにあるため送っていません（どちらを残すか確かめてください）",
+    )
+    assert "new_date_row_exists" in ATTENTION_REASONS
+    assert needs_attention("failed", "new_date_row_exists", "outbound")
+
+
 def test_reason_labels_have_no_unused_http_codes() -> None:
     """直接送信が reason に入れないコード (message の頭・stop_reason) はラベルに持たない。"""
     assert "verify_failed" not in sri.REASON_LABELS

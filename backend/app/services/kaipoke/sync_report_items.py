@@ -59,6 +59,10 @@ REASON_LABELS: dict[str, str] = {
     # 直接送信 (http) が返す理由。送った後の確かめの失敗 (verify_failed 等) は
     # reason ではなく message の頭に付くので、ここには持たない。
     "already_applied": "カイポケに同じ予定が既にある（送信不要）",
+    # 日付の変更で、新しい日にもう同じ行がある (動かすと 2 行になるので書いていない)。
+    "new_date_row_exists": (
+        "新しい日に同じ予定がすでにあるため送っていません（どちらを残すか確かめてください）"
+    ),
     # 送っていない行 (書いていない)。RPA・直接送信とも reason は
     # not_attempted_page_broken で、直接送信は message で止めた訳を分ける。
     # 後者は本モジュールが message から付け替えるコード。
