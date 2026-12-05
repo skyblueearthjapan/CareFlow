@@ -120,7 +120,7 @@ export default function AdminUsersPage() {
               登録 {data?.total ?? 0} 名 / 表示 {rows.length} 名
               {data && data.total > data.items.length ? (
                 <span className="block text-xs text-text-muted" data-testid="users-search-capped">
-                  最初の {data.items.length} 件の中から探しています
+                  最初の {data.items.length} 名の中から探しています
                 </span>
               ) : null}
             </>

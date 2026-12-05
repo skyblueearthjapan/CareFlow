@@ -161,7 +161,7 @@ describe('AdminUsersPage — 探す欄 (かなの違いを気にしない)', () 
     expect(screen.queryByText('A001')).not.toBeInTheDocument();
   });
 
-  it('読んだ件数が登録より少ないときだけ「最初の N 件の中から探しています」を出す', () => {
+  it('読んだ件数が登録より少ないときだけ「最初の N 名の中から探しています」を出す', () => {
     const { unmount } = render(<AdminUsersPage />);
     expect(screen.queryByTestId('users-search-capped')).not.toBeInTheDocument();
     unmount();
@@ -170,7 +170,7 @@ describe('AdminUsersPage — 探す欄 (かなの違いを気にしない)', () 
     try {
       render(<AdminUsersPage />);
       expect(screen.getByTestId('users-search-capped')).toHaveTextContent(
-        '最初の 2 件の中から探しています',
+        '最初の 2 名の中から探しています',
       );
     } finally {
       hooks.usersTotal = null;
