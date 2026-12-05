@@ -205,8 +205,8 @@ export function useInbound({
   const restoreSnapshot = async (snapshotId: string, takenLabel: string) => {
     if (
       !window.confirm(
-        `この週の盤面を「${takenLabel} 時点（取り込み前）」の状態に戻しますか？\n` +
-          '現在のこの週の訪問はすべて置き換えられます。この操作は Ctrl+Z の対象外です。',
+        `この週のらく助の予定を「${takenLabel}」の時点に戻しますか？\n` +
+          'いまのこの週の訪問は、すべて写しの内容に入れ替わります。元に戻すボタンはありません。',
       )
     )
       return;
@@ -214,10 +214,10 @@ export function useInbound({
       const r = await restoreMut.mutateAsync({ snapshotId });
       resetPlan();
       toast.success(
-        `取り込み前の盤面に戻しました（復元 ${r.restored} 件・置換前の ${r.wiped} 件を整理）`,
+        `${takenLabel} の時点に戻しました（戻した ${r.restored} 件・入れ替えた ${r.wiped} 件）`,
       );
     } catch (e) {
-      toast.error(`復元に失敗しました: ${e instanceof Error ? e.message : String(e)}`);
+      toast.error(`戻せませんでした：${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
@@ -239,7 +239,7 @@ export function useInbound({
     } catch (e) {
       setEventsError(e instanceof Error ? e.message : 'イベント取得に失敗しました');
       if (visitsOk) {
-        toast.warning('イベント（個別業務）の取得に失敗しました。訪問の差分のみ表示しています。');
+        toast.warning('イベント（個別業務）を読めませんでした。訪問の結果だけを出しています。');
       }
     }
   };

@@ -28,6 +28,9 @@ from pydantic import BaseModel, ConfigDict, Field
 #   - ``karte_via_seat``: 訪問の音声記録のカルテ下書きを、決めた管理者のサインインした AI の席で作る拠点
 #     (失敗したら今の Gemini の要約に戻る。docs/plans/karte-via-seat-2026-10-13.md)。
 #   - ``sms_notify``: 予定のお知らせ (SMS) を使う拠点 (docs/plans/sms-notify-design-2026-11-16.md)。
+#   - ``kaipoke_daily_sync*``: 今日の同期 (docs/plans/kaipoke-daily-sync-design-2026-12-05.md §7-4)。
+#     画面を出す／A 予定の取り込み／B 予定の送信／C 実績の送信／E イベントの取り込み・送信。
+#     行が無い (= 既定) は OFF。
 FeatureKey = Literal[
     "g21_new_algorithm",
     "l3_fix_primary_staff",
@@ -35,6 +38,12 @@ FeatureKey = Literal[
     "template_workspace",
     "karte_via_seat",
     "sms_notify",
+    "kaipoke_daily_sync",
+    "kaipoke_daily_sync_import",
+    "kaipoke_daily_sync_send",
+    "kaipoke_daily_sync_actual",
+    "kaipoke_daily_sync_events_import",
+    "kaipoke_daily_sync_events_send",
 ]
 
 

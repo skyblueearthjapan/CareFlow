@@ -1,0 +1,191 @@
+/**
+ * 「今月のようす」(読むだけ・renkei-page-redesign §3-3) と、動いている操作の札の決め方 (§3-6)。
+ */
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { render, screen } from '@testing-library/react';
+
+const state = vi.hoisted(() => ({
+  offices: [] as Array<{ id: string; name: string }>,
+  jobs: [] as unknown[],
+}));
+
+vi.mock('next-auth/react', () => ({
+  useSession: () => ({ data: { user: { role: 'admin' } }, status: 'authenticated' }),
+}));
+vi.mock('@/lib/queries/integrations', () => ({
+  useExpandStatus: (month: string) => ({
+    data: month.endsWith('-12')
+      ? { expanded: true, expandedAt: '2026-11-28T15:20:00' }
+      : { expanded: false },
+    isLoading: false,
+    isError: false,
+  }),
+  useKaipokeJobs: () => ({ data: { items: state.jobs } }),
+}));
+vi.mock('@/lib/queries/dailySync', () => ({
+  useDailySyncOffices: () => state.offices,
+  useDailySyncMonths: (id: string | null) => ({
+    data: id
+      ? {
+          months: [
+            { month: '2026-12', started: true },
+            { month: '2027-01', started: false },
+          ],
+        }
+      : undefined,
+  }),
+}));
+
+import {
+  MonthStatusCard,
+  currentAndNextMonth,
+  lastDone,
+  scheduleWeekDate,
+} from '../_components/MonthStatusCard';
+import { jobMonths, runningText, runningTarget } from '../_components/RunningProgress';
+
+function job(op: string, status: string, completed_at: string) {
+  return { id: op + completed_at, status, params: { op }, completed_at, created_at: completed_at };
+}
+
+beforeEach(() => {
+  state.offices = [];
+  state.jobs = [];
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-05T10:00:00+09:00'));
+});
+
+describe('今月のようす', () => {
+  it('JST の今月と来月', () => {
+    expect(currentAndNextMonth(new Date('2026-12-31T16:00:00Z'))).toEqual(['2027-01', '2027-02']);
+    expect(currentAndNextMonth(new Date('2026-12-05T01:00:00Z'))).toEqual(['2026-12', '2027-01']);
+  });
+
+  it('最近の「済み」だけを拾う', () => {
+    const jobs = [
+      job('apply', 'failed', '2026-12-05T01:00:00'),
+      job('apply', 'completed', '2026-12-04T16:52:00'),
+    ];
+    expect(lastDone(jobs as never, new Set(['apply']))).toBe('12/4 16:52');
+    expect(lastDone([] as never, new Set(['apply']))).toBeNull();
+  });
+
+  it('今月と来月の展開と、最近送った・取り込んだを出し、書くボタンを置かない', () => {
+    state.jobs = [
+      job('smart-apply', 'completed', '2026-12-05T10:12:00'),
+      job('apply', 'completed', '2026-12-04T16:52:00'),
+    ];
+    render(<MonthStatusCard />);
+    const card = screen.getByTestId('month-status');
+    expect(card).toHaveTextContent('2026 年 12 月展開：済み（11/28 15:20）');
+    expect(card).toHaveTextContent('2027 年 1 月展開：まだです');
+    expect(screen.getByTestId('month-status-recent')).toHaveTextContent(
+      '最近カイポケへ送った：12/4 16:52',
+    );
+    expect(screen.getByTestId('month-status-recent')).toHaveTextContent(
+      '最近カイポケから取り込んだ：12/5 10:12',
+    );
+    expect(screen.queryByRole('button')).toBeNull();
+    // いまの月は今日の週、来月はその月の 1 日の週を開く
+    const links = screen.getAllByRole('link', { name: 'スケジュールで見る →' });
+    expect(links[0]).toHaveAttribute('href', '/schedule?week=2026-12-05');
+    expect(links[1]).toHaveAttribute('href', '/schedule?week=2027-01-01');
+    // 旗が OFF なら同期の状態は出さない
+    expect(card.textContent).not.toContain('この月の同期');
+  });
+
+  it('最近 20 件に無いときは「まだ」と言わず、20 件の中に無いと書く', () => {
+    render(<MonthStatusCard />);
+    expect(screen.getByTestId('month-status-recent')).toHaveTextContent(
+      '最近カイポケへ送った：最近 20 件の記録の中にはありません',
+    );
+    expect(screen.getByTestId('month-status-recent')).not.toHaveTextContent('まだ記録がありません');
+  });
+
+  it('開く週の日：いまの月は今日、ほかの月は 1 日', () => {
+    expect(scheduleWeekDate('2026-12', new Date(2026, 11, 5))).toBe('2026-12-05');
+    expect(scheduleWeekDate('2027-01', new Date(2026, 11, 5))).toBe('2027-01-01');
+  });
+
+  it('旗が ON の拠点があれば、月ごとの同期の状態も出す', () => {
+    state.offices = [{ id: 'o1', name: '稲毛' }];
+    render(<MonthStatusCard />);
+    const card = screen.getByTestId('month-status');
+    expect(card).toHaveTextContent('この月の同期：始めました');
+    expect(card).toHaveTextContent('この月の同期：まだです');
+  });
+});
+
+describe('動いている操作の札', () => {
+  const base = { reachable: true, running: true };
+  const ctx = { prepMonth: '2027-01', prepSendOpen: true, prepSendWeek: new Date(2027, 0, 11) };
+  const live = (params: Record<string, unknown>, week_start = '2026-12-07') =>
+    ({ ...base, latestJob: { params, week_start } }) as never;
+
+  it('展開は選んだ月のときだけ 1 へ', () => {
+    expect(runningTarget(live({ op: 'expand', month: '2027-01' }), ctx)).toBe('prep-expand');
+    expect(runningTarget(live({ op: 'expand', month: '2027-02' }), ctx)).toBeNull();
+  });
+
+  it('送る・読んで確かめるは、2 の札が開いていて、札で選んでいる週と同じ週のときだけ 2 へ', () => {
+    expect(runningTarget(live({ op: 'apply', week_start: '2027-01-11' }), ctx)).toBe('prep-send');
+    // 月をまたぐ週 (12/28〜1/3) も、札でその週を選んでいれば 2 へ
+    expect(
+      runningTarget(live({ op: 'apply', week_start: '2026-12-28' }), {
+        ...ctx,
+        prepSendWeek: new Date(2026, 11, 28),
+      }),
+    ).toBe('prep-send');
+    // 札でほかの週を見ているときは、上の 1 行だけに出す
+    expect(runningTarget(live({ op: 'apply', week_start: '2027-01-18' }), ctx)).toBeNull();
+    // 読んで確かめるは週が分からないので、上の 1 行だけに出す
+    expect(runningTarget(live({ op: 'diff-local', month: '2027-01' }), ctx)).toBeNull();
+    // スケジュールの帯から送った、選んだ月の外の週
+    expect(runningTarget(live({ op: 'apply', week_start: '2026-12-07' }), ctx)).toBeNull();
+    // 週をまだ選んでいない
+    expect(
+      runningTarget(live({ op: 'apply', week_start: '2027-01-11' }), {
+        ...ctx,
+        prepSendWeek: null,
+      }),
+    ).toBeNull();
+    // 2 の札が畳まれているときは寄せない
+    expect(
+      runningTarget(live({ op: 'apply', week_start: '2027-01-11' }), {
+        ...ctx,
+        prepSendOpen: false,
+      }),
+    ).toBeNull();
+  });
+
+  it('困ったときの入れ替えだけが出す操作は困ったときへ、帯の取り込みや分からない操作は寄せない', () => {
+    expect(runningTarget(live({ op: 'smart-apply' }), ctx)).toBe('trouble-replace');
+    expect(runningTarget(live({ op: 'replace-inbound' }), ctx)).toBe('trouble-replace');
+    expect(runningTarget(live({ op: 'apply-inbound' }), ctx)).toBeNull();
+    expect(runningTarget(live({ op: 'smart-preview' }), ctx)).toBeNull();
+    expect(runningTarget(live({ op: 'plan-actual-compare' }), ctx)).toBeNull();
+    expect(runningTarget({ ...base, command: 'apply', latestJob: null } as never, ctx)).toBeNull();
+    expect(runningTarget({ ...base, running: false } as never, ctx)).toBeNull();
+  });
+
+  it('ジョブの月：月が書いてあればそれ、無ければ週の 7 日に重なる月', () => {
+    expect(jobMonths({ params: { month: '2027-01' }, week_start: '2026-12-28' } as never)).toEqual([
+      '2027-01',
+    ]);
+    expect(jobMonths({ params: {}, week_start: '2026-12-28' } as never)).toEqual([
+      '2026-12',
+      '2027-01',
+    ]);
+  });
+
+  it('言い方は「〜しています」の形のふつうの言葉 (英語のコマンド名を出さない)', () => {
+    expect(runningText(live({ op: 'replace-inbound' }))).toBe('入れ替えて取り込んでいます');
+    expect(runningText(live({ op: 'apply' }))).toBe('カイポケへ送っています');
+    expect(runningText({ ...base, command: 'individual_tasks' } as never)).toBe(
+      'イベントを読んでいます',
+    );
+    expect(runningText({ ...base, command: 'something_new' } as never)).toBe(
+      'カイポケとやり取りしています',
+    );
+  });
+});

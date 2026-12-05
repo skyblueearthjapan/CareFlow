@@ -108,22 +108,25 @@ describe('ExpandMonthPanel', () => {
   it('展開の確認で、試しの段が無いことを書き、選んだ月を送る', async () => {
     state.data = { month: 'x', expanded: false };
     const user = userEvent.setup();
-    render(<ExpandMonthPanel busy={false} credentialsConfigured />);
+    render(<ExpandMonthPanel busy={false} credentialsConfigured variant="step" />);
     const months = expandableMonths();
     await user.selectOptions(screen.getByLabelText('展開する月'), months[2] as string);
-    await user.click(screen.getByRole('button', { name: 'この月を展開する' }));
+    await user.click(screen.getByRole('button', { name: '⇧ この月を展開する' }));
     expect(
       screen.getByText('展開には試しの段がありません。押すとすぐカイポケに書きます。'),
     ).toBeInTheDocument();
+    // 月の名前に印を付けるまで押せない
+    expect(screen.getByRole('button', { name: '展開する' })).toBeDisabled();
+    await user.click(screen.getByTestId('expand-confirm-month-check'));
     await user.click(screen.getByRole('button', { name: '展開する' }));
     expect(state.mutateAsync).toHaveBeenCalledWith({ month: months[2] });
   });
 
   it('走っている間は押せず、読み直しの表示を出す', () => {
     state.data = { month: 'x', expanded: true, jobStatus: 'running', running: true };
-    render(<ExpandMonthPanel busy={false} credentialsConfigured />);
+    render(<ExpandMonthPanel busy={false} credentialsConfigured variant="step" />);
     expect(screen.getByRole('status')).toHaveTextContent('展開しています');
-    expect(screen.queryByRole('button', { name: 'この月を展開する' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '⇧ この月を展開する' })).not.toBeInTheDocument();
   });
 
   it('結果の数と一覧を出し、飛ばした方だけ上書きでき、mode overwrite と userIds を送る', async () => {
@@ -203,12 +206,13 @@ describe('ExpandMonthPanel', () => {
       error: '途中で切れました',
     };
     const user = userEvent.setup();
-    render(<ExpandMonthPanel busy={false} credentialsConfigured />);
+    render(<ExpandMonthPanel busy={false} credentialsConfigured variant="step" />);
     expect(screen.getByTestId('expand-interrupted')).toHaveTextContent(
       'この月は前に展開を始めて途中で止まっています。もう一度押すと上書きになることがあります',
     );
-    await user.click(screen.getByRole('button', { name: 'この月を展開する' }));
+    await user.click(screen.getByRole('button', { name: '⇧ この月を展開する' }));
     expect(screen.getAllByText(/前に展開を始めて途中で止まっています/).length).toBeGreaterThan(1);
+    await user.click(screen.getByTestId('expand-confirm-month-check'));
     await user.click(screen.getByRole('button', { name: '展開する' }));
     expect(state.mutateAsync).toHaveBeenCalledWith({
       month: expandableMonths()[0],
@@ -222,10 +226,38 @@ describe('ExpandMonthPanel', () => {
     render(<ExpandMonthPanel busy={false} credentialsConfigured />);
     expect(screen.queryByTestId('expand-interrupted')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '月全体をもう一度展開' }));
+    await user.click(screen.getByTestId('expand-confirm-month-check'));
     await user.click(screen.getByRole('button', { name: '展開する' }));
     expect(state.mutateAsync).toHaveBeenCalledWith({
       month: expandableMonths()[0],
       confirmReexpand: true,
     });
+  });
+
+  it('手順の札 (step) は上で選んだ月に決め、月の欄を出さず、展開した月は「済み」だけ', () => {
+    state.data = { ...RESULT, expandedAt: '2026-12-03T15:20:00' };
+    render(<ExpandMonthPanel busy={false} credentialsConfigured month="2027-01" variant="step" />);
+    expect(screen.queryByLabelText('展開する月')).not.toBeInTheDocument();
+    expect(screen.getByText(/✓ 展開済み/)).toHaveTextContent('12/3 15:20');
+    expect(screen.queryByRole('button', { name: '月全体をもう一度展開' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '⇧ この月を展開する' })).not.toBeInTheDocument();
+    // 1 名ずつの上書きは手順の札の結果の中にも残す
+    expect(screen.getAllByRole('button', { name: '上書きして展開' })).toHaveLength(1);
+  });
+
+  it('困ったとき (trouble) は、まだ展開していない月の展開ボタンを出さない', () => {
+    state.data = { month: 'x', expanded: false };
+    render(<ExpandMonthPanel busy={false} credentialsConfigured />);
+    expect(screen.queryByRole('button', { name: /この月を展開する/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/上の「月末の準備」の 1 で展開します/)).toBeInTheDocument();
+  });
+
+  it('1 名の上書きの確かめには月の印が要らない', async () => {
+    state.data = RESULT;
+    const user = userEvent.setup();
+    render(<ExpandMonthPanel busy={false} credentialsConfigured />);
+    await user.click(screen.getByRole('button', { name: '上書きして展開' }));
+    expect(screen.queryByTestId('expand-confirm-month-check')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '上書きして展開する' })).toBeEnabled();
   });
 });

@@ -195,6 +195,8 @@ class KpRow:
     k2_start: str | None = None
     k2_end: str | None = None
     service: str = ""
+    #: 業務種別 (医療保険／介護保険)。
+    business: str = ""
 
     @property
     def staff1(self) -> str:

@@ -7,7 +7,7 @@
  * 「カレンダー部 (WeeklyApplyCalendar)」の 2 箇所に描き分けるため、ロジックは移動のみ
  * (中身は書き換えない) でここへ抽出した。
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { ApiError } from '@/lib/api-client';
@@ -133,14 +133,32 @@ export function nextWeekMonday(): Date {
   return m;
 }
 
+/** その月 ("YYYY-MM") の 1 日を含む週の月曜。 */
+export function firstWeekOfMonth(month: string): Date {
+  const [y, m] = month.split('-').map(Number);
+  return mondayOf(new Date(y as number, (m as number) - 1, 1));
+}
+
+/** 月を選んだときに開く週：その月の最初の週。ただし過ぎた週は飛ばして今週から (いまの月を選んだとき)。 */
+export function startWeekOfMonth(month: string, today: Date = new Date()): Date {
+  const first = firstWeekOfMonth(month);
+  const thisWeek = mondayOf(today);
+  return first.getTime() < thisWeek.getTime() ? thisWeek : first;
+}
+
 export function useWeeklyApply({
   busy,
   credentialsConfigured = true,
+  targetMonth,
 }: {
   busy: boolean;
   credentialsConfigured?: boolean;
+  /** 連携の画面の「月末の準備」で選んだ月 ("YYYY-MM")。渡すと、その月に重なる週だけを選べる。 */
+  targetMonth?: string;
 }) {
-  const [weekStart, setWeekStart] = useState<Date>(() => nextWeekMonday());
+  const [weekStart, setWeekStart] = useState<Date>(() =>
+    targetMonth ? startWeekOfMonth(targetMonth) : nextWeekMonday(),
+  );
   const [sheetId, setSheetId] = useState<string | null>(null);
   const [summary, setSummary] = useState<Record<string, number> | null>(null);
   // 月の展開は ① の ExpandMonthPanel が持つ (月を選ぶ・12/5)。ここは送信の確認だけ。
@@ -191,6 +209,27 @@ export function useWeeklyApply({
     setSummary(null);
     setShowDiffDetail(false);
   };
+  // 選んだ月が変わったら、その月の最初の週 (いまの月なら今週) へ移る (前の週の読み取り結果は捨てる)。
+  const prevTarget = useRef(targetMonth);
+  useEffect(() => {
+    if (!targetMonth || prevTarget.current === targetMonth) return;
+    prevTarget.current = targetMonth;
+    setWeekStart(startWeekOfMonth(targetMonth));
+    setSheetId(null);
+    setSummary(null);
+    setShowDiffDetail(false);
+  }, [targetMonth]);
+
+  /** 前の週・次の週へ行けるか (選んだ月に重なる週の中だけ)。月が無ければいつでも行ける。 */
+  const canShift = (delta: number): boolean => {
+    if (!targetMonth) return true;
+    const n = new Date(weekStart);
+    n.setDate(n.getDate() + delta * 7);
+    const end = new Date(n);
+    end.setDate(end.getDate() + 6);
+    return fmtMonth(n) === targetMonth || fmtMonth(end) === targetMonth;
+  };
+
   const shiftWeek = (delta: number) => {
     const n = new Date(weekStart);
     n.setDate(n.getDate() + delta * 7);
@@ -225,8 +264,8 @@ export function useWeeklyApply({
       );
       toast.success(
         dryRun
-          ? `${prefix}dry-run を開始しました。ライブモニターで操作を確認できます（書込なし）。`
-          : `${prefix}本番反映を開始しました。ライブモニターで進捗を確認してください。`,
+          ? `${prefix}試しに流し始めました（カイポケには書きません）。進み具合はこの札に出ます。`
+          : `${prefix}カイポケへ送り始めました。進み具合はこの札に出ます。`,
       );
       // 送った行は送信済み (include=false) になる。月ごとのボタンの件数を読み直す。
       if (!dryRun) void itemsQuery.refetch();
@@ -243,10 +282,10 @@ export function useWeeklyApply({
           /running|実行中/.test(detail))
       ) {
         toast.error(
-          'カイポケで前の送信（または読み込み）がまだ動いています。ライブモニターで終わったのを確かめてから、もう一度押してください。',
+          'カイポケで前の送信（または読み込み）がまだ動いています。ページの上の 1 行が消えてから、もう一度押してください。',
         );
       } else {
-        toast.error(apiErrorMessage(e, '実行に失敗しました'));
+        toast.error(apiErrorMessage(e, '送れませんでした'));
       }
     }
   };
@@ -285,6 +324,8 @@ export function useWeeklyApply({
     unresolved,
     isExpanded,
     looksUnexpanded,
+    targetMonth,
+    canShift,
     resetDiff,
     shiftWeek,
     runDiff,

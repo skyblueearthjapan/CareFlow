@@ -127,7 +127,7 @@ export function MonthlyActualTable({ counts, rows, onToggle, disabled }: Monthly
   const chips: ReadonlyArray<{ key: Filter; label: string; n: number }> = [
     { key: 'all', label: 'すべて', n: diffRows.length },
     { key: 'selected', label: '「する」にした', n: selectedCount },
-    { key: 'apply', label: '反映する', n: counts.apply },
+    { key: 'apply', label: '送る', n: counts.apply },
     { key: 'k2_only', label: '記録書Ⅱだけ', n: counts.k2_only },
     { key: 'review', label: '人が見る', n: counts.review },
     { key: 'missing_in_kaipoke', label: 'カイポケに無い', n: counts.missing_in_kaipoke },
@@ -138,7 +138,7 @@ export function MonthlyActualTable({ counts, rows, onToggle, disabled }: Monthly
     <div className="space-y-2" data-testid="ma-table-block">
       <div className="flex flex-wrap gap-2" data-testid="ma-counts">
         <Stat label="一致（対象外）" value={counts.match} tone="text-success" />
-        <Stat label="反映する" value={counts.apply} tone="text-error" />
+        <Stat label="送る" value={counts.apply} tone="text-error" />
         <Stat label="記録書Ⅱだけ" value={counts.k2_only} tone="text-error" />
         <Stat label="人が見る" value={counts.review} tone="text-warning-strong" />
         <Stat label="カイポケに無い" value={counts.missing_in_kaipoke} tone="text-info-strong" />
@@ -173,7 +173,7 @@ export function MonthlyActualTable({ counts, rows, onToggle, disabled }: Monthly
         <table className="w-full min-w-[900px] text-sm" data-testid="ma-table">
           <thead>
             <tr className="border-b border-border-default bg-brand-primary-50 text-left text-xs text-text-secondary">
-              <th className="px-2 py-2 font-medium">反映</th>
+              <th className="px-2 py-2 font-medium">送る</th>
               <th className="px-2 py-2 font-medium">日付</th>
               <th className="px-2 py-2 font-medium">利用者</th>
               <th className="px-2 py-2 font-medium">らく助の担当</th>
@@ -230,7 +230,7 @@ export function MonthlyActualTable({ counts, rows, onToggle, disabled }: Monthly
                           <span
                             className="inline-flex overflow-hidden rounded-md border border-border-default"
                             role="group"
-                            aria-label={`${shortDate(r.date)} ${r.patient_name ?? ''} を反映するか`}
+                            aria-label={`${shortDate(r.date)} ${r.patient_name ?? ''} を送るか`}
                           >
                             <button
                               type="button"
@@ -260,11 +260,11 @@ export function MonthlyActualTable({ counts, rows, onToggle, disabled }: Monthly
                           {confirmId === r.id && (
                             <div
                               role="alertdialog"
-                              aria-label="印の付いた行を反映するかの確認"
+                              aria-label="印の付いた行を送るかの確認"
                               className="w-56 space-y-1.5 rounded-md border border-border-warning bg-warning-bg p-2 text-xs"
                             >
                               <p>
-                                印の付いた行です。中身を確かめてから反映してください。反映しますか。
+                                印の付いた行です。中身を確かめてから送ってください。送りますか。
                               </p>
                               <div className="flex gap-1.5">
                                 <Button
@@ -275,7 +275,7 @@ export function MonthlyActualTable({ counts, rows, onToggle, disabled }: Monthly
                                     onToggle(r.id, true);
                                   }}
                                 >
-                                  反映する
+                                  送る
                                 </Button>
                                 <Button
                                   type="button"

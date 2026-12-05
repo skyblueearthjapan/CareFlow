@@ -1,10 +1,13 @@
 'use client';
 
 /**
- * WeeklyApplyControls — 週次反映ワークフロー (送る側) の操作部。
+ * WeeklyApplyControls — 「月末の準備」の 2「月の予定を送る」の週ごとの行 (段階 1)。
  *
- * 週セレクタ + ステップ ①〜④ + 確認ダイアログ + 接続設定未完了の案内 を描く。
- * 状態・ハンドラはすべて useWeeklyApply フックが持ち、ここは描画のみ (ロジック不変)。
+ * 週を選ぶ欄 + 「カイポケを読んで確かめる → 変わる中身 → 送る」+ 確認ダイアログ を描く。
+ * 状態・ハンドラはすべて useWeeklyApply フックが持ち、ここは描画のみ。
+ * 上の欄で月を選んでいるとき (vm.targetMonth) は、その月に重なる週だけを選べ、
+ * 月をまたぐ週ではその月の日だけを送る。段階 2 で「月をまとめて送る」に替わる
+ * (設計 renkei-page-redesign-design-2026-12-05.md §3-2・§10)。
  */
 import { type ReactNode } from 'react';
 
@@ -21,7 +24,6 @@ import {
 } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
 
-import { ExpandMonthPanel } from './ExpandMonthPanel';
 import { WeekDiffView } from './WeekDiffView';
 import { ReconcileReportButton } from '@/components/integrations/ReconcileReportButton';
 import { type WeeklyApplyVm, nextWeekMonday } from './useWeeklyApply';
@@ -52,6 +54,8 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
     total,
     unresolved,
     looksUnexpanded,
+    targetMonth,
+    canShift,
     resetDiff,
     shiftWeek,
     runDiff,
@@ -59,21 +63,29 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
   } = vm;
   const confirmGroup =
     confirmMonth !== null ? monthGroups.find((g) => g.month === confirmMonth) : undefined;
+  // 上で月を選んでいるときは、その月の日だけを送る (ほかの月の行は出さない)。
+  const shownGroups = targetMonth
+    ? monthGroups.filter((g) => g.month === targetMonth)
+    : monthGroups;
+  const monthNo = (m: string) => m.slice(5).replace(/^0/, '');
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <h2 className="font-serif text-lg font-bold text-text-primary">週次反映ワークフロー</h2>
-        <div className="flex items-center gap-1.5">
-          <Button variant="outline" size="sm" onClick={() => shiftWeek(-1)}>
-            ◀ 前の週
-          </Button>
-          <span className="min-w-[210px] rounded-md border border-border-default bg-bg-muted px-3 py-1.5 text-center text-sm font-medium tabular-nums text-text-primary">
-            {label}
-          </span>
-          <Button variant="outline" size="sm" onClick={() => shiftWeek(1)}>
-            次の週 ▶
-          </Button>
+      <div className="mb-3 flex flex-wrap items-center gap-1.5">
+        <span className="text-sm font-medium text-text-primary">週</span>
+        <Button variant="outline" size="sm" onClick={() => shiftWeek(-1)} disabled={!canShift(-1)}>
+          ◀ 前の週
+        </Button>
+        <span
+          className="min-w-[210px] rounded-md border border-border-default bg-bg-muted px-3 py-1.5 text-center text-sm font-medium tabular-nums text-text-primary"
+          data-testid="weekly-apply-week-label"
+        >
+          {label}
+        </span>
+        <Button variant="outline" size="sm" onClick={() => shiftWeek(1)} disabled={!canShift(1)}>
+          次の週 ▶
+        </Button>
+        {!targetMonth && (
           <Button
             variant="ghost"
             size="sm"
@@ -84,25 +96,19 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
           >
             翌週
           </Button>
-        </div>
+        )}
       </div>
 
       {/* 接続設定未完了の案内 */}
       {!credentialsConfigured && (
         <div className="mb-3 rounded-md border border-amber-500/50 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          先に接続設定（上のカード）を完了してください。
+          先に右上の［設定］→［接続設定］を済ませてください。
         </div>
       )}
 
-      {/* ステップ ①〜④ (週セレクタの直下・モニターの見える範囲に集約) */}
+      {/* 読んで確かめる → 変わる中身 → 送る (番号は付けない・手順の札の 1・2・3 だけに番号を使う) */}
       <div className="space-y-2">
-        {/* ① 展開 */}
-        <Step no="01" title="スケジュール展開（月を選ぶ）">
-          <ExpandMonthPanel busy={busy} credentialsConfigured={credentialsConfigured} />
-        </Step>
-
-        {/* ② 差分計算 */}
-        <Step no="02" title="差分を計算（この週）">
+        <Step title="カイポケを読んで確かめる（この週）">
           <div className="flex flex-wrap items-center gap-3">
             <Button
               size="sm"
@@ -112,10 +118,10 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
               }
             >
               {diffLocal.isPending
-                ? 'カイポケ現況を取得して計算中…（約1分）'
-                : 'この週の差分を計算'}
+                ? 'カイポケを読んでいます…（約 1 分）'
+                : 'カイポケを読んで確かめる'}
             </Button>
-            {/* 突合レポート (PO 要望 2026-09-01): 差分確認のついでに A4 HTML を開ける */}
+            {/* 見比べた A4 (PO 要望 2026-09-01): 確かめたついでに A4 HTML を開ける */}
             <ReconcileReportButton
               weekStart={`${weekStart.getFullYear()}-${String(weekStart.getMonth() + 1).padStart(2, '0')}-${String(weekStart.getDate()).padStart(2, '0')}`}
               canEdit
@@ -135,9 +141,9 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
           </div>
           {diffLocal.isError && (
             <Alert variant="destructive" className="mt-2">
-              <AlertTitle>差分計算に失敗しました</AlertTitle>
+              <AlertTitle>カイポケを読めませんでした</AlertTitle>
               <AlertDescription>
-                {diffLocal.error instanceof Error ? diffLocal.error.message : '不明なエラー'}
+                {diffLocal.error instanceof Error ? diffLocal.error.message : '理由が分かりません'}
               </AlertDescription>
             </Alert>
           )}
@@ -145,22 +151,23 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
             <Alert variant="warning" className="mt-2">
               <AlertTitle>展開がまだかもしれません</AlertTitle>
               <AlertDescription>
-                差分がすべて「追加」です。カイポケにこの週の予定が無い可能性があります。
-                ①のスケジュール展開が済んでいるか確認してください。
+                送る行がすべて「追加」です。カイポケにこの週の予定が無いのかもしれません。
+                {'上の「1 展開する」が済んでいるかを確かめてください。'}
               </AlertDescription>
             </Alert>
           )}
         </Step>
 
-        {/* ③ 確認 */}
-        <Step no="03" title="変更内容を確認">
+        <Step title="変わる中身">
           {!sheetId ? (
-            <p className="text-xs text-text-muted">②で差分を計算すると、ここに変更内容が出ます。</p>
+            <p className="text-xs text-text-muted">
+              上でカイポケを読むと、ここに変わる中身が出ます。
+            </p>
           ) : total === 0 ? (
             <div className="flex items-center gap-2">
               <Rakusuke pose="cheer" className="h-10 shrink-0" />
               <p className="text-sm text-success">
-                差分なし。カイポケの現況とらく助の予定は一致しています（反映不要）。
+                違いはありません。カイポケとらく助の予定はそろっています（送るものはありません）。
               </p>
             </div>
           ) : (
@@ -185,21 +192,27 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
           )}
         </Step>
 
-        {/* ④ 反映 */}
-        <Step no="04" title="カイポケへ反映">
+        <Step title="⇧ カイポケへ送る">
           {!sheetId || total === 0 ? (
             <p className="text-xs text-text-muted">
-              差分がある場合に、dry-run で確認 → 本番反映ができます。
+              違いがあるときに、試しに流す → 送る、の順で押せます。
             </p>
           ) : spansMonths ? (
             <div className="space-y-2">
-              <p className="text-xs text-warning-strong">
-                この週は月をまたぎます。カイポケの画面は月ごとのため、月ごとに分けて送ります。上の月が終わってから、下の月を押してください。
-              </p>
+              {targetMonth ? (
+                <p className="text-xs text-warning-strong" data-testid="apply-target-month-note">
+                  この週は月をまたぎます。上で選んだ {monthNo(targetMonth)}{' '}
+                  月の日だけを送ります。ほかの月の日は、ここでは送りません。
+                </p>
+              ) : (
+                <p className="text-xs text-warning-strong">
+                  この週は月をまたぎます。カイポケの画面は月ごとのため、月ごとに分けて送ります。上の月が終わってから、下の月を押してください。
+                </p>
+              )}
               <p className="text-xs text-text-muted">
-                送信がカイポケで失敗したときは、②で差分を取り直してから、もう一度送ってください。
+                カイポケで送れなかったときは、上の［カイポケを読んで確かめる］をもう一度押してから送ってください。
               </p>
-              {monthGroups.map((g) => {
+              {shownGroups.map((g) => {
                 const done = g.pending === 0;
                 const notExpanded = !monthExpanded(g.month);
                 return (
@@ -217,7 +230,7 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
                           ? `送信済み ${g.sent} 件`
                           : g.blocked > 0
                             ? '送れる行なし'
-                            : '差分なし'
+                            : '違いなし'
                         : `${g.pending} 件`}
                       {!done && g.sent > 0 && `（送信済み ${g.sent} 件）`}
                       {g.blocked > 0 && `（送れない ${g.blocked} 件）`}
@@ -231,7 +244,7 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
                       }}
                       disabled={!credentialsConfigured || busy || done}
                     >
-                      dry-run で確認
+                      試しに流す
                     </Button>
                     <Button
                       variant="destructive"
@@ -242,11 +255,11 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
                       }}
                       disabled={!credentialsConfigured || busy || done}
                     >
-                      {g.month.slice(5).replace(/^0/, '')} 月分を本番反映
+                      ⇧ {monthNo(g.month)} 月分を送る
                     </Button>
                     {notExpanded && !done && (
                       <span className="text-xs text-error">
-                        {g.month.slice(5).replace(/^0/, '')} 月の展開がまだです
+                        {monthNo(g.month)} 月の展開がまだです
                       </span>
                     )}
                     {g.boundaryMoves > 0 && (
@@ -267,7 +280,7 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
                 onClick={() => setConfirm('dry')}
                 disabled={!credentialsConfigured || busy}
               >
-                dry-run で確認（書込なし）
+                試しに流す（書かない）
               </Button>
               <Button
                 variant="destructive"
@@ -275,10 +288,10 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
                 onClick={() => setConfirm('real')}
                 disabled={!credentialsConfigured || busy}
               >
-                この週で本番反映
+                ⇧ この週を送る
               </Button>
               <span className="text-xs text-text-muted">
-                対象週外のカイポケ予定は変更されません。
+                この週の外のカイポケの予定は変わりません。
               </span>
             </div>
           )}
@@ -300,34 +313,33 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
             <DialogTitle>
               {confirm === 'real' &&
                 (confirmGroup
-                  ? `${confirmGroup.label}を本番反映しますか？`
-                  : 'この週で本番反映しますか？')}
+                  ? `${confirmGroup.label}をカイポケへ送りますか？`
+                  : 'この週をカイポケへ送りますか？')}
               {confirm === 'dry' &&
                 (confirmGroup
-                  ? `${confirmGroup.label}を dry-run で確認しますか？`
-                  : 'dry-run で確認しますか？')}
+                  ? `${confirmGroup.label}を試しに流しますか？`
+                  : 'この週を試しに流しますか？')}
             </DialogTitle>
             <DialogDescription className="space-y-2">
               {(confirm === 'real' || confirm === 'dry') && (
                 <>
                   <span className="block">
-                    対象週: <span className="font-medium text-text-primary">{label}</span>（
+                    週：<span className="font-medium text-text-primary">{label}</span>（
                     {confirmGroup ? `${confirmGroup.label} ${confirmGroup.pending}` : total}
                     件）
                   </span>
                   {confirm === 'real' ? (
                     <span className="block text-error">
-                      カイポケに実際に書き込まれます。対象週外は変更されませんが、この操作は Ctrl+Z
-                      の対象外です。
+                      カイポケに書き込みます。この週の外の予定は変わりません。元に戻すボタンはありません。
                     </span>
                   ) : (
                     <span className="block">
-                      カイポケへの書込はありません。操作の様子だけをシミュレーションで確認します。
+                      カイポケには書きません。送るときの動きだけを試します。
                     </span>
                   )}
                   {unresolved > 0 && (
                     <span className="block text-warning-strong">
-                      ※ らく助未登録の利用者 {unresolved} 件は安全にスキップされます。
+                      ※ らく助に登録のない利用者の {unresolved} 件は、送らずに飛ばします。
                     </span>
                   )}
                 </>
@@ -351,8 +363,8 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
                 void runApply(confirm === 'dry', confirmMonth);
               }}
             >
-              {confirm === 'real' && '本番反映する'}
-              {confirm === 'dry' && 'dry-run を実行'}
+              {confirm === 'real' && '⇧ 送る'}
+              {confirm === 'dry' && '試しに流す'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -361,13 +373,10 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
   );
 }
 
-function Step({ no, title, children }: { no: string; title: string; children: ReactNode }) {
+function Step({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="flex gap-3 rounded-lg border border-border-default bg-bg-base p-3">
-      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-brand-primary font-mono text-xs font-bold text-white">
-        {no}
-      </span>
-      <div className="min-w-0 flex-1 space-y-1.5">
+    <div className="rounded-lg border border-border-default bg-bg-base p-3">
+      <div className="min-w-0 space-y-1.5">
         <p className="text-sm font-semibold text-text-primary">{title}</p>
         {children}
       </div>

@@ -29,7 +29,7 @@ export function InboundCalendar({ vm }: { vm: InboundVm }) {
   if (!sheetId) {
     return (
       <p className="py-8 text-center text-sm text-text-muted">
-        ❶ でカイポケの現況を取得すると、ここに取り込みプレビューが出ます。
+        ［カイポケを読んで確かめる］を押すと、ここに取り込む中身が出ます。
       </p>
     );
   }

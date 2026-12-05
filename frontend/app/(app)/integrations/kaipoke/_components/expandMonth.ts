@@ -17,6 +17,20 @@ export function expandableMonths(now: Date = new Date()): string[] {
   });
 }
 
+/** いまの月 ("YYYY-MM"・JST)。 */
+export function currentMonth(now: Date = new Date()): string {
+  const jst = new Date(now.getTime() + 9 * 60 * 60 * 1000);
+  return `${jst.getUTCFullYear()}-${String(jst.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * 「月末の準備」の月の欄に出す月：いまの月＋展開できる月 (PO 12/5)。
+ * いまの月は 2「月の予定を送る」だけに使う (1 の展開は来月から)。
+ */
+export function prepMonths(now: Date = new Date()): string[] {
+  return [currentMonth(now), ...expandableMonths(now)];
+}
+
 /** "2027-01" → "2027 年 1 月" */
 export function monthLabel(month: string): string {
   const [y, m] = month.split('-');

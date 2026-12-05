@@ -88,30 +88,32 @@ describe('SyncReportButton', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:sync-report');
   });
 
-  it('422 は「報告書の対象外」トーストを出し、空タブを閉じる', async () => {
+  it('422 は「A4 の報告書を出せません」トーストを出し、空タブを閉じる', async () => {
     fetcherMock.mockRejectedValueOnce(new ApiError('API 422', 422, null));
     render(wrap(<SyncReportButton jobId="job-2" />));
     fireEvent.click(screen.getByRole('button', { name: /レポート/ }));
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledTimes(1));
-    expect(String(toastMock.error.mock.calls[0][0])).toContain('このジョブは報告書の対象外です');
+    expect(String(toastMock.error.mock.calls[0][0])).toContain(
+      'この記録は A4 の報告書を出せません',
+    );
     expect(win.close).toHaveBeenCalledTimes(1);
   });
 
-  it('404 は「ジョブが見つかりません」トーストを出す', async () => {
+  it('404 は「この記録が見つかりません」トーストを出す', async () => {
     fetcherMock.mockRejectedValueOnce(new ApiError('API 404', 404, null));
     render(wrap(<SyncReportButton jobId="job-3" />));
     fireEvent.click(screen.getByRole('button', { name: /レポート/ }));
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledTimes(1));
-    expect(String(toastMock.error.mock.calls[0][0])).toContain('ジョブが見つかりません');
+    expect(String(toastMock.error.mock.calls[0][0])).toContain('この記録が見つかりません');
     expect(win.close).toHaveBeenCalledTimes(1);
   });
 
-  it('403 は「管理者のみ開けます」トーストを出す', async () => {
+  it('403 は「管理者だけが開けます」トーストを出す', async () => {
     fetcherMock.mockRejectedValueOnce(new ApiError('API 403', 403, null));
     render(wrap(<SyncReportButton jobId="job-3b" />));
     fireEvent.click(screen.getByRole('button', { name: /レポート/ }));
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledTimes(1));
-    expect(String(toastMock.error.mock.calls[0][0])).toContain('管理者のみ開けます');
+    expect(String(toastMock.error.mock.calls[0][0])).toContain('管理者だけが開けます');
     expect(win.close).toHaveBeenCalledTimes(1);
   });
 

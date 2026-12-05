@@ -5,6 +5,8 @@
  * （PO 決定 2026-09-30・`docs/plans/visit-history-design-2026-09-30.md` §4）＋
  * 管理者だけの「月の実績」（2026-11-01・`kaipoke-actual-write-design-2026-11-01.md` §5-3）。
  * 「月の実績」は管理者以外にはタブ自体を出さない（`?tab=monthly` で開いても打刻履歴になる）。
+ * 12/5 から、月の実績を合わせる作業はカイポケ連携の画面の「月の締め：実績を合わせる」で行う
+ * （renkei-page-redesign §3-4-2）。このタブは、そこへの案内とリンクだけを出す。
  *
  * タブは `?tab=history|voice|monthly`。既定は打刻履歴だが、`?patient=` / `?staff=` / `?visit=`
  * の付いた既存の導線（患者詳細・スタッフ詳細の「すべて見る」、モニターの
@@ -21,10 +23,11 @@
  * BE が `staff_id` を強制するため（FE では出し分けない）。
  */
 
+import Link from 'next/link';
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useSession } from 'next-auth/react';
-import { CalendarCheck, Check, Clock, Mic } from 'lucide-react';
+import { CalendarCheck, Check, Clock, Mic, Upload } from 'lucide-react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { usePublishScreenContext } from '@/components/agent/screenContext';
@@ -42,6 +45,7 @@ import {
 } from '@/components/records/recordFormat';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { isAdminRole } from '@/lib/rbac';
+import { useDailySyncOffices } from '@/lib/queries/dailySync';
 import { useVisitRecordings } from '@/lib/queries/visit-recordings';
 
 import {
@@ -50,13 +54,13 @@ import {
   recordPeriodRange,
   type RecordsFilterState,
 } from './_components/RecordsFilterBar';
-import { MonthlyActualTab } from './_components/monthly-actual/MonthlyActualTab';
+import { ActualSendTab } from './_components/actual-send/ActualSendTab';
 import { VisitHistoryTab } from './_components/VisitHistoryTab';
 
 /** 1 ページの件数（設計 §11-2）。 */
 const PAGE_SIZE = 50;
 
-type RecordsTab = 'history' | 'voice' | 'monthly';
+type RecordsTab = 'history' | 'voice' | 'monthly' | 'actual_send';
 
 const RECORDS_TABS: ReadonlyArray<{
   key: RecordsTab;
@@ -65,6 +69,8 @@ const RECORDS_TABS: ReadonlyArray<{
   subtitle: string;
   /** 管理者だけに出すタブ。 */
   adminOnly?: boolean;
+  /** 今日の同期の旗 (kaipoke_daily_sync) が ON の拠点があるときだけ出すタブ。 */
+  dailySyncOnly?: boolean;
 }> = [
   {
     key: 'history',
@@ -83,9 +89,17 @@ const RECORDS_TABS: ReadonlyArray<{
     key: 'monthly',
     label: '月の実績',
     icon: CalendarCheck,
-    subtitle:
-      'らく助の QR の実績とカイポケの実績を月ごとに突き合わせ、差がある行をカイポケへ反映します。',
+    subtitle: '終わった月の実績をカイポケに合わせる作業は、カイポケ連携の画面で行います。',
     adminOnly: true,
+  },
+  {
+    key: 'actual_send',
+    label: '実績を送る',
+    icon: Upload,
+    subtitle:
+      '前の日までの QR の実績で、カイポケの実績と違う行を確かめます（今日の同期・見るだけ）。',
+    adminOnly: true,
+    dailySyncOnly: true,
   },
 ];
 
@@ -95,7 +109,9 @@ const RECORDS_TABS: ReadonlyArray<{
  */
 function initialTab(params: { get: (key: string) => string | null }): RecordsTab {
   const tab = params.get('tab');
-  if (tab === 'history' || tab === 'voice' || tab === 'monthly') return tab;
+  if (tab === 'history' || tab === 'voice' || tab === 'monthly' || tab === 'actual_send') {
+    return tab;
+  }
   return params.get('patient') || params.get('staff') || params.get('visit') ? 'voice' : 'history';
 }
 
@@ -120,7 +136,11 @@ function RecordsPageInner() {
   const { data: session, status: sessionStatus } = useSession();
   // 「月の実績」は管理者だけ。セッション取得中は出さない（出してから消すと、ちらつく）。
   const isAdmin = sessionStatus !== 'loading' && isAdminRole(session?.user?.role);
-  const visibleTabs = RECORDS_TABS.filter((t) => !t.adminOnly || isAdmin);
+  // 「実績を送る」は今日の同期の旗が ON の拠点があるときだけ（既定は出さない）。
+  const dailySyncOffices = useDailySyncOffices(isAdmin);
+  const visibleTabs = RECORDS_TABS.filter(
+    (t) => (!t.adminOnly || isAdmin) && (!t.dailySyncOnly || dailySyncOffices.length > 0),
+  );
   const [tab, setTab] = useState<RecordsTab>(() => initialTab(searchParams));
   // 一度開いたタブは畳むだけで外さない（行き来しても期間・絞り込み・ページを失わない）。
   // 開いていないタブは描かない = そのタブの問い合わせも飛ばない。
@@ -191,7 +211,9 @@ function RecordsPageInner() {
             {t.key === 'history' ? (
               <VisitHistoryTab />
             ) : t.key === 'monthly' ? (
-              <MonthlyActualTab />
+              <MonthlyMovedNote />
+            ) : t.key === 'actual_send' ? (
+              <ActualSendTab offices={dailySyncOffices} />
             ) : (
               <VoiceRecordsTab />
             )}
@@ -199,6 +221,27 @@ function RecordsPageInner() {
         ) : null,
       )}
     </section>
+  );
+}
+
+/** 「月の実績」タブ — 中身はカイポケ連携の画面の「月の締め」へ移した（12/5）。案内とリンクだけ。 */
+function MonthlyMovedNote() {
+  return (
+    <div
+      className="flex flex-wrap items-center gap-3 rounded-md border border-border-default bg-bg-base p-4 text-sm"
+      data-testid="monthly-moved-note"
+    >
+      <p className="text-text-primary">
+        終わった月の実績をカイポケに合わせる作業（読む → 試しに流す →
+        送る）は、カイポケ連携の『月の締め』で行います。
+      </p>
+      <Link
+        href="/integrations/kaipoke#month-close"
+        className="font-medium text-brand-primary underline underline-offset-2"
+      >
+        カイポケ連携の『月の締め』を開く →
+      </Link>
+    </div>
   );
 }
 

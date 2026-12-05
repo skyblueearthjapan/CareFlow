@@ -212,7 +212,7 @@ describe('MonthlyActualTable', () => {
     expect(onToggle).toHaveBeenCalledWith('a1', false);
   });
 
-  it('人が見る行を「する」にすると確認が出て、「反映する」で初めて onToggle', () => {
+  it('人が見る行を「する」にすると確認が出て、「送る」で初めて onToggle', () => {
     const onToggle = vi.fn();
     render(<MonthlyActualTable counts={COUNTS} rows={ROWS} onToggle={onToggle} />);
     const row = screen.getByTestId('ma-row-v1');
@@ -225,7 +225,7 @@ describe('MonthlyActualTable', () => {
 
     fireEvent.click(within(row).getByRole('button', { name: 'する' }));
     fireEvent.click(
-      within(within(row).getByRole('alertdialog')).getByRole('button', { name: '反映する' }),
+      within(within(row).getByRole('alertdialog')).getByRole('button', { name: '送る' }),
     );
     expect(onToggle).toHaveBeenCalledWith('v1', true);
   });
@@ -268,14 +268,14 @@ function panelProps(over: Partial<Parameters<typeof MonthlyActualRunPanel>[0]> =
 }
 
 describe('MonthlyActualRunPanel', () => {
-  it('すぐ反映する → 月と件数の確認 → 「反映する」で onApply', () => {
+  it('すぐ送る → 月と件数の確認 → 「送る」で onApply', () => {
     const p = panelProps();
     render(<MonthlyActualRunPanel {...p} />);
-    fireEvent.click(screen.getByRole('button', { name: '12 件をすぐ反映する' }));
+    fireEvent.click(screen.getByRole('button', { name: '⇧ 12 件をすぐ送る' }));
     expect(p.onApply).not.toHaveBeenCalled();
     const dialog = screen.getByRole('alertdialog');
     expect(dialog.textContent).toContain('2026 年 10 月の 12 件');
-    fireEvent.click(within(dialog).getByRole('button', { name: '反映する' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '送る' }));
     expect(p.onApply).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
@@ -289,17 +289,15 @@ describe('MonthlyActualRunPanel', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'やめる' }));
     expect(p.onSchedule).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '今夜 22 時に流す' }));
-    fireEvent.click(
-      within(screen.getByRole('alertdialog')).getByRole('button', { name: '反映する' }),
-    );
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '送る' }));
     expect(p.onSchedule).toHaveBeenCalledTimes(1);
   });
 
-  it('終わっていない月は反映のボタンが押せない', () => {
+  it('終わっていない月は送るボタンが押せない', () => {
     render(<MonthlyActualRunPanel {...panelProps({ isPastMonth: false })} />);
     expect(screen.getByTestId('ma-not-past')).toBeTruthy();
     expect(
-      (screen.getByRole('button', { name: '12 件をすぐ反映する' }) as HTMLButtonElement).disabled,
+      (screen.getByRole('button', { name: '⇧ 12 件をすぐ送る' }) as HTMLButtonElement).disabled,
     ).toBe(true);
   });
 
@@ -676,7 +674,7 @@ describe('記録書Ⅱ', () => {
       }),
     ];
     render(<MonthlyActualTable counts={K2_COUNTS} rows={rows} onToggle={vi.fn()} />);
-    expect(screen.getByTestId('ma-result-b1').textContent).toContain('反映した');
+    expect(screen.getByTestId('ma-result-b1').textContent).toContain('送った');
     const b1 = screen.getByTestId('ma-record2-result-b1').textContent ?? '';
     expect(b1).toContain('失敗');
     expect(b1).toContain('new_reason_from_rpa');

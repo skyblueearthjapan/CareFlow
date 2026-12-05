@@ -29,12 +29,14 @@ const {
   mockSearchParams,
   mockRole,
   mockSessionStatus,
+  mockDailySyncOffices,
 } = vi.hoisted(() => ({
   mockUseVisitRecordings: vi.fn(),
   mockUseVisitHistory: vi.fn(),
   mockSearchParams: { value: new Map<string, string>() },
   mockRole: { value: 'admin' as string },
   mockSessionStatus: { value: 'authenticated' as string },
+  mockDailySyncOffices: { value: [] as Array<{ id: string; name: string }> },
 }));
 
 vi.mock('next/navigation', () => ({
@@ -69,9 +71,12 @@ vi.mock('@/lib/queries/visit-recordings', async (importOriginal) => {
   });
 });
 
-// 月の実績タブ（管理者だけ）: 中身は monthlyActual.test.tsx で縛る。ここでは出し分けだけ見る。
-vi.mock('../_components/monthly-actual/MonthlyActualTab', () => ({
-  MonthlyActualTab: () => <div data-testid="monthly-actual-tab" />,
+// 実績を送るタブ（今日の同期の旗が ON の拠点があるときだけ）: ここでは出し分けだけ見る。
+vi.mock('../_components/actual-send/ActualSendTab', () => ({
+  ActualSendTab: () => <div data-testid="actual-send-tab" />,
+}));
+vi.mock('@/lib/queries/dailySync', () => ({
+  useDailySyncOffices: (enabled: boolean) => (enabled ? mockDailySyncOffices.value : []),
 }));
 
 // 打刻履歴タブ: 純関数は本物のまま、ネットワークを踏むフックだけ差し替える。
@@ -139,6 +144,7 @@ beforeEach(() => {
   mockSearchParams.value = new Map([['tab', 'voice']]);
   mockRole.value = 'admin';
   mockSessionStatus.value = 'authenticated';
+  mockDailySyncOffices.value = [];
   mockUseVisitRecordings.mockReset();
   mockUseVisitRecordings.mockReturnValue({
     data: { items: [makeRecording()], total: 1 },
@@ -482,12 +488,46 @@ describe('RecordsPage — タブ', () => {
   });
 });
 
+describe('RecordsPage — 実績を送るタブ（今日の同期）', () => {
+  it('旗が ON の拠点が無ければタブを出さず、?tab=actual_send でも打刻履歴を開く', () => {
+    mockSearchParams.value = new Map([['tab', 'actual_send']]);
+    render(<RecordsPage />);
+    expect(screen.queryByRole('tab', { name: '実績を送る' })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '打刻履歴' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('管理者で旗が ON の拠点があれば、?tab=actual_send で開く', () => {
+    mockDailySyncOffices.value = [{ id: 'of-1', name: '都賀' }];
+    mockSearchParams.value = new Map([['tab', 'actual_send']]);
+    render(<RecordsPage />);
+    expect(screen.getByRole('tab', { name: '実績を送る' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.getByTestId('actual-send-tab')).toBeInTheDocument();
+  });
+
+  it('管理者以外には出さない', () => {
+    mockRole.value = 'staff';
+    mockDailySyncOffices.value = [{ id: 'of-1', name: '都賀' }];
+    render(<RecordsPage />);
+    expect(screen.queryByRole('tab', { name: '実績を送る' })).not.toBeInTheDocument();
+  });
+});
+
 describe('RecordsPage — 月の実績タブ（管理者だけ）', () => {
-  it('管理者には「月の実績」のタブが出て、?tab=monthly で開く', () => {
+  it('管理者には「月の実績」のタブが出て、?tab=monthly で開く・中身は連携の画面の「月の締め」への案内だけ', () => {
     mockSearchParams.value = new Map([['tab', 'monthly']]);
     render(<RecordsPage />);
     expect(screen.getByRole('tab', { name: '月の実績' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByTestId('monthly-actual-tab')).toBeInTheDocument();
+    // 月の実績の流れは連携の画面へ移した (12/5)。ここでは描かない。
+    expect(screen.queryByTestId('monthly-actual-tab')).not.toBeInTheDocument();
+    const note = screen.getByTestId('monthly-moved-note');
+    expect(note).toHaveTextContent('カイポケ連携の『月の締め』で行います');
+    expect(screen.getByRole('link', { name: /カイポケ連携の『月の締め』を開く/ })).toHaveAttribute(
+      'href',
+      '/integrations/kaipoke#month-close',
+    );
   });
 
   it('管理者以外にはタブを出さず、?tab=monthly でも打刻履歴を開く', () => {
@@ -495,7 +535,7 @@ describe('RecordsPage — 月の実績タブ（管理者だけ）', () => {
     mockSearchParams.value = new Map([['tab', 'monthly']]);
     render(<RecordsPage />);
     expect(screen.queryByRole('tab', { name: '月の実績' })).not.toBeInTheDocument();
-    expect(screen.queryByTestId('monthly-actual-tab')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('monthly-moved-note')).not.toBeInTheDocument();
     expect(screen.getByRole('tab', { name: '打刻履歴' })).toHaveAttribute('aria-selected', 'true');
   });
 

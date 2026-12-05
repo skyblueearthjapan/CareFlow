@@ -28,6 +28,7 @@ import csv
 import io
 import logging
 import uuid
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any, Final
@@ -241,11 +242,22 @@ async def load_rk_visits(db: AsyncSession, month: str) -> list[rules.RkVisit]:
 
 def parse_kp_csv(csv_text: str, month: str) -> list[rules.KpRow]:
     """カイポケの実績 CSV → ``KpRow`` (訪問の行だけ・日付が読めない行は捨てる)。"""
+    return kp_rows_from_dicts(csv.DictReader(io.StringIO(csv_text or "")), month)
+
+
+def kp_rows_from_dicts(raw_rows: Iterable[Mapping[Any, Any]], month: str) -> list[rules.KpRow]:
+    """カイポケの実績 CSV の行 (ヘッダー名で引ける辞書) → ``KpRow``。
+
+    ``parse_kp_csv`` と、取り直した材料 (``kaipoke_source_snapshots.rows``) を読む今日の同期で使う。
+    """
     first, _ = month_bounds(month)
-    reader = csv.DictReader(io.StringIO(csv_text or ""))
     out: list[rules.KpRow] = []
-    for raw in reader:
-        row = {(k or "").strip().lstrip("﻿"): (v or "").strip() for k, v in raw.items()}
+    for raw in raw_rows:
+        row = {
+            str(k or "").strip().lstrip("﻿"): str(v or "").strip()
+            for k, v in raw.items()
+            if k is not None
+        }
         day = row.get("日付", "")
         if not day.isdigit():
             continue
@@ -270,6 +282,7 @@ def parse_kp_csv(csv_text: str, month: str) -> list[rules.KpRow]:
                 k2_start=norm_time(row.get("記録Ⅱ開始時間", "")) or None,
                 k2_end=norm_time(row.get("記録Ⅱ終了時間", "")) or None,
                 service=row.get("サービス内容", ""),
+                business=business,
             )
         )
     return out

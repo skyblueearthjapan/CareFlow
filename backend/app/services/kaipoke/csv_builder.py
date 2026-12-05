@@ -168,6 +168,8 @@ class KaipokeCsvRow:
     secondary: StaffCell | None = None
     tertiary: StaffCell | None = None
     remarks: str = ""
+    # 元の訪問 (CSV には出さない)。今日の同期が訪問ごとの指紋を取るときに使う。
+    visit_id: uuid.UUID | None = None
 
 
 def _fmt_time(t: time) -> str:
@@ -248,6 +250,9 @@ class BuildOptions:
     # カイポケ全行が偽の delete になる実障害があった (2026-08-21 C2実機テスト:
     # 週117件全未割当 → 送信差分が delete127 だけになりカイポケ全消し提案に)。
     include_unassigned: bool = False
+    # この訪問だけに絞る (None = 月の全部)。今日の同期が取り込んだ訪問の基準を進めるとき、
+    # 月の全部を作らずに要る行だけを作るために使う。
+    visit_ids: frozenset[uuid.UUID] | None = None
 
 
 async def build_month_csv(
@@ -315,6 +320,8 @@ async def resolve_month_rows(db: AsyncSession, opts: BuildOptions) -> list[Kaipo
         .options(selectinload(Visit.patient))
         .order_by(Visit.visit_date, Visit.start_time)
     )
+    if opts.visit_ids is not None:
+        stmt = stmt.where(Visit.id.in_(list(opts.visit_ids)))
     visits = list((await db.scalars(stmt)).all())
 
     # 同行 (設計 §9 / 一般化 決定#6): visit_id -> 同行者エントリ**全件**をバッチ解決
@@ -468,6 +475,7 @@ async def resolve_month_rows(db: AsyncSession, opts: BuildOptions) -> list[Kaipo
                 # 備考列は常に空。転記すると内部文字列がカイポケを汚染し差分も濁るため
                 # 出さない (カイポケ向け備考が必要になれば専用フィールドを別途設ける)。
                 remarks="",
+                visit_id=v.id,
             )
         )
     return result

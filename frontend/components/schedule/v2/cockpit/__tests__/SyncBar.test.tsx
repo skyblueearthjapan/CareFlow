@@ -599,7 +599,7 @@ describe('SyncBar — ⇧ カイポケへ送る', () => {
     const rows = screen.getAllByTestId('sync-out-row');
     expect(rows).toHaveLength(2);
     const blocked = rows.find((r) => r.textContent?.includes('自動送信不可'))!;
-    expect(blocked).toHaveTextContent('准看護師／一般の登録はRPAが未対応です');
+    expect(blocked).toHaveTextContent('准看護師／一般の登録は、らく助からはまだ送れません');
     expect(within(blocked).getByTestId('sync-out-send')).toBeDisabled();
     const ok = rows.find((r) => r !== blocked)!;
     expect(within(ok).getByTestId('sync-out-send')).toBeEnabled();
@@ -978,6 +978,9 @@ describe('SyncBar — 🔄 同期確認', () => {
     const res = screen.getByTestId('sync-master-result');
     expect(res).toHaveTextContent('患者: 一致 12');
     expect(res).toHaveTextContent('カイポケ「高橋」⇔らく助「髙橋」');
+    // 言葉は「合わせる／そろえる」(「マスタ修正推奨」は使わない・renkei-page-redesign §4-2)
+    expect(res).toHaveTextContent('らく助の登録の名前をカイポケにそろえると安心です');
+    expect(res.textContent).not.toMatch(/修正|突合/);
     expect(res).toHaveTextContent('らく助のみ（当月のカイポケスケジュールに未出現）: 職員L');
     fireEvent.click(screen.getByTestId('sync-master-button'));
     expect(reconcileStub.runMasterReconcile).toHaveBeenCalled();

@@ -44,7 +44,6 @@ import type {
   JobAccepted,
   KaipokeCredentials,
   KaipokeJob,
-  KaipokeJobCreate,
   ExpandStatus,
   PlanActualCompareRequest,
   KaipokeStatus,
@@ -134,26 +133,6 @@ export function useKaipokeJob(id: string | undefined) {
   });
 }
 
-export function useCreateKaipokeJob() {
-  const { data: session } = useSession();
-  const accessToken = session?.accessToken ?? null;
-  const refreshToken = session?.refreshToken ?? null;
-  const qc = useQueryClient();
-
-  return useMutation<KaipokeJob, Error, KaipokeJobCreate>({
-    mutationFn: (payload) =>
-      fetcher<KaipokeJob>('/api/v1/integrations/kaipoke/jobs', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-        accessToken,
-        refreshToken,
-      }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['integrations', 'kaipoke', 'jobs'] });
-    },
-  });
-}
-
 export function useCancelKaipokeJob() {
   const { data: session } = useSession();
   const accessToken = session?.accessToken ?? null;
@@ -235,7 +214,8 @@ export function useKaipokeLive(enabled = true) {
   return useQuery<LiveSnapshot>({
     queryKey: ['integrations', 'live'],
     queryFn: () =>
-      fetcher<LiveSnapshot>('/api/v1/integrations/live?tail=60', {
+      // ロボットの手順のログと映像の URL は画面に出さない (12/5 PO) ので、ログは最小の 1 行だけ頼む。
+      fetcher<LiveSnapshot>('/api/v1/integrations/live?tail=1', {
         accessToken,
         refreshToken,
       }),

@@ -95,7 +95,7 @@ describe('InboundControls — 取り込む対象モード', () => {
     render(<Harness />);
     await user.click(
       screen.getByRole('button', {
-        name: /❶ カイポケの現況を取得して差分を見る（訪問＋イベント）/,
+        name: /カイポケを読んで確かめる（訪問＋イベント）/,
       }),
     );
     await waitFor(() => expect(eventsMutateAsync).toHaveBeenCalledTimes(1));
@@ -109,7 +109,7 @@ describe('InboundControls — 取り込む対象モード', () => {
     expect(screen.getByTestId('inbound-events-only-note')).toBeInTheDocument();
 
     await user.click(
-      screen.getByRole('button', { name: /❶ カイポケの現況を取得して差分を見る（イベントのみ）/ }),
+      screen.getByRole('button', { name: /カイポケを読んで確かめる（イベントのみ）/ }),
     );
     await waitFor(() => expect(eventsMutateAsync).toHaveBeenCalledTimes(1));
     expect(smartMutateAsync).not.toHaveBeenCalled();

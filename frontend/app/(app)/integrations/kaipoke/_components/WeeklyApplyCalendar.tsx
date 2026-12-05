@@ -32,7 +32,7 @@ export function WeeklyApplyCalendar({ vm }: { vm: WeeklyApplyVm }) {
           <div>
             <AlertTitle>この週の予定はありません</AlertTitle>
             <AlertDescription>
-              らく助でこの週のスケジュールを生成し、スタッフ割当まで済ませてください。
+              らく助でこの週の予定を作り、担当の職員まで決めてから送ります。
             </AlertDescription>
           </div>
         </Alert>

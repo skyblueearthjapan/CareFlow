@@ -65,13 +65,15 @@ export function ReconcileReportButton({
       // らく助が稼働中でない患者に対応するカイポケの行 = 削除候補。
       const inactive = r.counts[INACTIVE_PATIENT_KEY] ?? 0;
       toast[ng > 0 || inactive > 0 ? 'warning' : 'success'](
-        `突合レポート: 一致 ${r.counts['一致'] ?? 0} / 相違系 ${ng} 件（全 ${r.total} 件）` +
-          (inactive > 0 ? ` ／ ${INACTIVE_PATIENT_KEY}の行 ${inactive} 件（削除候補）` : ''),
+        `見比べました：そろっている ${r.counts['一致'] ?? 0} 件・違う ${ng} 件（全 ${r.total} 件）` +
+          (inactive > 0
+            ? ` ／ ${INACTIVE_PATIENT_KEY}の行 ${inactive} 件（カイポケで消すか確かめてください）`
+            : ''),
       );
     } catch (e) {
       win?.close();
       toast.error(
-        `突合レポートの生成に失敗しました: ${e instanceof Error ? e.message : '不明なエラー'}`,
+        `見比べた A4 を作れませんでした：${e instanceof Error ? e.message : '理由が分かりません'}`,
       );
     }
   }, [mut, weekStart, days]);
@@ -93,10 +95,10 @@ export function ReconcileReportButton({
         size={size}
         onClick={run}
         disabled={mut.isPending}
-        title="らく助×カイポケの週突合を印刷用 HTML で開く（カイポケ側は保存済みスナップショット・read-only）"
+        title="らく助とカイポケのこの週の予定を見比べた A4 を開きます（カイポケは前に読んだ内容・読むだけ）"
         data-testid="reconcile-report-button"
       >
-        {mut.isPending ? '突合中…' : '🔍 突合レポート'}
+        {mut.isPending ? '見比べています…' : '見比べた A4'}
       </Button>
       {ngCount != null ? (
         <span
@@ -107,7 +109,7 @@ export function ReconcileReportButton({
           }
           data-testid="reconcile-report-badge"
         >
-          {ngCount > 0 ? `相違 ${ngCount}` : '全一致'}
+          {ngCount > 0 ? `違う ${ngCount}` : 'すべてそろっています'}
         </span>
       ) : null}
       {inactiveCount > 0 ? (
@@ -154,10 +156,12 @@ export function ReconcileRefreshButton({
       const s = (res.summary ?? {}) as Record<string, number>;
       const total = s.total ?? 0;
       toast.success(
-        `差分最新化が完了しました（差分 ${total} 件）。「🔍 突合レポート」で最新の突合を開けます。`,
+        `カイポケを読みました（らく助との違い ${total} 件）。「見比べた A4」で新しい内容を開けます。`,
       );
     } catch (e) {
-      toast.error(`差分最新化に失敗しました: ${e instanceof Error ? e.message : '不明なエラー'}`);
+      toast.error(
+        `カイポケを読めませんでした：${e instanceof Error ? e.message : '理由が分かりません'}`,
+      );
     }
   }, [diffLocal, weekStart]);
 
@@ -169,10 +173,10 @@ export function ReconcileRefreshButton({
       size={size}
       onClick={run}
       disabled={diffLocal.isPending}
-      title="カイポケから最新CSVを取得してスナップショットを更新します（約1分・連携ページの差分計算と同じ）"
+      title="カイポケのこの週の予定をもう一度読んで、見比べる元を新しくします（約 1 分・読むだけ）"
       data-testid="reconcile-refresh-button"
     >
-      {diffLocal.isPending ? 'カイポケ取得中…約1分' : '🔄 差分最新化'}
+      {diffLocal.isPending ? 'カイポケを読んでいます…（約 1 分）' : '🔄 カイポケを読む'}
     </Button>
   );
 }

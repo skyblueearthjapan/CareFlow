@@ -128,7 +128,7 @@ describe('InboundControls — らく助で調整した訪問の置き換え (BP-
     expect(list).toHaveTextContent('佐藤 花子');
     expect(list).toHaveTextContent('10:00 → 10:30');
     expect(list).toHaveTextContent('鈴木 一郎');
-    expect(list).toHaveTextContent('取り込み前に戻す');
+    expect(list).toHaveTextContent('この時点に戻す');
 
     fireEvent.click(screen.getByTestId('adjusted-replaced-toggle'));
     expect(screen.queryByTestId('adjusted-replaced-list')).not.toBeInTheDocument();

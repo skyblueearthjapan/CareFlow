@@ -30,9 +30,9 @@ export interface SyncReportButtonProps {
 /** ApiError のステータスから現場向けの文言を作る。 */
 function errorMessage(e: unknown): string {
   if (e instanceof ApiError) {
-    if (e.status === 422) return 'このジョブは報告書の対象外です';
-    if (e.status === 404) return 'ジョブが見つかりません';
-    if (e.status === 403) return '管理者のみ開けます';
+    if (e.status === 422) return 'この記録は A4 の報告書を出せません';
+    if (e.status === 404) return 'この記録が見つかりません';
+    if (e.status === 403) return '管理者だけが開けます';
   }
   return e instanceof Error ? e.message : '不明なエラー';
 }
@@ -75,7 +75,7 @@ export function SyncReportButton({
       size={size}
       onClick={run}
       disabled={isPending}
-      title="この連携ジョブの結果を印刷用 HTML（A4 縦）で開きます（read-only）"
+      title="この操作の結果を A4 で開きます（読むだけ）"
       data-testid="sync-report-button"
       className={className}
     >

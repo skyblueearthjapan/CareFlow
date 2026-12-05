@@ -5,7 +5,7 @@
  * ② イベント差分のみでも ❸「取り込む」が押せる（訪問プランなしでも取り込める）
  * ③ smart 統合プレビュー: 日別バッジ（🔒差分/置換）・置換サマリ・対象外・新人警告
  * ④ イベント取得失敗 (eventsError) が Alert で明示される
- * ⑤ 確認ダイアログ: PO指示の「すべて削除される可能性」文言が置換日ありのとき表示される
+ * ⑤ 確認ダイアログ: 「すべて消えることがあります」の文言が置換日ありのとき表示される
  */
 import * as React from 'react';
 import { describe, it, expect, vi } from 'vitest';
@@ -13,7 +13,11 @@ import { fireEvent, render, screen } from '@testing-library/react';
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 
-import { InboundControls } from '../_components/InboundControls';
+import {
+  InboundControls,
+  InboundSnapshotList,
+  inboundAffectedCount,
+} from '../_components/InboundControls';
 import type { InboundVm } from '../_components/useInbound';
 import type { EventsInboundPreview, SmartInboundPreview } from '@/lib/schemas/integration';
 
@@ -209,6 +213,24 @@ describe('InboundControls — smart-inbound', () => {
       />,
     );
     expect(screen.getByTestId('smart-apply-button')).toBeEnabled();
+    // イベントだけの週は「入れ替え」と言わず、することをそのまま書く
+    expect(screen.getByTestId('smart-apply-button')).toHaveTextContent('⇩ イベントを取り込む');
+    expect(screen.getByTestId('smart-apply-button')).toHaveAttribute(
+      'title',
+      'イベント（個別業務）だけを取り込みます。訪問の予定には触れません',
+    );
+  });
+
+  it('打刻のある日だけの週は「変わった分を取り込む」と書き、入れ替えの週は「入れ替えて取り込む」', () => {
+    const { unmount } = render(
+      <InboundControls
+        vm={makeVm({ smartPlan: { ...SMART_PLAN, replaceDays: [] }, canApply: true })}
+      />,
+    );
+    expect(screen.getByTestId('smart-apply-button')).toHaveTextContent('⇩ 変わった分を取り込む');
+    unmount();
+    render(<InboundControls vm={makeVm({ smartPlan: SMART_PLAN, canApply: true })} />);
+    expect(screen.getByTestId('smart-apply-button')).toHaveTextContent('⇩ 入れ替えて取り込む');
   });
 
   it('②b 取り込む対象がなければ ❸ は無効', () => {
@@ -229,11 +251,11 @@ describe('InboundControls — smart-inbound', () => {
     render(<InboundControls vm={makeVm({ smartPlan: SMART_PLAN, canApply: true })} />);
     expect(screen.getByTestId('smart-plan-panel')).toBeInTheDocument();
     // 日別バッジ: 実績日は 🔒差分・それ以外は置換 (自動判別が見える)
-    expect(screen.getByText(/🔒 7\/20（月） 差分/)).toBeInTheDocument();
-    expect(screen.getByText(/🔒 7\/21（火） 差分/)).toBeInTheDocument();
-    expect(screen.getByText(/7\/22（水） 置換/)).toBeInTheDocument();
+    expect(screen.getByText(/🔒 7\/20（月） 変わった分/)).toBeInTheDocument();
+    expect(screen.getByText(/🔒 7\/21（火） 変わった分/)).toBeInTheDocument();
+    expect(screen.getByText(/7\/22（水） 入れ替え/)).toBeInTheDocument();
     // 実績日の差分サマリ
-    expect(screen.getByText('実績日の差分:')).toBeInTheDocument();
+    expect(screen.getByText('打刻のある日の変わった分:')).toBeInTheDocument();
     expect(screen.getByText('キャンセル候補')).toBeInTheDocument();
     // 置換サマリ (削除/挿入/コース担当変更/コース新設/臨時/対象外)
     expect(screen.getByTestId('replace-plan-panel')).toBeInTheDocument();
@@ -285,8 +307,38 @@ describe('InboundControls — smart-inbound', () => {
 
   it('④ イベント取得失敗は Alert で明示される（訪問は取得済みの文言つき）', () => {
     render(<InboundControls vm={makeVm({ smartPlan: SMART_PLAN, eventsError: 'RPA 502' })} />);
-    expect(screen.getByText(/イベント（個別業務）の取得に失敗しました/)).toBeInTheDocument();
+    expect(screen.getByText(/イベント（個別業務）を読めませんでした/)).toBeInTheDocument();
     expect(screen.getByText(/訪問だけ取り込めます/)).toBeInTheDocument();
+  });
+
+  it('⑤-2 確かめの窓：変わる件数を打ち込むまで［取り込む］を押せない (PO 12/5)', () => {
+    const runApply = vi.fn();
+    render(
+      <InboundControls
+        vm={makeVm({
+          smartPlan: SMART_PLAN,
+          eventsPlan: EVENTS_PLAN,
+          hasEventChanges: true,
+          canApply: true,
+          confirm: true,
+          runApply,
+        })}
+      />,
+    );
+    const expected = inboundAffectedCount(SMART_PLAN, EVENTS_PLAN);
+    // 入れ替え (消える 78・入る 71) ＋ 打刻のある日の変わった分 (6) ＋ イベントの行
+    expect(expected).toBe(78 + 71 + 6 + EVENTS_PLAN.changes.length);
+    expect(screen.getByTestId('inbound-confirm-expected')).toHaveTextContent(String(expected));
+    const ok = screen.getByRole('button', { name: '取り込む' });
+    expect(ok).toBeDisabled();
+    fireEvent.change(screen.getByTestId('inbound-confirm-count'), { target: { value: '1' } });
+    expect(ok).toBeDisabled();
+    fireEvent.change(screen.getByTestId('inbound-confirm-count'), {
+      target: { value: String(expected) },
+    });
+    expect(ok).toBeEnabled();
+    fireEvent.click(ok);
+    expect(runApply).toHaveBeenCalledTimes(1);
   });
 
   it('⑤ 確認ダイアログ: 置換日ありのとき PO指示の削除警告文言と🔒保護日が表示される', () => {
@@ -302,15 +354,17 @@ describe('InboundControls — smart-inbound', () => {
       />,
     );
     // PO指示の文言 (2026-07-25)
-    expect(screen.getAllByText(/すべて削除される可能性がございます/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/すべて消えることがあります/).length).toBeGreaterThan(0);
     // 🔒実績日は行を守る旨
-    expect(screen.getByText(/行を残したまま差分を反映します/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/行を残したまま、変わった分だけ取り込みます（打刻の記録は守ります）/),
+    ).toBeInTheDocument();
     // 置換規模とイベント件数
     expect(screen.getByText(/78 件を削除/)).toBeInTheDocument();
     expect(screen.getByText(/追加 2 \/ 変更 1 \/ 削除 0/)).toBeInTheDocument();
   });
 
-  it('⑧ 直近の取り込み履歴が週・種別・成否つきで出る', () => {
+  it('⑧ 最近の取り込み履歴が週・種別・成否つきで出る', () => {
     render(
       <InboundControls
         vm={makeVm({
@@ -318,14 +372,14 @@ describe('InboundControls — smart-inbound', () => {
             {
               id: 'h1',
               weekStart: '2026-08-17',
-              opLabel: '取り込み（自動判別）',
+              opLabel: '取り込み',
               status: 'completed',
               at: '2026-08-09T21:30:00+09:00',
             },
             {
               id: 'h2',
               weekStart: '2026-08-03',
-              opLabel: '取り込み（置換）',
+              opLabel: '入れ替えて取り込み',
               status: 'failed',
               at: '2026-08-08T10:00:00+09:00',
             },
@@ -336,16 +390,16 @@ describe('InboundControls — smart-inbound', () => {
     const section = screen.getByTestId('inbound-history-section');
     expect(section).toBeInTheDocument();
     expect(section).toHaveTextContent('8/17（月）〜 8/22（土） の週');
-    expect(section).toHaveTextContent('取り込み（自動判別）');
-    expect(section).toHaveTextContent('成功');
-    expect(section).toHaveTextContent('取り込み（置換）');
+    expect(section).toHaveTextContent('取り込み');
+    expect(section).toHaveTextContent('済み');
+    expect(section).toHaveTextContent('入れ替えて取り込み');
     expect(section).toHaveTextContent('失敗');
   });
 
-  it('⑦ 取り込み前スナップショットがあると「取り込み前に戻す」が出て復元を呼べる', () => {
+  it('⑦ 写しの一覧（この時点に戻す）を出して戻す操作を呼べる・打刻のある週は戻せないと先に書く', () => {
     const restoreSnapshot = vi.fn();
     render(
-      <InboundControls
+      <InboundSnapshotList
         vm={makeVm({
           snapshots: [
             {
@@ -366,6 +420,32 @@ describe('InboundControls — smart-inbound', () => {
       screen.getByTestId('inbound-snapshot-restore-11111111-1111-1111-1111-111111111111'),
     );
     expect(restoreSnapshot).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/打刻の記録がある週は戻せません/)).toBeInTheDocument();
+    expect(screen.getByText(/取り込む前・訪問 35 件/)).toBeInTheDocument();
+  });
+
+  it('⑦-2 写しが無いときも札を出し、まだ無いと書く', () => {
+    render(<InboundSnapshotList vm={makeVm({ snapshots: [] })} />);
+    expect(screen.getByText('まだ写しはありません。')).toBeInTheDocument();
+  });
+
+  it('⑦-3 取り込む札には写しの一覧を出さない（「この時点に戻す」の札へ分けた）', () => {
+    render(
+      <InboundControls
+        vm={makeVm({
+          snapshots: [
+            {
+              id: '11111111-1111-1111-1111-111111111111',
+              weekStart: '2026-07-06',
+              kind: 'smart',
+              visitsCount: 35,
+              createdAt: '2026-08-09T21:30:00+09:00',
+            },
+          ],
+        })}
+      />,
+    );
+    expect(screen.queryByTestId('inbound-snapshot-section')).not.toBeInTheDocument();
   });
 
   it('⑥ 週送り: 過去へも未来へも進める（2026-08-09 開放）+ 未来週警告が出る', () => {
@@ -411,8 +491,10 @@ describe('InboundControls — smart-inbound', () => {
     render(
       <InboundControls vm={makeVm({ smartPlan: cleanPlan, canApply: true, confirm: true })} />,
     );
-    expect(screen.queryByText(/行を残したまま差分を反映します/)).not.toBeInTheDocument();
-    expect(screen.getAllByText(/すべて削除される可能性がございます/).length).toBeGreaterThan(0);
+    expect(
+      screen.queryByText(/行を残したまま、変わった分だけ取り込みます（打刻の記録は守ります）/),
+    ).not.toBeInTheDocument();
+    expect(screen.getAllByText(/すべて消えることがあります/).length).toBeGreaterThan(0);
   });
   // ─── Phase 2 (入口ガード): 非稼働患者の行は取り込まない ─────────
   // 設計 = docs/plans/patient-status-schedule-design-2026-09-09.md §3-3

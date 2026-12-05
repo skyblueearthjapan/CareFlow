@@ -396,6 +396,13 @@ async def _replace_assignments(db: AsyncSession, visit: Visit, staff_ids: list[u
 
 @dataclass
 class InboundItemResult:
+    """取り込み 1 行の結果。
+
+    ``visit_id`` は失敗 (``failed``)・見送り (``skipped``) でも埋まることがある
+    (どの訪問について失敗したかを示すため)。基準を進めるなどで使う側は、必ず
+    ``outcome`` を見てから番号を使うこと (``visit_id`` があるだけで「動かした」とは限らない)。
+    """
+
     item_id: str
     action: str
     outcome: str  # cancelled / updated / added / skipped / failed
@@ -405,6 +412,18 @@ class InboundItemResult:
     # 機械可読な理由コード (FE の分類用・既定は空文字 = 従来どおり detail のみ)。
     # 患者ステータス連動 Phase 2 では 'inactive_patient' を使う。
     reason: str = ""
+    # 対象のらく助の訪問の番号 (今日の同期の N1・kaipoke-daily-sync-design §4-3)。
+    # 取り込んだ行の基準をこの番号で進める。追加・取消から戻した・予定外から昇格した・
+    # 日の変更・時刻・担当・取消のすべてで返す (dry_run では予定される番号)。
+    # 新しく作る訪問は dry_run では番号が無いので空文字。訪問が決まらない失敗も空文字。
+    visit_id: str = ""
+    # 動かした先の訪問の番号 (日の変更で日付が変わったときだけ)。今の日の変更は同じ行の
+    # 日付を書き換えるので、``visit_id`` と同じ番号になる (動かした先の日の基準を引く鍵)。
+    moved_visit_id: str = ""
+    # 2 名訪問 (同じ visit_group) で、この行と一緒に取消・時刻・日付・担当の変更をした
+    # 相方の訪問の番号 (``visit_id`` 自身は含めない)。相方の基準も同じく進めるための鍵。
+    # dry_run では予定される番号。
+    partner_visit_ids: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -868,7 +887,8 @@ async def apply_inbound_items(
     # delete(13:00) + delete(14:00 打刻済み) + add(13:00) で 13:00 が復活し二重になった)。
     same_run_delete_item_of: dict[uuid.UUID, uuid.UUID] = {}
     # add が先に退かした枠の delete の item id (並びは delete が先なので通常は来ない保険)。
-    move_released_delete_items: set[uuid.UUID] = set()
+    # (item id → 退かした訪問の番号・結果の visit_id に使う)
+    move_released_delete_items: dict[uuid.UUID, uuid.UUID] = {}
     unplanned_deletes: list[tuple[CorrectionSheetItem, Visit]] = []
     for it in items:
         if it.action != "delete" or it.patient_id is None:
@@ -1131,6 +1151,9 @@ async def apply_inbound_items(
             target_date: date | None,
             *,
             reason: str = "",
+            visit_id: uuid.UUID | None = None,
+            moved_visit_id: uuid.UUID | None = None,
+            partner_visit_ids: list[uuid.UUID] | None = None,
             _item=item,
             _pname=patient_name,
         ) -> None:
@@ -1143,6 +1166,9 @@ async def apply_inbound_items(
                     patient_name=_pname,
                     date=target_date.isoformat() if target_date else "",
                     reason=reason,
+                    visit_id=str(visit_id) if visit_id is not None else "",
+                    moved_visit_id=str(moved_visit_id) if moved_visit_id is not None else "",
+                    partner_visit_ids=[str(pid) for pid in partner_visit_ids or []],
                 )
             )
             if outcome == "cancelled":
@@ -1227,6 +1253,7 @@ async def apply_inbound_items(
                         "らく助側で取消済みです（今週だけ取消／ステータス連動）。"
                         "⇧送信でカイポケへ反映してから取り込んでください",
                         target_date,
+                        visit_id=existing.id,
                     )
                     continue
                 if existing.status == VISIT_STATUS_CANCELLED or existing.id in pending_cancelled:
@@ -1236,6 +1263,7 @@ async def apply_inbound_items(
                         "failed",
                         "同時刻の予定が既にあります（差分を取り直してください）",
                         target_date,
+                        visit_id=existing.id,
                     )
                     continue
             staff1_name = str(after.get("staff1") or "")
@@ -1324,7 +1352,9 @@ async def apply_inbound_items(
                     "／近い時刻に担当の違う予定外の訪問があります（別の訪問として追加・要確認）"
                 )
             if promote is not None:
-                is_move = promote.id in move_visit_ids
+                # 巻き戻しで期限切れになった後にも読めるよう、番号を先に控える。
+                promote_id = promote.id
+                is_move = promote_id in move_visit_ids
                 if is_move:
                     release_note = (
                         "・移す先の取り消し済みの枠を整理" if move_release is not None else ""
@@ -1431,13 +1461,14 @@ async def apply_inbound_items(
                             if is_move
                             else "予定外の訪問の昇格で衝突しました（差分を取り直してください）",
                             target_date,
+                            visit_id=promote_id,
                         )
                         continue
                     item.visit_id = promote.id
                 if move_release is not None:
                     released_del = same_run_delete_item_of.get(move_release.id)
                     if released_del is not None:
-                        move_released_delete_items.add(released_del)
+                        move_released_delete_items[released_del] = move_release.id
                 for key in [
                     k
                     for k, vv in index.items()
@@ -1451,6 +1482,7 @@ async def apply_inbound_items(
                     detail,
                     target_date,
                     reason=CHECKED_IN_MOVED_REASON if is_move else UNPLANNED_PROMOTED_REASON,
+                    visit_id=promote.id,
                 )
                 continue
             if not dry_run:
@@ -1467,6 +1499,8 @@ async def apply_inbound_items(
                         _finish("failed", "臨時コース枠（臨〜臨9）が満杯です", target_date)
                         continue
                 if revive is not None:
+                    # 巻き戻しで期限切れになった後にも読めるよう、番号を先に控える。
+                    revive_id = revive.id
                     # キャンセル済み (または本実行でキャンセルされた) 同時刻の枠を
                     # 復活させ、カイポケの内容で上書きする (INSERT しない = UNIQUE 安全)。
                     # visit_group_id は保持する: ペア相手も同じ delete+add 復活を
@@ -1513,10 +1547,11 @@ async def apply_inbound_items(
                             "failed",
                             "復活時に衝突しました（差分を取り直してください）",
                             target_date,
+                            visit_id=revive_id,
                         )
                         continue
                     item.visit_id = revive.id
-                    _finish("added", detail, target_date)
+                    _finish("added", detail, target_date, visit_id=revive.id)
                     continue
                 new_visit = Visit(
                     patient_id=item.patient_id,
@@ -1569,7 +1604,12 @@ async def apply_inbound_items(
                     continue
                 index[(item.patient_id, target_date, start_new)] = new_visit
                 item.visit_id = new_visit.id
-            _finish("added", detail, target_date)
+                _finish("added", detail, target_date, visit_id=new_visit.id)
+                continue
+            # dry_run: 復活させる枠は番号が決まっている。新しく作る訪問はまだ番号が無い。
+            _finish(
+                "added", detail, target_date, visit_id=revive.id if revive is not None else None
+            )
             continue
 
         # --- 対象 visit の特定 ----------------------------------------------
@@ -1580,6 +1620,7 @@ async def apply_inbound_items(
                 "cancelled",
                 f"{target_date.month}/{target_date.day} {before.get('start_time') or ''} をキャンセル",
                 target_date,
+                visit_id=move_released_delete_items[item.id],
             )
             continue
         if item.patient_id is None:
@@ -1590,7 +1631,7 @@ async def apply_inbound_items(
             _finish("failed", "対象の訪問が CareFlow に見つかりません", target_date)
             continue
         if visit.status == VISIT_STATUS_CANCELLED:
-            _finish("skipped", "既にキャンセル済み", target_date)
+            _finish("skipped", "既にキャンセル済み", target_date, visit_id=visit.id)
             continue
 
         partners = await _group_partners(db, visit)
@@ -1611,6 +1652,7 @@ async def apply_inbound_items(
                         "打刻済みの予定は取り消しません（近い時刻のカイポケの行で予定に合わせます）",
                         target_date,
                         reason=CHECKED_IN_MOVED_REASON,
+                        visit_id=visit.id,
                     )
                 else:
                     _finish(
@@ -1618,6 +1660,7 @@ async def apply_inbound_items(
                         "予定外の訪問は取り消しません（近い時刻のカイポケの行で予定に合わせます）",
                         target_date,
                         reason=UNPLANNED_PROMOTED_REASON,
+                        visit_id=visit.id,
                     )
                 promote_delete_result[item.id] = (summary.results[-1], item)
                 continue
@@ -1631,6 +1674,7 @@ async def apply_inbound_items(
                     f"{before.get('start_time') or ''} は{CHECKED_IN_KEEP_DETAIL}",
                     target_date,
                     reason=CHECKED_IN_REASON,
+                    visit_id=visit.id,
                 )
                 continue
             for v in partners:
@@ -1642,6 +1686,8 @@ async def apply_inbound_items(
                 "cancelled",
                 f"{target_date.month}/{target_date.day} {before.get('start_time') or ''} をキャンセル",
                 target_date,
+                visit_id=visit.id,
+                partner_visit_ids=[v.id for v in partners if v.id != visit.id],
             )
             continue
 
@@ -1657,7 +1703,10 @@ async def apply_inbound_items(
             new_date = day_to_date(after_day, week_start, week_end)
             if new_date is None:
                 _finish(
-                    "failed", f"変更後の日付 {after.get('date')!r} が週レンジ外です", target_date
+                    "failed",
+                    f"変更後の日付 {after.get('date')!r} が週レンジ外です",
+                    target_date,
+                    visit_id=visit.id,
                 )
                 continue
 
@@ -1678,6 +1727,7 @@ async def apply_inbound_items(
                 f"{before.get('start_time') or ''} は{CHECKED_IN_MOVE_DETAIL}",
                 target_date,
                 reason=CHECKED_IN_REASON,
+                visit_id=visit.id,
             )
             continue
 
@@ -1721,6 +1771,7 @@ async def apply_inbound_items(
                     f"{final_start.strftime('%H:%M')} に別の予定があります"
                     "（差分を取り直してください）",
                     target_date,
+                    visit_id=visit.id,
                 )
                 continue
             # 移動前のキーを控える (書込後は visit の値が変わるので後から引けない)。
@@ -1826,6 +1877,7 @@ async def apply_inbound_items(
                     "離れているため、合わせていません。ご確認ください",
                     target_date,
                     reason=UNPLANNED_MISMATCH_REASON,
+                    visit_id=visit.id,
                 )
                 continue
             if not _unplanned_staff_ok(visit, kp_staff):
@@ -1835,6 +1887,7 @@ async def apply_inbound_items(
                     "違うため、合わせていません。ご確認ください",
                     target_date,
                     reason=UNPLANNED_MISMATCH_REASON,
+                    visit_id=visit.id,
                 )
                 continue
 
@@ -1847,7 +1900,7 @@ async def apply_inbound_items(
             and not remove_acc_ids
             and not visit.is_unplanned  # 予定外訪問は変更点が無くても昇格させる (下)
         ):
-            _finish("skipped", "・".join(notes) or "変更点なし", target_date)
+            _finish("skipped", "・".join(notes) or "変更点なし", target_date, visit_id=visit.id)
             continue
 
         changes: list[str] = []
@@ -1975,7 +2028,7 @@ async def apply_inbound_items(
             changes.append(f"同行「{staff2_before_name}」を外しました")
 
         if not changes:
-            _finish("skipped", "・".join(notes) or "変更点なし", target_date)
+            _finish("skipped", "・".join(notes) or "変更点なし", target_date, visit_id=visit.id)
             continue
         detail = "・".join(changes + notes)
 
@@ -1984,7 +2037,9 @@ async def apply_inbound_items(
                 office_id = patient_office.get(item.patient_id)
                 if office_id is None:
                     # 上流の分岐で除外済みだが、リファクタで壊れないよう明示ガード。
-                    _finish("failed", "患者の主担当拠点が特定できません", target_date)
+                    _finish(
+                        "failed", "患者の主担当拠点が特定できません", target_date, visit_id=visit.id
+                    )
                     continue
                 target_course = await ensure_temp_course(
                     db,
@@ -1995,7 +2050,12 @@ async def apply_inbound_items(
                     now=now,
                 )
                 if target_course is None:
-                    _finish("failed", "臨時コース枠（臨〜臨9）が満杯です", target_date)
+                    _finish(
+                        "failed",
+                        "臨時コース枠（臨〜臨9）が満杯です",
+                        target_date,
+                        visit_id=visit.id,
+                    )
                     continue
             if need_follow_temp and follow_staff is not None:
                 office_id = patient_office.get(item.patient_id)
@@ -2009,7 +2069,12 @@ async def apply_inbound_items(
                         now=now,
                     )
                 if follow_course is None:
-                    _finish("failed", "臨時コース枠（臨〜臨9）が満杯です", target_date)
+                    _finish(
+                        "failed",
+                        "臨時コース枠（臨〜臨9）が満杯です",
+                        target_date,
+                        visit_id=visit.id,
+                    )
                     continue
             if release_occupant is not None:
                 # 取消行を論理削除して UNIQUE 枠を空ける。移動より**先に** flush する
@@ -2136,7 +2201,15 @@ async def apply_inbound_items(
             for key in old_index_keys:
                 index.pop(key, None)
             index[(item.patient_id, final_date, _final_start)] = visit
-        _finish("updated", detail, target_date)
+        _finish(
+            "updated",
+            detail,
+            target_date,
+            visit_id=visit.id,
+            moved_visit_id=visit.id if date_changed else None,
+            # 相方にも同じ時刻・日付・担当の変更を当てた (上の ``for v in partners``)。
+            partner_visit_ids=[v.id for v in partners if v.id != visit.id],
+        )
 
     # 最後の循環グループを確定 (または巻き戻し) する。
     await _cycle_sync(None)

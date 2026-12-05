@@ -117,6 +117,10 @@ async function fetchThenApply(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: /（訪問＋イベント）/ }));
   await waitFor(() => expect(screen.getByTestId('smart-apply-button')).toBeInTheDocument());
   await user.click(screen.getByTestId('smart-apply-button'));
+  // 確かめの窓：変わる件数を打ち込んでから押す (PO 12/5)
+  const expected = screen.queryByTestId('inbound-confirm-expected');
+  if (expected)
+    await user.type(screen.getByTestId('inbound-confirm-count'), expected.textContent ?? '');
   await user.click(screen.getByRole('button', { name: '取り込む' }));
 }
 

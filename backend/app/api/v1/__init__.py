@@ -22,6 +22,7 @@ from app.api.v1 import (
     copy_week,
     course_templates,
     courses,
+    daily_sync,
     dashboard,
     diff,
     event_templates,
@@ -207,6 +208,9 @@ api_router.include_router(cities.router, prefix="/cities", tags=["cities"])
 api_router.include_router(diff.router, prefix="/diff", tags=["diff"])
 api_router.include_router(allocate.router, prefix="/allocate", tags=["allocate"])
 api_router.include_router(dashboard.router, prefix="/dashboard", tags=["dashboard"])
+# 今日の同期 (admin・docs/plans/kaipoke-daily-sync-design-2026-12-05.md §7-2)。段階 0 は空。
+# /integrations/daily-sync/* が integrations.router の道に取られないよう、その前に登録する。
+api_router.include_router(daily_sync.router, prefix="/integrations/daily-sync", tags=["daily-sync"])
 api_router.include_router(integrations.router, prefix="/integrations", tags=["integrations"])
 # 連携結果レポート (sync-result-report-design.md §3): read-only の派生機能なので
 # 巨大な integrations.router とは別ファイル。同じ prefix に乗せて最終パスを

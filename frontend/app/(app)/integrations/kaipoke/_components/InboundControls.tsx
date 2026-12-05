@@ -1,13 +1,18 @@
 'use client';
 
 /**
- * InboundControls — カイポケ → らく助 取り込みの操作部 (smart-inbound・2026-07-26)。
+ * InboundControls — 「困ったとき」の［入れ替えて取り込む］(smart-inbound・2026-07-26 →
+ * 連携の画面の並べ直し renkei-page-redesign §3-4・12/5)。
  *
- * モード選択なしの3ステップ: ❶取得 → ❷統合プレビュー → ❸取り込む。
- * システムが日単位で自動判別する (打刻あり日=🔒差分・なし日=置換)。
+ * モード選択なしの 2 段: ［カイポケを読んで確かめる］→［⇩ 入れ替えて取り込む］。
+ * システムが日単位で自動判別する (打刻あり日=🔒変わった分だけ・なし日=丸ごと入れ替え)。
  * イベント (個別業務) も同じボタンに相乗り。状態・ハンドラは useInbound が持つ。
+ * 確かめの窓では、変わる件数を打ち込むまで［取り込む］を押せない (PO 12/5)。
+ *
+ * InboundSnapshotList：「困ったとき」の［この時点に戻す］(取り込み・週のコピーの前の写し)。
  */
 import { useState } from 'react';
+import { Input } from '@/components/ui/input';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
@@ -46,13 +51,73 @@ function fmtClock(iso: string): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/** 取り込みで変わる件数 (確かめの窓で打ち込む数)。訪問の入れ替え・変わった分と、イベントの行。 */
+export function inboundAffectedCount(
+  smartPlan: SmartInboundPreview | null,
+  eventsPlan: EventsInboundPreview | null,
+): number {
+  let n = 0;
+  if (smartPlan) {
+    if (smartPlan.replace) n += smartPlan.replace.wiped + smartPlan.replace.inserted;
+    const d = smartPlan.diffSummary ?? {};
+    n += (d.add ?? 0) + (d.delete ?? 0) + (d.edit ?? 0) + (d.date_change ?? 0);
+  }
+  if (eventsPlan) n += eventsPlan.changes.length;
+  return n;
+}
+
+/** 写しの一覧 (この時点に戻す)。打刻のある週は戻せないことを先に書く。 */
+export function InboundSnapshotList({ vm }: { vm: InboundVm }) {
+  const { snapshots, restoreSnapshot, restoring, busy, fetching, applying } = vm;
+  return (
+    <div className="space-y-2" data-testid="inbound-snapshot-section">
+      <p className="text-sm text-text-secondary">
+        取り込む前・週のコピーの前に、らく助の予定の写しを自動で残しています（最近 5
+        回分）。間違えたときは、ここから戻せます。カイポケは変わりません。
+        <span className="font-medium text-text-primary">
+          打刻の記録がある週は戻せません（打刻を守るため）。
+        </span>
+      </p>
+      {snapshots.length === 0 ? (
+        <p className="text-sm text-text-muted">まだ写しはありません。</p>
+      ) : (
+        <ul className="space-y-1">
+          {snapshots.map((sn) => {
+            const taken = new Date(sn.createdAt);
+            const label = `${taken.getMonth() + 1}/${taken.getDate()} ${String(taken.getHours()).padStart(2, '0')}:${String(taken.getMinutes()).padStart(2, '0')}`;
+            return (
+              <li key={sn.id} className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="tnum font-medium text-text-primary">{label}</span>
+                <span className="text-text-muted">
+                  {/* 週のコピー (copy-week-design-2026-09-30.md) も同じ仕組みで保存する */}
+                  {sn.kind === 'copy_week' ? '週のコピーの前' : '取り込む前'}・訪問 {sn.visitsCount}{' '}
+                  件{sn.restoredAt ? '（この時点へ戻したことがあります）' : ''}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  disabled={restoring || busy || fetching || applying}
+                  onClick={() => void restoreSnapshot(sn.id, label)}
+                  data-testid={`inbound-snapshot-restore-${sn.id}`}
+                >
+                  {restoring ? '戻しています…' : 'この時点に戻す'}
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export function InboundControls({ vm }: { vm: InboundVm }) {
   const {
     busy,
     credentialsConfigured,
     weekOffset,
     weekStart,
-    currentElig,
     eligible,
     canGoNext,
     changeWeek,
@@ -77,40 +142,54 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
     fetching,
     applying,
     canApply,
-    snapshots,
-    restoreSnapshot,
-    restoring,
     inboundHistory,
   } = vm;
+  // 確かめの窓で打ち込んだ件数。窓を開くたびに空へ戻す。
+  const [typedCount, setTypedCount] = useState('');
+  const affected = inboundAffectedCount(smartPlan, eventsPlan);
+  const countOk = affected === 0 || typedCount.trim() === String(affected);
+  // ボタンと確かめの窓の言葉は、その週で実際にすることに合わせる
+  // (イベントだけ・打刻のある日だけの週は、丸ごと入れ替えない)。
+  const action: 'replace' | 'diff' | 'events' =
+    !eventsOnly && smartPlan ? (smartPlan.replaceDays.length > 0 ? 'replace' : 'diff') : 'events';
+  const ACTION_TEXT = {
+    replace: {
+      button: '⇩ 入れ替えて取り込む',
+      title: '打刻のない日を、カイポケの内容で丸ごと入れ替えます（打刻のある日は変わった分だけ）',
+      confirm: 'カイポケの内容で入れ替えて取り込みますか？',
+    },
+    diff: {
+      button: '⇩ 変わった分を取り込む',
+      title: 'この週は打刻のある日だけなので、行を残したまま変わった分だけを取り込みます',
+      confirm: '変わった分を取り込みますか？',
+    },
+    events: {
+      button: '⇩ イベントを取り込む',
+      title: 'イベント（個別業務）だけを取り込みます。訪問の予定には触れません',
+      confirm: 'イベントを取り込みますか？',
+    },
+  }[action];
 
   return (
     <div className="flex h-full flex-col">
       {/* ── ヘッダー ── */}
-      <div className="mb-3 flex flex-wrap items-center gap-3">
-        <h2 className="font-serif text-lg font-bold text-text-primary">カイポケから取り込む</h2>
-        <span className="inline-flex items-center rounded px-2 py-1 text-xs font-medium bg-warning-bg text-warning-strong">
-          カイポケが正
-        </span>
-      </div>
       <p className="mb-4 text-sm text-text-secondary">
-        カイポケの最新スケジュールをらく助へ取り込みます。
         <strong className="text-text-primary">
-          打刻実績のある日は行を守って直し（🔒差分）、まだ実績のない日はカイポケの内容で
-          丸ごと書き直します（置換）
+          打刻のない日を、カイポケの内容で丸ごと入れ替えます。訪問を新しく作るので、ピンと新人の同行が外れます。
         </strong>
-        — どちらにするかはシステムが日ごとに自動判別します。
+        打刻のある日は（🔒）行を残したまま、変わった分だけ取り込みます。どちらにするかは、らく助が日ごとに決めます。
       </p>
 
       {/* 接続設定未完了の案内 */}
       {!credentialsConfigured && (
         <div className="mb-4 rounded-md border border-amber-500/50 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          先に接続設定（上のカード）を完了してください。
+          先に右上の［設定］→［接続設定］を済ませてください。
         </div>
       )}
 
       {/* ── 週送りナビ（過去・未来とも無制限 / 2026-08-09 開放） ── */}
       <div className="mb-5">
-        <p className="mb-2 text-xs font-medium text-text-secondary">対象週</p>
+        <p className="mb-2 text-xs font-medium text-text-secondary">週</p>
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
@@ -162,8 +241,8 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
           )}
         </div>
         <p className="mt-2 text-xs text-text-muted">
-          過去・未来ともどの週でも取り込めます（過去分はカイポケが請求と紐づくため残っています。
-          未来週はカイポケに入力済みの計画を映せます）。
+          過ぎた週もこれからの週も取り込めます（過ぎた週はカイポケに請求の元として残っています。
+          これからの週は、カイポケに入れた予定をらく助へ移せます）。
         </p>
         {/* 未来週専用の警告 (2026-08-09 開放とセットの安全装置)。 */}
         {weekOffset > 0 && !eventsOnly && (
@@ -171,11 +250,10 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
             className="mt-1 rounded-md border border-amber-500/50 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900"
             data-testid="inbound-future-week-warning"
           >
-            ⚠ 未来週です。カイポケ側の内容が「正」として取り込まれ、らく助側でこの週に
-            計画中の内容は上書き（削除・キャンセル候補）になります。カイポケにこの週の
-            スケジュールが入力済みであることを確認してから取り込んでください。
-            なお、取り込みの直前の盤面は毎回自動保存されるため、間違えた場合は
-            「取り込み前に戻す」（取り込み後にこのカードに表示）でいつでも復元できます。
+            ⚠
+            これからの週です。カイポケの内容でらく助のこの週の予定を上書きします（消える・取り消しになる予定があります）。
+            カイポケにこの週の予定が入っているかを確かめてから取り込んでください。
+            取り込む直前の予定は毎回自動で写しを残すので、間違えたときは下の「この時点に戻す」で戻せます。
           </p>
         )}
       </div>
@@ -215,57 +293,15 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
         </div>
         {eventsOnly && (
           <p className="mt-1.5 text-xs text-text-muted" data-testid="inbound-events-only-note">
-            イベント（個別業務）だけを取り込みます。<b>訪問の予定には一切触れません</b>。
-            取得はイベント1回分で済むため、所要時間も約半分です。
+            イベント（個別業務）だけを取り込みます。<b>訪問の予定には触れません</b>。
+            読むのがイベントだけなので、かかる時間も半分ほどです。
           </p>
         )}
       </div>
 
-      {/* ── 取り込み前に戻す (PO 決定 2026-08-09: 間違えて取り込んでも戻せる) ── */}
-      {snapshots.length > 0 && (
-        <div
-          className="mb-5 rounded-md border border-border-default bg-bg-muted/40 px-3 py-2"
-          data-testid="inbound-snapshot-section"
-        >
-          <p className="mb-1.5 text-xs font-medium text-text-secondary">
-            取り込み前に戻す
-            <span className="ml-2 font-normal text-text-muted">
-              取り込みのたびに直前の盤面を自動保存しています（直近 5 回分）。
-              間違えて取り込んだときはここから復元できます。
-            </span>
-          </p>
-          <ul className="space-y-1">
-            {snapshots.map((sn) => {
-              const taken = new Date(sn.createdAt);
-              const label = `${taken.getMonth() + 1}/${taken.getDate()} ${String(taken.getHours()).padStart(2, '0')}:${String(taken.getMinutes()).padStart(2, '0')}`;
-              return (
-                <li key={sn.id} className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="tnum font-medium text-text-primary">{label}</span>
-                  <span className="text-text-muted">
-                    {/* 週のコピー (copy-week-design-2026-09-30.md) も同じ仕組みで保存する */}
-                    {sn.kind === 'copy_week' ? '週のコピー直前' : '取り込み直前'}・訪問{' '}
-                    {sn.visitsCount} 件{sn.restoredAt ? '（この時点へ戻したことがあります）' : ''}
-                  </span>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-6 px-2 text-xs"
-                    disabled={restoring || busy || fetching || applying}
-                    onClick={() => void restoreSnapshot(sn.id, label)}
-                    data-testid={`inbound-snapshot-restore-${sn.id}`}
-                  >
-                    {restoring ? '復元中…' : 'この時点に戻す'}
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
-
       {/* ── 操作エリア（eligible でない場合はグレーアウト） ── */}
       <div className={eligible ? '' : 'pointer-events-none opacity-40'}>
-        {/* ❶ 取得（訪問 → イベントを直列で取得） */}
+        {/* カイポケを読んで確かめる（訪問 → イベントを直列で読む） */}
         <div className="mb-5 space-y-2">
           <Button
             size="sm"
@@ -274,24 +310,24 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
           >
             {fetching
               ? eventsOnly
-                ? 'イベントの現況を取得中…'
+                ? 'イベントを読んでいます…'
                 : smartPreview.isPending
-                  ? '訪問の現況を取得中…（1/2）'
-                  : 'イベントの現況を取得中…（2/2）'
+                  ? '訪問を読んでいます…（1/2）'
+                  : 'イベントを読んでいます…（2/2）'
               : eventsOnly
-                ? '❶ カイポケの現況を取得して差分を見る（イベントのみ）'
-                : '❶ カイポケの現況を取得して差分を見る（訪問＋イベント）'}
+                ? 'カイポケを読んで確かめる（イベントのみ）'
+                : 'カイポケを読んで確かめる（訪問＋イベント）'}
           </Button>
           {fetching && (
             <p className="text-xs text-text-muted" role="status">
               {smartPreview.isPending
                 ? `${resumed ? '前回の読み込みを再開しました。' : ''}カイポケから予定を読み込んでいます（1〜2 分かかることがあります）。この画面を離れても読み込みは続きます。`
-                : 'カイポケからイベント（個別業務）を取得しています。約1分かかります。'}
+                : 'カイポケからイベント（個別業務）を読んでいます。1 分ほどかかります。'}
             </p>
           )}
           {smartPreview.isError && !smartPreview.isPending && (
             <Alert variant="destructive">
-              <AlertTitle>訪問の取得に失敗しました</AlertTitle>
+              <AlertTitle>訪問を読めませんでした</AlertTitle>
               <AlertDescription>
                 <span className="whitespace-pre-line">
                   {apiErrorMessage(smartPreview.error, '不明なエラー')}
@@ -311,10 +347,10 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
           )}
           {eventsError && (
             <Alert variant="destructive">
-              <AlertTitle>イベント（個別業務）の取得に失敗しました</AlertTitle>
+              <AlertTitle>イベント（個別業務）を読めませんでした</AlertTitle>
               <AlertDescription>
                 {eventsError}
-                {smartPlan ? ' — 訪問の差分は取得済みのため、訪問だけ取り込めます。' : ''}
+                {smartPlan ? ' — 訪問は読めたので、訪問だけ取り込めます。' : ''}
               </AlertDescription>
             </Alert>
           )}
@@ -332,26 +368,29 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
                 onClick={() => void runDiff()}
                 disabled={!credentialsConfigured || !eligible || fetching || applying || busy}
               >
-                読み込み直す
+                もう一度読む
               </Button>
             </div>
           )}
 
-          {/* ❷ 統合プレビュー */}
+          {/* 読んだ結果 */}
           {smartPlan && <SmartPlanPanel plan={smartPlan} />}
         </div>
 
         {/* イベント（個別業務）差分 */}
         {eventsPlan && <EventsPlanSection plan={eventsPlan} />}
 
-        {/* ❸ 取り込み */}
+        {/* 入れ替えて取り込む */}
         {(smartPlan !== null || eventsPlan !== null) && (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 variant="destructive"
                 size="sm"
-                onClick={() => setConfirm(true)}
+                onClick={() => {
+                  setTypedCount('');
+                  setConfirm(true);
+                }}
                 disabled={
                   !credentialsConfigured ||
                   !canApply ||
@@ -361,10 +400,11 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
                   (!!applyError && !applyRetryable)
                 }
                 data-testid="smart-apply-button"
+                title={ACTION_TEXT.title}
               >
-                {applying ? '実行中…' : '❸ らく助へ取り込む'}
+                {applying ? '取り込んでいます…' : ACTION_TEXT.button}
               </Button>
-              {/* ❶の後半 (イベントの読み込み) が終わるまでは押せない — 読み込み中は
+              {/* 読む操作の後半 (イベントの読み込み) が終わるまでは押せない — 読み込み中は
                   カイポケが塞がっていて、押すと kaipoke busy で落ちる (本番 2026-10-02)。 */}
               {fetching && canApply && (
                 <span className="text-xs text-text-muted" data-testid="smart-apply-wait">
@@ -377,14 +417,15 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
             </div>
             {/* 取り込みの失敗は toast ではなく画面に残す (2026-09-16 A-3)。
                 訪問が失敗した時点でイベントの取り込みも実行していない。
-                失敗後は❸を押せなくする — 古いプレビュー (sheetId / changes) のまま
+                失敗後は取り込むを押せなくする — 古い読み取り結果 (sheetId / changes) のまま
                 再実行すると、カイポケ側が既に動いている場合に二重適用になる。 */}
             {applyError && (
               <Alert variant="destructive" data-testid="smart-apply-error">
                 <AlertTitle>取り込みに失敗しました</AlertTitle>
                 <AlertDescription>
                   {applyError}
-                  {!applyRetryable && ' — ❶ プレビューを取り直してから再実行してください'}
+                  {!applyRetryable &&
+                    ' — ［カイポケを読んで確かめる］をもう一度押してから、取り込んでください'}
                 </AlertDescription>
               </Alert>
             )}
@@ -403,7 +444,7 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
           className="mt-auto border-t border-border-default pt-3"
           data-testid="inbound-history-section"
         >
-          <p className="mb-2 text-xs font-medium text-text-secondary">直近の取り込み</p>
+          <p className="mb-2 text-xs font-medium text-text-secondary">最近の取り込み</p>
           <ul className="space-y-1.5">
             {inboundHistory.map((h) => {
               const at = new Date(h.at);
@@ -425,7 +466,13 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
                           : 'text-text-muted'
                     }
                   >
-                    {h.status === 'completed' ? '成功' : h.status === 'failed' ? '失敗' : h.status}
+                    {h.status === 'completed'
+                      ? '済み'
+                      : h.status === 'failed'
+                        ? '失敗'
+                        : h.status === 'running'
+                          ? '動いています'
+                          : '待っています'}
                   </span>
                   {/* 失敗の理由 (2026-09-16 A-2: 422 も履歴に残るようになった) */}
                   {h.status === 'failed' && h.error && (
@@ -439,7 +486,11 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
                   )}
                   {/* 取り込み結果を A4 の報告書で開く (完了ジョブのみ) */}
                   {h.reportable && (
-                    <SyncReportButton jobId={h.id} className="h-6 shrink-0 px-2 text-[11px]" />
+                    <SyncReportButton
+                      jobId={h.id}
+                      label="A4"
+                      className="h-6 shrink-0 px-2 text-[11px]"
+                    />
                   )}
                 </li>
               );
@@ -451,32 +502,32 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
       <Dialog open={confirm} onOpenChange={(o) => !o && setConfirm(false)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>カイポケの内容を取り込みますか？</DialogTitle>
+            <DialogTitle>{ACTION_TEXT.confirm}</DialogTitle>
             <DialogDescription className="space-y-2">
               <span className="block">
-                対象週:{' '}
+                週：{' '}
                 <span className="font-medium text-text-primary">{fmtWeekLabel(weekStart)}</span>
               </span>
               {smartPlan && smartPlan.protectedDays.length > 0 && (
                 <span className="block">
                   🔒実績のある日（{smartPlan.protectedDays.map(fmtDayLabel).join('・')}）:{' '}
                   <span className="font-medium text-text-primary">
-                    行を残したまま差分を反映します（打刻の記録は守られます）
+                    行を残したまま、変わった分だけ取り込みます（打刻の記録は守ります）
                   </span>
                 </span>
               )}
               {smartPlan && smartPlan.replaceDays.length > 0 && smartPlan.replace && (
                 <>
                   <span className="block">
-                    置換する日（{smartPlan.replaceDays.map(fmtDayLabel).join('・')}）:{' '}
+                    入れ替える日（{smartPlan.replaceDays.map(fmtDayLabel).join('・')}）:{' '}
                     <span className="font-medium text-text-primary">
                       らく助の {smartPlan.replace.wiped} 件を削除 → カイポケの{' '}
-                      {smartPlan.replace.inserted} 件で置き換え
+                      {smartPlan.replace.inserted} 件で入れ替え
                     </span>
                   </span>
                   <span className="block font-medium text-error">
-                    ⚠ 置換する日のらく助側の情報（訪問予定）はすべて削除される可能性がございます。
-                    削除された予定は元に戻せません。
+                    ⚠
+                    入れ替える日のらく助の訪問の予定は、すべて消えることがあります。ピンと新人の同行も外れます。
                   </span>
                 </>
               )}
@@ -513,32 +564,56 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
                   className="block font-medium text-text-primary"
                   data-testid="confirm-events-only"
                 >
-                  イベントのみを取り込みます。訪問の予定には一切触れません。
+                  イベントだけを取り込みます。訪問の予定には触れません。
                 </span>
               )}
               {weekOffset > 0 && !eventsOnly && (
                 <span className="block font-medium text-error" data-testid="confirm-future-week">
-                  ⚠ 未来週への取り込みです。らく助側でこの週に計画中の内容は
-                  カイポケの内容で上書きされます。
+                  ⚠
+                  これからの週への取り込みです。らく助のこの週の予定は、カイポケの内容で上書きします。
                 </span>
               )}
               <span className="block text-error">
-                らく助のスケジュールに実際に書き込まれます。この操作は Ctrl+Z
-                の対象外です（定期パターンは変わりません）。
+                らく助の予定に書き込みます。元に戻すボタンはありません（定期のパターンは変わりません）。
               </span>
               {!eventsOnly && (
                 <span className="block text-text-secondary">
-                  取り込みの直前の盤面は自動保存されます。間違えた場合は
-                  「取り込み前に戻す」で復元できます（打刻実績が記録された週を除く）。
+                  取り込む直前の予定は自動で写しを残します。間違えたときは「この時点に戻す」で戻せます（打刻の記録がある週を除く）。
                 </span>
               )}
             </DialogDescription>
           </DialogHeader>
+          {affected > 0 && (
+            <div className="space-y-1.5 rounded-md border border-error bg-error-bg px-3 py-2 text-sm">
+              <p className="text-text-primary">
+                変わる件数は{' '}
+                <span className="tnum font-bold" data-testid="inbound-confirm-expected">
+                  {affected}
+                </span>{' '}
+                件です。続けるときは、この件数を打ち込んでください。
+              </p>
+              <label className="flex items-center gap-2">
+                <Input
+                  inputMode="numeric"
+                  value={typedCount}
+                  onChange={(e) => setTypedCount(e.target.value)}
+                  aria-label="変わる件数"
+                  className="h-8 w-24"
+                  data-testid="inbound-confirm-count"
+                />
+                件
+              </label>
+            </div>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setConfirm(false)}>
               やめる
             </Button>
-            <Button variant="destructive" disabled={applying} onClick={() => void runApply()}>
+            <Button
+              variant="destructive"
+              disabled={applying || !countOk}
+              onClick={() => void runApply()}
+            >
               取り込む
             </Button>
           </DialogFooter>
@@ -559,26 +634,26 @@ function SmartPlanPanel({ plan }: { plan: SmartInboundPreview }) {
           <span
             key={d}
             className="inline-flex items-center gap-1 rounded border border-info/40 bg-info-bg px-2 py-0.5 text-[11px] font-medium text-info"
-            title="打刻実績があるため、行を残したまま差分で直します"
+            title="打刻の記録があるため、行を残したまま変わった分だけ取り込みます"
           >
-            🔒 {fmtDayLabel(d)} 差分
+            🔒 {fmtDayLabel(d)} 変わった分
           </span>
         ))}
         {plan.replaceDays.map((d) => (
           <span
             key={d}
             className="inline-flex items-center gap-1 rounded border border-border-default bg-bg-muted px-2 py-0.5 text-[11px] font-medium text-text-secondary"
-            title="打刻実績がないため、カイポケの内容で丸ごと書き直します"
+            title="打刻の記録がないため、カイポケの内容で丸ごと入れ替えます"
           >
-            {fmtDayLabel(d)} 置換
+            {fmtDayLabel(d)} 入れ替え
           </span>
         ))}
       </div>
 
-      {/* 実績日 (差分) のサマリ */}
+      {/* 打刻のある日 (変わった分) のまとめ */}
       {plan.protectedDays.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-xs font-medium text-text-secondary">実績日の差分:</span>
+          <span className="text-xs font-medium text-text-secondary">打刻のある日の変わった分:</span>
           <SummaryChip label="キャンセル候補" value={diff.delete ?? 0} tone="error" />
           <SummaryChip
             label="時間変更"
@@ -630,10 +705,10 @@ function SmartPlanPanel({ plan }: { plan: SmartInboundPreview }) {
         </div>
       )}
 
-      {/* 置換日のサマリ */}
+      {/* 入れ替える日のまとめ */}
       {plan.replace && (
         <div className="flex flex-wrap items-center gap-1.5" data-testid="replace-plan-panel">
-          <span className="text-xs font-medium text-text-secondary">置換日の計画:</span>
+          <span className="text-xs font-medium text-text-secondary">入れ替える日:</span>
           <SummaryChip label="削除（白紙化）" value={plan.replace.wiped} tone="error" />
           <SummaryChip label="カイポケから挿入" value={plan.replace.inserted} tone="success" />
           {plan.replace.coursesReassigned > 0 && (
@@ -761,7 +836,7 @@ function AdjustedReplacedLine({
               </li>
             ))}
           </ul>
-          <p className="text-[11px] text-text-muted">「取り込み前に戻す」で戻せます。</p>
+          <p className="text-[11px] text-text-muted">「この時点に戻す」で戻せます。</p>
         </div>
       )}
     </div>

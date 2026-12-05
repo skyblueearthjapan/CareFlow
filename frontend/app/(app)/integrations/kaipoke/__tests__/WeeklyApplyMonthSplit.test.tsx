@@ -145,6 +145,8 @@ function vmStub(overrides: Partial<WeeklyApplyVm>): WeeklyApplyVm {
     unresolved: 0,
     isExpanded: true,
     looksUnexpanded: false,
+    targetMonth: undefined,
+    canShift: () => true,
     resetDiff: vi.fn(),
     shiftWeek: vi.fn(),
     runDiff: vi.fn(),
@@ -153,7 +155,7 @@ function vmStub(overrides: Partial<WeeklyApplyVm>): WeeklyApplyVm {
   } as unknown as WeeklyApplyVm;
 }
 
-describe('WeeklyApplyControls の ④', () => {
+describe('WeeklyApplyControls の送る行', () => {
   it('月をまたぐ週は月ごとのボタンを出し、送り終えた月は押せない', () => {
     render(
       <WeeklyApplyControls
@@ -180,17 +182,67 @@ describe('WeeklyApplyControls の ④', () => {
         })}
       />,
     );
-    expect(screen.getByText('11 月分を本番反映')).toBeDisabled();
-    expect(screen.getByText('12 月分を本番反映')).toBeEnabled();
+    expect(screen.getByText('⇧ 11 月分を送る')).toBeDisabled();
+    expect(screen.getByText('⇧ 12 月分を送る')).toBeEnabled();
     expect(screen.getByText('送信済み 24 件')).toBeInTheDocument();
     expect(screen.getByText('142 件')).toBeInTheDocument();
     expect(screen.getByText('12 月の展開がまだです')).toBeInTheDocument();
-    expect(screen.queryByText('この週で本番反映')).not.toBeInTheDocument();
+    expect(screen.queryByText('⇧ この週を送る')).not.toBeInTheDocument();
   });
 
   it('月をまたがない週は今までどおり 1 つのボタン', () => {
     render(<WeeklyApplyControls vm={vmStub({ spansMonths: false, weekStart: DEC_WEEK })} />);
-    expect(screen.getByText('この週で本番反映')).toBeInTheDocument();
-    expect(screen.queryByText(/月分を本番反映/)).not.toBeInTheDocument();
+    expect(screen.getByText('⇧ この週を送る')).toBeInTheDocument();
+    expect(screen.queryByText(/月分を送る/)).not.toBeInTheDocument();
+  });
+
+  it('上で月を選んでいるときは、月をまたぐ週でもその月の行だけを出す', () => {
+    render(
+      <WeeklyApplyControls
+        vm={vmStub({
+          targetMonth: '2026-12',
+          monthGroups: [
+            {
+              month: '2026-11',
+              label: '11 月分（11/30）',
+              pending: 3,
+              blocked: 0,
+              sent: 0,
+              boundaryMoves: 0,
+            },
+            {
+              month: '2026-12',
+              label: '12 月分（12/1〜12/6）',
+              pending: 142,
+              blocked: 0,
+              sent: 0,
+              boundaryMoves: 0,
+            },
+          ],
+        })}
+      />,
+    );
+    expect(screen.getByText('⇧ 12 月分を送る')).toBeEnabled();
+    expect(screen.queryByText('⇧ 11 月分を送る')).not.toBeInTheDocument();
+    expect(screen.getByTestId('apply-target-month-note')).toHaveTextContent(
+      '12 月の日だけを送ります',
+    );
+    // 月を選んでいるときは、月の外へ出る［翌週］を出さない
+    expect(screen.queryByRole('button', { name: '翌週' })).not.toBeInTheDocument();
+  });
+
+  it('月の外の週へは進めない', () => {
+    render(
+      <WeeklyApplyControls
+        vm={vmStub({ targetMonth: '2026-12', canShift: (d: number) => d < 0 })}
+      />,
+    );
+    expect(screen.getByRole('button', { name: '次の週 ▶' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '◀ 前の週' })).toBeEnabled();
+  });
+
+  it('画面に使わない言葉 (反映・dry-run・本番・差分を計算) を出さない', () => {
+    const { container } = render(<WeeklyApplyControls vm={vmStub({})} />);
+    expect(container.textContent).not.toMatch(/反映|dry-run|本番|差分を計算|突合|①|②|④/);
   });
 });
