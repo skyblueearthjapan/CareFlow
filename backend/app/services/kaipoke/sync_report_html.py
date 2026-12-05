@@ -243,7 +243,7 @@ def _day_sections(report: SyncReport) -> str:
     out: list[str] = []
     for d in report.days:
         cls = "day compact" if d.compact else "day"
-        ng = sum(1 for r in d.rows if r.outcome in ("failed", "skipped"))
+        ng = sum(1 for r in d.rows if r.outcome in ("failed", "skipped", "unknown", "pending"))
         body = "".join(_row_tr(r) for r in d.rows)
         out.append(
             f'<section class="{cls}">'

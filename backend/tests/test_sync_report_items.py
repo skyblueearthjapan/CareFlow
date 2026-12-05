@@ -454,6 +454,107 @@ async def test_finalize_apply_items_ignores_unknown_details(db) -> None:
     assert item.content["reason"] == "no_rpa_result"
 
 
+@pytest.mark.asyncio
+async def test_finalize_apply_items_error_is_unknown_and_already_is_skipped(db) -> None:
+    """status=error (送った後で書けたか分からない) は失敗にせず要目視、既にある行はスキップ。"""
+    job = await _seed_job(db)
+
+    def _row(name: str, action: str, day: int):
+        side = {"date": str(day), "start_time": "09:00"}
+        return sri.row_content(
+            direction="outbound",
+            action=action,
+            user_name=name,
+            before=side if action != "add" else None,
+            after=side if action != "delete" else None,
+            resolved_date=date(2026, 9, day),
+            outcome="pending",
+        )
+
+    await sri.write_job_items(
+        db,
+        job.id,
+        [
+            _row("追加　一郎", "add", 3),
+            _row("変更　二郎", "edit", 4),
+            _row("既存　三郎", "add", 5),
+            _row("古い　四郎", "delete", 6),
+            _row("失敗　五郎", "add", 8),
+        ],
+    )
+    settled = await sri.finalize_apply_items(
+        db,
+        job,
+        [
+            {
+                "status": "error",
+                "action": "add",
+                "date": "3",
+                "user": "追加一郎",
+                "reason": "add_may_have_registered",
+                "engine": "http",
+            },
+            {
+                "status": "error",
+                "action": "edit",
+                "date": "4",
+                "user": "変更二郎",
+                "reason": "register_failed",
+                "engine": "http",
+            },
+            {
+                "status": "skipped",
+                "action": "add",
+                "date": "5",
+                "user": "既存三郎",
+                "reason": "",
+                "message": "already_applied",
+                "engine": "http",
+            },
+            # 古い RPA は例外の文をそのまま reason に入れる
+            {
+                "status": "error",
+                "action": "delete",
+                "date": "6",
+                "user": "古い四郎",
+                "reason": "Timeout 30000ms exceeded",
+            },
+            {
+                "status": "failed",
+                "action": "add",
+                "date": "8",
+                "user": "失敗五郎",
+                "reason": "user_not_found",
+            },
+        ],
+    )
+    assert settled == 5
+
+    by_name = {i.content["user_name"]: i for i in await _items_of(db, job.id)}
+    added = by_name["追加　一郎"]
+    assert added.content["outcome"] == "unknown" and added.status == "unknown"
+    assert added.content["reason"] == "add_may_have_registered"
+    assert added.error_msg == "追加が登録済みの可能性（要目視）"
+
+    edited = by_name["変更　二郎"]
+    assert edited.content["outcome"] == "unknown"
+    assert edited.error_msg == "登録が完了しない・書けたか分からない（要目視）"
+
+    already = by_name["既存　三郎"]
+    assert already.content["outcome"] == "skipped" and already.status == "skipped"
+    assert already.content["reason"] == "already_applied"
+    assert already.error_msg == "カイポケに同じ予定が既にある（送信不要）"
+
+    legacy = by_name["古い　四郎"]
+    assert legacy.content["outcome"] == "unknown"
+    assert legacy.error_msg == "Timeout 30000ms exceeded・書けたか分からない（要目視）"
+
+    # 本当の失敗は failed のまま
+    failed = by_name["失敗　五郎"]
+    assert failed.content["outcome"] == "failed" and failed.status == "failed"
+    assert failed.error_msg == "カイポケに利用者が見つからない（氏名表記の違い等）"
+
+
 # --- 3. API: apply (除外 + pending) → reconcile で確定 ------------------------
 
 

@@ -56,6 +56,10 @@ REASON_LABELS: dict[str, str] = {
     "add_failed_old_row_intact": "追加失敗・旧行は残存",
     "invalid_date_from": "変更前日付が不正",
     "unknown": "不明",
+    # 直接送信 (http) が返す理由
+    "verify_failed": "書けたか確かめられない（要目視）",
+    "write_unverified": "前の行が書けたか分からないため送っていない",
+    "already_applied": "カイポケに同じ予定が既にある（送信不要）",
     # 本モジュールが付ける理由
     "no_rpa_result": "RPA から結果が返らなかった（要目視）",
 }
@@ -533,8 +537,16 @@ def _content_day(content: dict[str, Any]) -> int | None:
     return None
 
 
-#: RPA details[].status → レポートの outcome
-_RPA_STATUS = {"success": "success", "skipped": "skipped"}
+#: RPA details[].status → レポートの outcome。"error" は書き込みを送った後に
+#: 例外・確かめ失敗になった行 (書けたか分からない) — 失敗と言うと送り直されて
+#: 二重の行ができるので「要目視」(unknown) に倒す。それ以外の未知の値は failed。
+_RPA_STATUS = {
+    "success": "success",
+    "skipped": "skipped",
+    "already_applied": "skipped",
+    "error": "unknown",
+}
+_UNKNOWN_NOTE = "書けたか分からない（要目視）"
 
 
 async def finalize_apply_items(db, job: KaipokeJob, details: list[dict[str, Any]]) -> int:
@@ -577,16 +589,25 @@ async def finalize_apply_items(db, job: KaipokeJob, details: list[dict[str, Any]
         if not bucket:
             continue
         item = bucket.pop(0)
-        outcome = _RPA_STATUS.get(str(detail.get("status") or ""), "failed")
+        status = str(detail.get("status") or "")
+        outcome = _RPA_STATUS.get(status, "failed")
         reason = str(detail.get("reason") or "") or None
+        if reason is None and status == "already_applied":
+            reason = "already_applied"
+        if reason is None and str(detail.get("message") or "") == "already_applied":
+            # 直接送信は「既にある」を reason="" + message="already_applied" で返す
+            reason = "already_applied"
+        label = reason_label(reason)
+        if outcome == "unknown" and "要目視" not in (label or ""):
+            label = f"{label}・{_UNKNOWN_NOTE}" if label else _UNKNOWN_NOTE
         item.content = {
             **(item.content or {}),
             "outcome": outcome,
             "reason": reason,
-            "reason_label": reason_label(reason),
+            "reason_label": label,
         }
         item.status = outcome
-        item.error_msg = reason_label(reason)
+        item.error_msg = label
         settled += 1
 
     for bucket in pending.values():
