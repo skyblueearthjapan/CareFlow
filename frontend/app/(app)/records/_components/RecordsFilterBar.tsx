@@ -10,9 +10,7 @@
  */
 
 import * as React from 'react';
-import { Search } from 'lucide-react';
-
-import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { PatientCombobox } from '@/components/master/PatientCombobox';
 import { RECORD_STATUS_OPTIONS } from '@/components/records/recordFormat';
 import { useOffices } from '@/lib/queries/offices';
@@ -37,7 +35,7 @@ export interface RecordsFilterState {
   officeId: string;
   status: string;
   reviewed: ReviewedFilter;
-  /** 患者名・スタッフ名・要約の部分一致。 */
+  /** スタッフ名・要約・文字起こしの部分一致 (患者様は patientId で選ぶ)。 */
   q: string;
 }
 
@@ -131,7 +129,7 @@ export function normalizeSearchTerm(raw: string): string {
 }
 
 const selectCls =
-  'h-8 rounded-md border border-border-default bg-bg-base px-2 text-[13px] text-text-primary';
+  'h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light';
 
 interface RecordsFilterBarProps {
   value: RecordsFilterState;
@@ -185,11 +183,30 @@ export function RecordsFilterBar({
   return (
     <div className="space-y-2" data-testid="records-filter-bar">
       <div className="flex flex-wrap items-center gap-2">
+        {/* 検索 (左端・PO 12/5)。患者様は下の選択 1 つで選ぶので、患者名には当てない。 */}
+        <SearchInput
+          // 待ちと 2 文字の決まりは上の text の effect が持つので、ここではすぐ流す。
+          debounceMs={0}
+          aria-label="訪問記録を検索"
+          placeholder="要約・スタッフ名で検索"
+          maxLength={SEARCH_MAX_LEN}
+          value={text}
+          onChange={(v) => {
+            const next = v.slice(0, SEARCH_MAX_LEN);
+            setText(next);
+            // 空にしたら待たずに一覧を戻す (× でも消してでも・2 文字の決まりは空に効かない)。
+            if (next.trim() === '' && valueRef.current.q !== '') {
+              onChange({ ...valueRef.current, q: '' });
+            }
+          }}
+          className="max-w-sm"
+        />
+
         {/* 期間タブ */}
         <div
           role="tablist"
           aria-label="期間"
-          className="inline-flex overflow-hidden rounded-lg border border-border-default"
+          className="inline-flex h-10 overflow-hidden rounded-md border border-border-default"
         >
           {RECORD_PERIOD_TABS.map((t, i) => (
             <button
@@ -199,7 +216,8 @@ export function RecordsFilterBar({
               aria-selected={value.tab === t.key}
               onClick={() => patch({ tab: t.key })}
               className={[
-                'px-3 py-1 text-[13px]',
+                // 枠の中の押しボタンなので、輪は内側に出す。光る色は探す欄とそろえる。
+                'px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-primary-light',
                 i > 0 ? 'border-l border-border-default' : '',
                 value.tab === t.key
                   ? 'bg-brand-primary font-bold text-white'
@@ -209,23 +227,6 @@ export function RecordsFilterBar({
               {t.label}
             </button>
           ))}
-        </div>
-
-        {/* 検索 */}
-        <div className="relative min-w-[220px] flex-1">
-          <Search
-            aria-hidden="true"
-            className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted"
-          />
-          <Input
-            type="search"
-            aria-label="訪問記録を検索"
-            placeholder="要約・患者名・スタッフ名で検索"
-            className="h-8 pl-8 text-[13px]"
-            maxLength={SEARCH_MAX_LEN}
-            value={text}
-            onChange={(e) => setText(e.target.value.slice(0, SEARCH_MAX_LEN))}
-          />
         </div>
       </div>
 
@@ -240,8 +241,10 @@ export function RecordsFilterBar({
           value={value.patientId}
           onChange={(id) => patch({ patientId: id })}
           includeInactive
+          clearable
+          clearLabel="患者: すべて"
           placeholder="患者: すべて"
-          className="h-8 w-56 text-[13px]"
+          className="w-56 px-3 font-normal"
         />
 
         <select

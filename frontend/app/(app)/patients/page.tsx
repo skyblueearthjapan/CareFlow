@@ -20,7 +20,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { RakusukeNote, RakusukeTitle } from '@/components/brand/Rakusuke';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   INSURANCE_LABEL,
@@ -82,7 +82,6 @@ export default function PatientsPage() {
   const canCreate = isAdminRole(role);
   const isAdmin = role === 'admin';
 
-  const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [insurance, setInsurance] = useState<string>('');
   const [statusTab, setStatusTab] = useState<StatusTabValue>(initialStatusTab);
@@ -123,15 +122,6 @@ export default function PatientsPage() {
     const qs = params.toString();
     window.history.replaceState(null, '', window.location.pathname + (qs ? `?${qs}` : ''));
   }, [statusTab, sortOrder]);
-
-  // 300ms debounce for the search box.
-  useEffect(() => {
-    const handle = window.setTimeout(() => {
-      setSearch(searchInput);
-      setPage(1);
-    }, 300);
-    return () => window.clearTimeout(handle);
-  }, [searchInput]);
 
   const { data, isLoading, isError, error } = usePatients({
     page,
@@ -266,17 +256,16 @@ export default function PatientsPage() {
       </div>
 
       <Card className="p-4">
-        <div
-          className={cn(
-            'grid grid-cols-1 gap-3',
-            canCreate ? 'md:grid-cols-[1fr_220px_200px_auto]' : 'md:grid-cols-[1fr_220px_auto]',
-          )}
-        >
-          <Input
-            type="search"
+        {/* スタッフマスタと同じ並び：左端に探す欄、右に h-10 の選択 (PO 12/5)。 */}
+        <div className="flex flex-wrap items-center gap-3">
+          <SearchInput
+            value={search}
+            onChange={(v) => {
+              setSearch(v);
+              setPage(1);
+            }}
             placeholder="氏名・カナ・コードで検索"
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
+            aria-label="検索"
           />
           <select
             value={insurance}
@@ -284,7 +273,8 @@ export default function PatientsPage() {
               setInsurance(e.target.value);
               setPage(1);
             }}
-            className="flex h-10 w-full rounded-md border border-border-default bg-bg-base px-3 py-2 text-sm text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light"
+            aria-label="保険区分で絞り込み"
+            className="flex h-10 w-auto rounded-md border border-border-default bg-bg-base px-3 py-2 text-sm text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light"
           >
             <option value="">保険区分: すべて</option>
             {INSURANCE_OPTIONS.map((v) => (
@@ -302,7 +292,7 @@ export default function PatientsPage() {
                 setNotifyFilter(e.target.value as NotifyFilter);
                 setPage(1);
               }}
-              className="flex h-10 w-full rounded-md border border-border-default bg-bg-base px-3 py-2 text-sm text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light"
+              className="flex h-10 w-auto rounded-md border border-border-default bg-bg-base px-3 py-2 text-sm text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light"
             >
               <option value="">お知らせ: すべて</option>
               <option value="none">送り先なし</option>
@@ -313,7 +303,7 @@ export default function PatientsPage() {
           <div
             role="group"
             aria-label="並び順"
-            className="inline-flex h-10 self-start overflow-hidden rounded-md border border-border-default text-sm"
+            className="inline-flex h-10 overflow-hidden rounded-md border border-border-default text-sm"
             data-testid="patient-sort-toggle"
           >
             {(
@@ -332,7 +322,8 @@ export default function PatientsPage() {
                   setPage(1);
                 }}
                 className={cn(
-                  'px-3 py-2 transition-colors',
+                  // 枠の中の押しボタンなので、輪は内側に出す。光る色は探す欄とそろえる。
+                  'px-3 py-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-primary-light',
                   sortOrder === opt.value
                     ? 'bg-brand-primary font-medium text-white'
                     : 'bg-bg-base text-text-secondary hover:bg-bg-muted',

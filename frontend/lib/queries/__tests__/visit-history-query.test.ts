@@ -46,6 +46,7 @@ describe('buildHistoryListQuery', () => {
         staffId: 'st-1',
         state: 'nodep',
         q: '  山田  ',
+        staffQ: ' 青木 ',
         sort: 'staff',
         limit: 50,
         offset: 100,
@@ -59,6 +60,7 @@ describe('buildHistoryListQuery', () => {
       staff_id: 'st-1',
       state: 'nodep',
       q: '山田',
+      staff_q: '青木',
       sort: 'staff',
       limit: '50',
       offset: '100',
@@ -66,8 +68,11 @@ describe('buildHistoryListQuery', () => {
   });
 
   it('1 文字の検索語・空の絞り込みは送らない', () => {
-    const qs = params(buildHistoryListQuery({ ...RANGE, q: '山', state: '', staffId: null }));
+    const qs = params(
+      buildHistoryListQuery({ ...RANGE, q: '山', staffQ: '青', state: '', staffId: null }),
+    );
     expect(qs.has('q')).toBe(false);
+    expect(qs.has('staff_q')).toBe(false);
     expect(qs.has('state')).toBe(false);
     expect(qs.has('staff_id')).toBe(false);
   });

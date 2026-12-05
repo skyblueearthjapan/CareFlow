@@ -213,6 +213,30 @@ describe('RecordsPage — 音声記録タブ', () => {
     expect(lastParams().q).toBe('浮腫');
   });
 
+  it('× で消すと待たずに q を外す', () => {
+    render(<RecordsPage />);
+    const box = screen.getByLabelText('訪問記録を検索') as HTMLInputElement;
+    fireEvent.change(box, { target: { value: '浮腫' } });
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+    expect(lastParams().q).toBe('浮腫');
+    fireEvent.click(screen.getByRole('button', { name: '検索の文字を消す' }));
+    expect(box.value).toBe('');
+    expect(lastParams().q).toBeNull();
+  });
+
+  it('消して空にしたときも待たずに q を外す', () => {
+    render(<RecordsPage />);
+    const box = screen.getByLabelText('訪問記録を検索');
+    fireEvent.change(box, { target: { value: '浮腫' } });
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+    fireEvent.change(box, { target: { value: '' } });
+    expect(lastParams().q).toBeNull();
+  });
+
   it('1 文字の間は q を送らず「2 文字以上」を案内する (M-1)', () => {
     render(<RecordsPage />);
     fireEvent.change(screen.getByLabelText('訪問記録を検索'), { target: { value: '足' } });
@@ -229,6 +253,25 @@ describe('RecordsPage — 音声記録タブ', () => {
     });
     expect(lastParams().q).toBe('足が');
     expect(screen.queryByTestId('records-search-hint')).not.toBeInTheDocument();
+  });
+
+  it('患者様を選ぶ部品は 1 つ・探す欄は左端で患者名を勧めない (PO 12/5)', () => {
+    render(<RecordsPage />);
+    expect(screen.getAllByText('患者: すべて')).toHaveLength(1);
+    const box = screen.getByLabelText('訪問記録を検索') as HTMLInputElement;
+    expect(box.placeholder).toBe('要約・スタッフ名で検索');
+    const bar = screen.getByTestId('records-filter-bar');
+    // 1 段目の先頭が探す欄 (期間タブより前)。
+    expect(bar.firstElementChild?.firstElementChild?.contains(box)).toBe(true);
+  });
+
+  it('絞り込みの並びの部品はどれも h-10 (一覧の並びとそろえる・PO 12/5)', () => {
+    render(<RecordsPage />);
+    const tall = (el: Element | null) => expect(el?.className).toMatch(/(^|\s)h-10(\s|$)/);
+    tall(screen.getByLabelText('訪問記録を検索'));
+    tall(screen.getByText('患者: すべて').closest('button'));
+    for (const name of ['スタッフ', '拠点', '状態', '確認済み']) tall(screen.getByLabelText(name));
+    tall(screen.getByRole('tablist', { name: '期間' }));
   });
 
   it('検索欄は 100 文字で切る (M-1)', () => {

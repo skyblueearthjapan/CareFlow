@@ -23,13 +23,14 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSession } from 'next-auth/react';
-import { ChevronLeft, ChevronRight, Download, Printer, Search } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, Printer } from 'lucide-react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { FilterChip } from '@/components/ui/filter-chip';
 import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/sonner';
 import { RakusukeNote } from '@/components/brand/Rakusuke';
@@ -77,7 +78,7 @@ const PAGE_SIZE = 50;
 /** 検索入力のデバウンス (ms)。音声記録タブと同じ。 */
 const SEARCH_DEBOUNCE_MS = 300;
 
-/** 検索語の上限（字）。BE の `q`（`max_length=100`）と同じ。 */
+/** 検索語の上限（字）。BE の `staff_q`（`max_length=100`）と同じ。 */
 const SEARCH_MAX_LEN = 100;
 
 const STATE_OPTIONS: ReadonlyArray<{ value: VisitHistoryStateFilter; label: string }> = [
@@ -115,7 +116,8 @@ interface HistoryFilterState {
   staffId: string;
   officeId: string;
   state: VisitHistoryStateFilter;
-  q: string;
+  /** 看護師名 (予定の担当・打刻者) の部分一致。BE の `staff_q` (患者名には当てない)。 */
+  staffQ: string;
 }
 
 const EMPTY_FILTER: HistoryFilterState = {
@@ -123,17 +125,18 @@ const EMPTY_FILTER: HistoryFilterState = {
   staffId: '',
   officeId: '',
   state: '',
-  q: '',
+  staffQ: '',
 };
 
 const selectCls =
-  'h-8 rounded-md border border-border-default bg-bg-base px-2 text-[13px] text-text-primary';
+  'h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light';
 
-const segCls = 'inline-flex overflow-hidden rounded-lg border border-border-default';
+const segCls = 'inline-flex h-10 overflow-hidden rounded-md border border-border-default';
 
 function segButtonCls(active: boolean, first: boolean): string {
   return cn(
-    'px-3 py-1 text-[13px]',
+    // 枠の中の押しボタンなので、輪は内側に出す (外側は枠に切られる)。光る色は探す欄とそろえる。
+    'px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-primary-light',
     !first && 'border-l border-border-default',
     active
       ? 'bg-brand-primary font-bold text-white'
@@ -236,13 +239,13 @@ export function VisitHistoryTab() {
 
   // 検索欄はタイプ中の反応を優先してローカル state を持ち、300ms 後に絞り込みへ流す。
   const [text, setText] = useState('');
-  const appliedQ = useRef(filter.q);
-  appliedQ.current = filter.q;
+  const appliedQ = useRef(filter.staffQ);
+  appliedQ.current = filter.staffQ;
   useEffect(() => {
     const next = normalizeSearchTerm(text);
     if (next === appliedQ.current) return;
     const id = window.setTimeout(() => {
-      setFilter((prev) => ({ ...prev, q: next }));
+      setFilter((prev) => ({ ...prev, staffQ: next }));
       setPage(0);
     }, SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(id);
@@ -260,7 +263,7 @@ export function VisitHistoryTab() {
       staffId: filter.staffId || null,
       officeId: filter.officeId || null,
       state: filter.state || null,
-      q: filter.q || null,
+      staffQ: filter.staffQ || null,
       sort,
     }),
     [range.from, range.to, filter, sort],
@@ -353,7 +356,11 @@ export function VisitHistoryTab() {
 
   const activePreset = matchPreset(range);
   const isFiltered =
-    !!filter.patientId || !!filter.staffId || !!filter.officeId || !!filter.state || !!filter.q;
+    !!filter.patientId ||
+    !!filter.staffId ||
+    !!filter.officeId ||
+    !!filter.state ||
+    !!filter.staffQ;
 
   const clearAll = () => {
     setText('');
@@ -408,11 +415,11 @@ export function VisitHistoryTab() {
             </div>
 
             {range.unit === 'custom' ? (
-              <div className="flex items-center gap-1.5 text-[13px] text-text-secondary">
+              <div className="flex items-center gap-1.5 text-sm text-text-secondary">
                 <Input
                   type="date"
                   aria-label="期間の開始日"
-                  className="h-8 w-auto px-2 text-[13px]"
+                  className="w-auto"
                   value={range.from}
                   onChange={(e) => {
                     const from = e.target.value;
@@ -424,7 +431,7 @@ export function VisitHistoryTab() {
                 <Input
                   type="date"
                   aria-label="期間の終了日"
-                  className="h-8 w-auto px-2 text-[13px]"
+                  className="w-auto"
                   value={range.to}
                   onChange={(e) => {
                     const to = e.target.value;
@@ -439,12 +446,12 @@ export function VisitHistoryTab() {
                   type="button"
                   aria-label="前の期間"
                   onClick={() => changeRange(shiftRange(range, -1))}
-                  className="flex h-7 w-7 items-center justify-center rounded-md border border-border-default bg-bg-base text-text-secondary hover:bg-bg-muted"
+                  className="flex h-10 w-10 items-center justify-center rounded-md border border-border-default bg-bg-base text-text-secondary hover:bg-bg-muted focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light"
                 >
                   <ChevronLeft className="h-4 w-4" aria-hidden="true" />
                 </button>
                 <span
-                  className="tnum min-w-[236px] text-center text-[13px] font-bold text-text-primary"
+                  className="tnum min-w-[252px] text-center text-sm font-bold text-text-primary"
                   data-testid="history-range-label"
                 >
                   {formatRangeLabel(range.from, range.to)}
@@ -453,7 +460,7 @@ export function VisitHistoryTab() {
                   type="button"
                   aria-label="次の期間"
                   onClick={() => changeRange(shiftRange(range, 1))}
-                  className="flex h-7 w-7 items-center justify-center rounded-md border border-border-default bg-bg-base text-text-secondary hover:bg-bg-muted"
+                  className="flex h-10 w-10 items-center justify-center rounded-md border border-border-default bg-bg-base text-text-secondary hover:bg-bg-muted focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light"
                 >
                   <ChevronRight className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -465,7 +472,6 @@ export function VisitHistoryTab() {
             <Button
               type="button"
               variant="outline"
-              size="sm"
               onClick={() => void runExport()}
               disabled={tooLong || exportFile.isPending}
               title="いまの絞り込みのまま Excel（.xlsx）で出力します"
@@ -476,7 +482,6 @@ export function VisitHistoryTab() {
             </Button>
             <Button
               type="button"
-              size="sm"
               onClick={() => setPrintOpen(true)}
               disabled={tooLong}
               data-testid="history-print-button"
@@ -487,12 +492,34 @@ export function VisitHistoryTab() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* 探す欄は左端・患者様は右の選択 1 つで選ぶ (PO 12/5)。 */}
+            <SearchInput
+              // 待ちと 2 文字の決まりは上の text の effect が持つので、ここではすぐ流す。
+              debounceMs={0}
+              aria-label="打刻履歴を検索"
+              placeholder="スタッフ名で検索"
+              // BE の `staff_q` は 100 字まで（超えると 422 で一覧ごと読めなくなる）。
+              maxLength={SEARCH_MAX_LEN}
+              value={text}
+              onChange={(v) => {
+                setText(v);
+                // 空にしたら待たずに一覧を戻す (× でも消してでも・2 文字の決まりは空に効かない)。
+                if (v.trim() === '' && appliedQ.current !== '') {
+                  setFilter((prev) => ({ ...prev, staffQ: '' }));
+                  setPage(0);
+                }
+              }}
+              className="max-w-xs"
+            />
+
             <PatientCombobox
               value={filter.patientId}
               onChange={(id) => patch({ patientId: id })}
               includeInactive
+              clearable
+              clearLabel="患者: すべて"
               placeholder="患者: すべて"
-              className="h-8 w-56 text-[13px]"
+              className="w-56 px-3 font-normal"
             />
 
             <select
@@ -539,23 +566,6 @@ export function VisitHistoryTab() {
                 </option>
               ))}
             </select>
-
-            <div className="relative min-w-[220px] flex-1">
-              <Search
-                aria-hidden="true"
-                className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted"
-              />
-              <Input
-                type="search"
-                aria-label="打刻履歴を検索"
-                placeholder="患者名・看護師名で検索"
-                className="h-8 pl-8 text-[13px]"
-                // BE の `q` は 100 字まで（超えると 422 で一覧ごと読めなくなる）。
-                maxLength={SEARCH_MAX_LEN}
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-              />
-            </div>
 
             {/* 並び */}
             <div role="group" aria-label="並び" className={segCls}>

@@ -1242,10 +1242,13 @@ async def test_list_filters_by_office_id(client, db, audio_dir, staff_user, admi
 
 
 @pytest.mark.asyncio
-async def test_list_q_matches_patient_staff_summary_and_transcript(
+async def test_list_q_matches_staff_summary_and_transcript_not_patient(
     client, db, audio_dir, staff_user, admin_user
 ) -> None:
-    """q は 患者名 / スタッフ名 / summary_text / transcript の部分一致 (ilike)."""
+    """q は スタッフ名 / summary_text / transcript の部分一致 (ilike)。
+
+    患者様は画面の患者の選択 (patient_id) で選ぶので、患者名には当てない (PO 2026-12-05)。
+    """
     staff, user = staff_user  # name = "録音 花子"
     patient = await _make_patient(db, "VR-Q")  # name = "利用者VR-Q"
     visit = await _make_visit(db, patient.id, staff.id)
@@ -1264,8 +1267,14 @@ async def test_list_q_matches_patient_staff_summary_and_transcript(
         assert body["total"] == len(body["items"])
         return sorted(i["id"] for i in body["items"])
 
-    # 患者名 → 紐付いた 1 件だけ。
-    assert await _ids(admin_user, "利用者VR-Q") == [linked["id"]]
+    # 患者名には当てない (患者様は patient_id で選ぶ)。
+    assert await _ids(admin_user, "利用者VR-Q") == []
+    res = await client.get(
+        "/api/v1/visit-recordings",
+        headers=_bearer(admin_user),
+        params={"patient_id": str(patient.id)},
+    )
+    assert [i["id"] for i in res.json()["items"]] == [linked["id"]]
     # スタッフ名 → 録音者が同じなので 2 件とも。
     assert await _ids(admin_user, "花子") == sorted([linked["id"], unlinked["id"]])
     # 要約 / 文字起こし。
@@ -1285,6 +1294,66 @@ async def test_list_q_matches_patient_staff_summary_and_transcript(
     assert await _ids(user, "他人 太郎") == []
     assert await _ids(user, "太郎") == []
     assert len(await _ids(admin_user, "太郎")) == 1
+    await db.rollback()
+
+
+@pytest.mark.asyncio
+async def test_list_q_ignores_kana_width_spaces_and_case(client, db, admin_user) -> None:
+    """q は画面のほかの探す欄と同じく、かなの違いを気にしない (レビュー M-3)。
+
+    スタッフ名はそろえて比べ、要約・文字起こしは探す文字の形を広げて ILIKE で当てる。
+    """
+    yamada = Staff(name="ヤマダ ハナコ")
+    smith = Staff(name="Smith ｼﾞｮﾝ")
+    db.add_all([yamada, smith])
+    await db.commit()
+    await db.refresh(yamada)
+    await db.refresh(smith)
+    by_yamada = await _seed_recording(db, yamada.id)
+    by_smith = await _seed_recording(db, smith.id)
+    kana_summary = await _seed_recording(
+        db, smith.id, summary_text="ジョクソウの処置", transcript="ほうたいを交換"
+    )
+
+    async def _ids(q: str) -> list[str]:
+        res = await client.get(
+            "/api/v1/visit-recordings", headers=_bearer(admin_user), params={"q": q}
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["total"] == len(body["items"])
+        return sorted(i["id"] for i in body["items"])
+
+    # スタッフ名: ひらがな・空白なし・半角カナ・全角英字・大文字小文字。
+    assert await _ids("やまだはなこ") == [str(by_yamada.id)]
+    assert await _ids("ﾔﾏﾀﾞ") == [str(by_yamada.id)]
+    assert await _ids("じょん") == sorted([str(by_smith.id), str(kana_summary.id)])
+    assert await _ids("ＳＭＩＴＨ") == sorted([str(by_smith.id), str(kana_summary.id)])
+    # 要約 (カタカナ) にひらがなで・文字起こし (ひらがな) にカタカナで当たる。
+    assert await _ids("じょくそう") == [str(kana_summary.id)]
+    assert await _ids("ホウタイ") == [str(kana_summary.id)]
+    assert await _ids("ｼﾞｮｸｿｳ") == [str(kana_summary.id)]
+    assert await _ids("当たらない") == []
+    await db.rollback()
+
+
+@pytest.mark.asyncio
+async def test_list_q_whitespace_only_does_not_filter(client, db, admin_user) -> None:
+    """空白だけの q (全角の空白も) は絞り込まない (前と同じ)。"""
+    staff = Staff(name="空白 確認")
+    db.add(staff)
+    await db.commit()
+    await db.refresh(staff)
+    first = await _seed_recording(db, staff.id)
+    second = await _seed_recording(db, staff.id, summary_text="別の要約")
+
+    for q in ("  ", "　　"):
+        res = await client.get(
+            "/api/v1/visit-recordings", headers=_bearer(admin_user), params={"q": q}
+        )
+        assert res.status_code == 200, res.text
+        ids = {i["id"] for i in res.json()["items"]}
+        assert {str(first.id), str(second.id)} <= ids
     await db.rollback()
 
 

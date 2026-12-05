@@ -48,6 +48,31 @@ vi.mock('@/components/master/StaffCombobox', () => ({
   ),
 }));
 
+// PatientCombobox も同じく差し替え (外せる・休止中も出すかを属性で見せる)
+vi.mock('@/components/master/PatientCombobox', () => ({
+  PatientCombobox: ({
+    value,
+    onChange,
+    clearable,
+    includeInactive,
+  }: {
+    value: string;
+    onChange: (id: string) => void;
+    clearable?: boolean;
+    includeInactive?: boolean;
+  }) => (
+    <button
+      type="button"
+      data-value={value}
+      data-clearable={clearable ? 'yes' : 'no'}
+      data-include-inactive={includeInactive ? 'yes' : 'no'}
+      onClick={() => onChange('patient-1')}
+    >
+      __pick-patient__
+    </button>
+  ),
+}));
+
 vi.mock('@/lib/queries/staff', () => ({
   useStaffList: () => ({
     data: [
@@ -218,6 +243,18 @@ describe('AdminPendingRequestsPage — 休みの行', () => {
     fireEvent.click(screen.getByRole('button', { name: '__pick-staff__' }));
     const main = listCalls.filter((p) => p.limit !== 1);
     expect(main[main.length - 1]).toMatchObject({ target_staff_id: 'staff-1' });
+  });
+
+  it('患者様の絞り込みは ID を打つ欄でなく PatientCombobox (外せる)、選ぶと target_patient_id で読み直す', () => {
+    render(<AdminPendingRequestsPage />);
+    expect(screen.queryByLabelText('対象患者 ID')).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('対象患者 ID (UUID)')).not.toBeInTheDocument();
+    const picker = screen.getByRole('button', { name: '__pick-patient__' });
+    expect(picker.getAttribute('data-clearable')).toBe('yes');
+    expect(picker.getAttribute('data-include-inactive')).toBe('yes');
+    fireEvent.click(picker);
+    const main = listCalls.filter((p) => p.limit !== 1);
+    expect(main[main.length - 1]).toMatchObject({ target_patient_id: 'patient-1' });
   });
 
   it('承認したら休みのデータを読み直し、成功のトーストを出す (元に戻すは無い)', () => {

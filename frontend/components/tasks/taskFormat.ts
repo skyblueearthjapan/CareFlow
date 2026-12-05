@@ -6,6 +6,7 @@
 import { ApiError } from '@/lib/api-client';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
 import type { PatientTaskRead, TaskVisitBrief } from '@/lib/schemas/patient-task';
+import { matchesSearchText, normalizeForSearch } from '@/lib/search-normalize';
 
 const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'] as const;
 
@@ -137,17 +138,8 @@ export function taskActionErrorMessage(err: unknown): string {
   return apiErrorMessage(err);
 }
 
-/**
- * 一覧で探すための形にそろえる：全角／半角をそろえ、空白を除き、
- * ひらがなをカタカナにする (ふりがなはカタカナで入っているため)。
- */
-export function normalizeForTaskSearch(text: string): string {
-  return text
-    .normalize('NFKC')
-    .replace(/\s+/g, '')
-    .replace(/[ぁ-ゖゝゞ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 0x60))
-    .toLowerCase();
-}
+/** 一覧で探すための形 (`lib/search-normalize` の `normalizeForSearch` と同じ)。 */
+export const normalizeForTaskSearch = normalizeForSearch;
 
 /**
  * 探す文字が、患者様の名前・ふりがな・やることの名前・伝言の中身のどれかに入っているか。
@@ -160,9 +152,5 @@ export function matchesTaskSearch(
   >,
   query: string,
 ): boolean {
-  const q = normalizeForTaskSearch(query);
-  if (!q) return true;
-  return [t.patient_name, t.patient_kana, taskTitle(t), t.memo].some(
-    (v) => !!v && normalizeForTaskSearch(v).includes(q),
-  );
+  return matchesSearchText(query, [t.patient_name, t.patient_kana, taskTitle(t), t.memo]);
 }

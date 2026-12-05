@@ -87,6 +87,7 @@ from app.schemas.visit_recording import (
 from app.services.checkin.judge import JST
 from app.services.voice.jobs import reap_stale_jobs_standalone, run_transcribe_job
 from app.services.voice.record_report_html import render_visit_record_html
+from app.utils.search_text import normalize_for_search, search_variants
 
 logger = logging.getLogger(__name__)
 
@@ -701,22 +702,29 @@ async def list_visit_recordings(
         conditions.append(VisitRecording.recorded_at >= _jst_day_start_utc(from_))
     if to is not None:
         conditions.append(VisitRecording.recorded_at < _jst_day_start_utc(to + timedelta(days=1)))
-    if q:
-        # 画面の検索窓は 1 本しか無いので、人が打ちそうな 4 つを同時に見る:
-        # 患者名・スタッフ名・要約・文字起こし全文。名前は別テーブルなので
-        # join ではなく ``IN (subquery)`` にする — join を足すと ``total`` の
-        # count で行が増える (1 録音が複数行に化ける) 事故が起きる。
-        pattern = f"%{q}%"
-        conditions.append(
-            or_(
-                VisitRecording.summary_text.ilike(pattern),
-                VisitRecording.transcript.ilike(pattern),
-                VisitRecording.patient_id.in_(
-                    select(Patient.id).where(Patient.name.ilike(pattern))
-                ),
-                VisitRecording.staff_id.in_(select(Staff.id).where(Staff.name.ilike(pattern))),
-            )
-        )
+    needle = normalize_for_search(q)
+    if needle:
+        # 空白だけの q は「探さない」(前と同じ)。
+        # 検索窓は スタッフ名・要約・文字起こし全文 を同時に見る。患者様は画面の
+        # 患者の選択 (``patient_id``) 1 つで選ぶので、患者名には当てない (PO 2026-12-05・
+        # search-ui-unify-design-2026-12-05 §2-5)。
+        # かなの違いは画面のほかの探す欄とそろえて気にしない (app.utils.search_text):
+        # - スタッフ名: 職員は数十名なので名前を Python で読み、同じ決まりでそろえて当てる。
+        # - 要約・文字起こし: 長い文なので列はそろえず、探す文字の形 (NFKC・空白なし・
+        #   ひらがな・カタカナ) を広げて ILIKE のどれかに当たればよいとする。
+        # スタッフ名は別テーブルなので join ではなく ``IN (...)`` にする — join を足すと
+        # ``total`` の count で行が増える (1 録音が複数行に化ける) 事故が起きる。
+        staff_ids = [
+            sid
+            for sid, name in (await db.execute(select(Staff.id, Staff.name))).all()
+            if needle in normalize_for_search(name)
+        ]
+        text_hits = [
+            col.ilike(f"%{v}%")
+            for v in search_variants(q)
+            for col in (VisitRecording.summary_text, VisitRecording.transcript)
+        ]
+        conditions.append(or_(*text_hits, VisitRecording.staff_id.in_(staff_ids)))
 
     total = int(
         await db.scalar(select(func.count()).select_from(VisitRecording).where(*conditions)) or 0

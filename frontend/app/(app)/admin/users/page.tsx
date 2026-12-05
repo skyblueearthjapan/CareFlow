@@ -15,13 +15,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
-import { KeyRound, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { KeyRound, Pencil, Plus, Trash2 } from 'lucide-react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { RakusukeNote, RakusukeTitle } from '@/components/brand/Rakusuke';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
+import { matchesSearchText } from '@/lib/search-normalize';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   useAdminUsers,
@@ -68,11 +69,12 @@ export default function AdminUsersPage() {
     null,
   );
 
+  // 探す文字は画面の側で当てる (かなの違いを気にしない・ほかの一覧とそろえる)。
+  // ユーザーは多くても数十名なので、上限 (500) まで 1 回で読んでから絞る。
   const { data, isLoading, isError, error } = useAdminUsers({
     role: roleFilter === 'all' ? undefined : roleFilter,
-    q: search || undefined,
     includeDeleted,
-    limit: 200,
+    limit: 500,
   });
 
   const resetPw = useResetAdminUserPassword({
@@ -87,7 +89,21 @@ export default function AdminUsersPage() {
 
   const deleteUser = useDeleteAdminUser();
 
-  const rows = useMemo(() => [...(data?.items ?? [])].sort(compareAdminUsers), [data]);
+  const rows = useMemo(
+    () =>
+      (data?.items ?? [])
+        .filter((u) =>
+          matchesSearchText(search, [
+            u.display_name,
+            u.email,
+            u.username,
+            loginIdLabel(u.username),
+            u.staff_name,
+          ]),
+        )
+        .sort(compareAdminUsers),
+    [data, search],
+  );
 
   if (status === 'loading' || (status === 'authenticated' && !isAdmin)) {
     return null;
@@ -102,6 +118,11 @@ export default function AdminUsersPage() {
           subtitle={
             <>
               登録 {data?.total ?? 0} 名 / 表示 {rows.length} 名
+              {data && data.total > data.items.length ? (
+                <span className="block text-xs text-text-muted" data-testid="users-search-capped">
+                  最初の {data.items.length} 名の中から探しています
+                </span>
+              ) : null}
             </>
           }
         />
@@ -113,20 +134,16 @@ export default function AdminUsersPage() {
 
       <Card className="p-4">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="relative flex-1 min-w-[220px]">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="名前 / メール / ログインID で検索"
-              className="pl-9"
-              aria-label="検索"
-            />
-          </div>
+          <SearchInput
+            value={search}
+            onChange={setSearch}
+            placeholder="名前・メール・ログインIDで検索"
+            aria-label="検索"
+          />
           <select
             value={roleFilter}
             onChange={(e) => setRoleFilter(e.target.value as RoleFilter)}
-            className="h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm text-text-primary"
+            className="h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light"
             aria-label="ロールフィルタ"
           >
             <option value="all">ロール (すべて)</option>

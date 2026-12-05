@@ -27,6 +27,7 @@ import { useSession } from 'next-auth/react';
 
 import { fetcher } from '@/lib/api/fetcher';
 import { invalidateScheduleAll } from '@/lib/queries/invalidateSchedule';
+import { matchesSearchText, normalizeForSearch } from '@/lib/search-normalize';
 import {
   normalizePatientInsurance,
   normalizePatientStatus,
@@ -255,7 +256,8 @@ export function usePatients(
 
   const page = Math.max(1, params.page ?? 1);
   const limit = Math.max(1, params.limit ?? 20);
-  const search = params.search?.trim().toLowerCase() ?? '';
+  // かなの違い (ひらがな／カタカナ・全角／半角・空白) を気にせず当てる。
+  const search = normalizeForSearch(params.search ?? '');
   const insurance = params.insurance ?? '';
   const statusFilter = params.status && params.status !== 'all' ? params.status : '';
   const sort = params.sort ?? 'code';
@@ -288,9 +290,7 @@ export function usePatients(
           const norm = normalizePatientInsurance(p.insurance as string | null | undefined);
           if (norm !== insurance) return false;
         }
-        if (!search) return true;
-        const hay = `${p.name ?? ''} ${p.kana ?? ''} ${p.code ?? ''}`.toLowerCase();
-        return hay.includes(search);
+        return matchesSearchText(search, [p.name, p.kana, p.code]);
       });
       // ステータス別件数 (タブのバッジ用)。検索・保険区分の適用後に数える =
       // バッジの数字と切替後の表示件数が常に一致する。

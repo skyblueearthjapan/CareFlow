@@ -27,6 +27,13 @@ interface PatientComboboxProps {
    * true のときはラベルに「入院中」などの状態を付けて見分けられるようにする。
    */
   includeInactive?: boolean;
+  /**
+   * 絞り込みの用途で、選んだ方を外せるようにする (× / 先頭の「すべて」/ もう一度押す → onChange(''))。
+   * 必ず選ぶ欄 (やることを足す・記録の患者様) では付けない。
+   */
+  clearable?: boolean;
+  /** 先頭の「外す」項目の文言 (既定「すべて」)。 */
+  clearLabel?: string;
 }
 
 export function PatientCombobox({
@@ -36,6 +43,8 @@ export function PatientCombobox({
   placeholder = '患者を選択',
   className,
   includeInactive = false,
+  clearable = false,
+  clearLabel,
 }: PatientComboboxProps) {
   // `limit` is the page size for the client wrapper; 500 matches the backend
   // hard cap and the wrapper's internal fetch window.
@@ -52,6 +61,8 @@ export function PatientCombobox({
           return {
             value: p.id,
             label: statusLabel ? `${base}【${statusLabel}】` : base,
+            // ふりがなでも探せるように (かなの違いは Combobox がそろえる)。
+            keywords: [p.kana, p.code].filter(Boolean).join(' '),
           };
         }),
     [data?.items, includeInactive],
@@ -62,8 +73,10 @@ export function PatientCombobox({
       options={options}
       value={value || undefined}
       onChange={(v) => onChange(v ?? '')}
+      clearable={clearable}
+      clearLabel={clearLabel}
       placeholder={isLoading ? '読み込み中…' : placeholder}
-      searchPlaceholder="氏名 / コードで検索"
+      searchPlaceholder="氏名・カナ・コードで検索"
       emptyText="患者が見つかりません"
       disabled={disabled || isLoading}
       className={className}

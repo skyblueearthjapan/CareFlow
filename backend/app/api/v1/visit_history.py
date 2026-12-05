@@ -50,6 +50,7 @@ from app.services.checkin.history import (
 from app.services.checkin.history_report_html import render_history_report_html
 from app.services.checkin.history_xlsx import build_history_xlsx
 from app.services.checkin.judge import load_thresholds
+from app.utils.search_text import normalize_for_search
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,8 @@ async def _history_query(
     ] = None,
     # 2 文字未満は絞り込みとして無意味なので無視する (422 にはしない)。
     q: Annotated[str | None, Query(max_length=100)] = None,
+    # 画面の「看護師名で検索」。q と違い患者名には当てない (q はエージェントが患者名で引く)。
+    staff_q: Annotated[str | None, Query(max_length=100)] = None,
     sort: Annotated[Literal["date", "staff", "patient"], Query()] = "date",
 ) -> _HistoryQuery:
     if from_ > to:
@@ -122,11 +125,15 @@ async def _history_query(
         staff_id=staff_id,
         state=state,
         q=q,
+        staff_q=staff_q,
     )
     if scope_staff_id is not None:
         scope_note: str | None = "自分の担当・打刻分"
-    elif any(x is not None for x in (patient_id, office_id, staff_id, state)) or (
-        q is not None and len(q.strip()) >= 2
+    elif (
+        any(x is not None for x in (patient_id, office_id, staff_id, state))
+        or len((q or "").strip()) >= 2
+        # staff_q は filter_rows と同じくそろえた後の長さで見る。
+        or len(normalize_for_search(staff_q)) >= 2
     ):
         scope_note = "画面の条件で絞り込んだ結果"
     else:

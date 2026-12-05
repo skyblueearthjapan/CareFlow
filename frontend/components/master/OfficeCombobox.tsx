@@ -50,7 +50,7 @@ export function OfficeCombobox({
       value={value || undefined}
       onChange={(v) => onChange(v ?? '')}
       placeholder={isLoading ? '読み込み中…' : placeholder}
-      searchPlaceholder="拠点名 / 住所で検索"
+      searchPlaceholder="拠点名・住所で検索"
       emptyText="拠点が見つかりません"
       disabled={disabled || isLoading}
       className={className}

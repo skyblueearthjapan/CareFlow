@@ -219,8 +219,10 @@ export interface VisitHistoryFilters {
   /** 予定の担当または実際の打刻者。 */
   staffId?: string | null;
   state?: VisitHistoryStateFilter | null;
-  /** 患者名・予定担当名・打刻者名の部分一致。2 文字未満は送らない。 */
+  /** 患者名・予定担当名・打刻者名の部分一致 (らく助エージェント用)。2 文字未満は送らない。 */
   q?: string | null;
+  /** 予定担当名・打刻者名だけの部分一致 (画面の「看護師名で検索」)。2 文字未満は送らない。 */
+  staffQ?: string | null;
   sort?: VisitHistorySort | null;
 }
 
@@ -243,7 +245,7 @@ export interface VisitHistoryReportOptions {
 /** 検索語の下限 (文字)。BE も 2 文字未満は無視するが、無駄な再取得を避けるため送らない。 */
 const SEARCH_MIN_LEN = 2;
 
-/** 絞り込み部分（from / to / patient_id / office_id / staff_id / state / q）。 */
+/** 絞り込み部分（from / to / patient_id / office_id / staff_id / state / q / staff_q）。 */
 function filterParams(f: VisitHistoryFilters): URLSearchParams {
   const qs = new URLSearchParams();
   qs.set('from', f.from);
@@ -254,6 +256,8 @@ function filterParams(f: VisitHistoryFilters): URLSearchParams {
   if (f.state) qs.set('state', f.state);
   const q = f.q?.trim() ?? '';
   if (q.length >= SEARCH_MIN_LEN) qs.set('q', q);
+  const staffQ = f.staffQ?.trim() ?? '';
+  if (staffQ.length >= SEARCH_MIN_LEN) qs.set('staff_q', staffQ);
   return qs;
 }
 
