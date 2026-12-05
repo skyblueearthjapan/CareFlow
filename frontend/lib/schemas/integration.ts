@@ -137,7 +137,10 @@ export type DiffAccepted = z.infer<typeof DiffAcceptedSchema>;
 
 export const ExpandRequestSchema = z.object({
   month: z.string().regex(/^\d{4}-\d{2}$/, 'YYYY-MM で入力してください'),
-  dryRun: z.boolean().optional(),
+  /** 任意。無ければ RPA の旗の既定（http は予定がある方を飛ばす・rpa は上書き）。 */
+  mode: z.enum(['skip_existing', 'overwrite']).optional(),
+  /** 任意。利用者の内部 ID。1 名ずつの上書きに使う。 */
+  userIds: z.array(z.string().regex(/^\d+$/)).optional(),
 });
 export type ExpandRequest = z.infer<typeof ExpandRequestSchema>;
 
@@ -248,11 +251,35 @@ export const WeekScheduleSchema = z.object({
 });
 export type WeekSchedule = z.infer<typeof WeekScheduleSchema>;
 
+/** 展開の結果の 1 名分。status は success・overwritten・exists・skipped・failed・unknown・not_attempted。 */
+export const ExpandUserSchema = z.object({
+  index: z.number().nullable().optional(),
+  name: z.string().default(''),
+  userId: z.string().nullable().optional(),
+  status: z.string(),
+  reason: z.string().nullable().optional(),
+  message: z.string().nullable().optional(),
+});
+export type ExpandUser = z.infer<typeof ExpandUserSchema>;
+
 export const ExpandStatusSchema = z.object({
   month: z.string(),
   expanded: z.boolean(),
   expandedAt: z.string().nullable().optional(),
   jobId: z.string().uuid().nullable().optional(),
+  /** 月全体の最後のジョブの状態（pending/running/completed/failed）。 */
+  jobStatus: z.string().nullable().optional(),
+  running: z.boolean().optional(),
+  runningUserIds: z.array(z.string()).optional(),
+  engine: z.string().nullable().optional(),
+  mode: z.string().nullable().optional(),
+  counts: z.record(z.number()).nullable().optional(),
+  users: z.array(ExpandUserSchema).optional(),
+  error: z.string().nullable().optional(),
+  resultUnknown: z.boolean().optional(),
+  stopped: z.boolean().optional(),
+  stopReason: z.string().nullable().optional(),
+  notVisitedCount: z.number().optional(),
 });
 export type ExpandStatus = z.infer<typeof ExpandStatusSchema>;
 

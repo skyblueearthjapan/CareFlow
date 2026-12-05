@@ -21,6 +21,7 @@ import {
 } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
 
+import { ExpandMonthPanel } from './ExpandMonthPanel';
 import { WeekDiffView } from './WeekDiffView';
 import { ReconcileReportButton } from '@/components/integrations/ReconcileReportButton';
 import { type WeeklyApplyVm, nextWeekMonday } from './useWeeklyApply';
@@ -30,7 +31,6 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
     busy,
     credentialsConfigured,
     weekStart,
-    month,
     label,
     sheetId,
     summary,
@@ -44,8 +44,6 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
     monthGroups,
     monthExpanded,
     setWeekStart,
-    expandStatus,
-    expand,
     diffLocal,
     apply,
     itemsQuery,
@@ -53,11 +51,9 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
     items,
     total,
     unresolved,
-    isExpanded,
     looksUnexpanded,
     resetDiff,
     shiftWeek,
-    runExpand,
     runDiff,
     runApply,
   } = vm;
@@ -101,42 +97,8 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
       {/* ステップ ①〜④ (週セレクタの直下・モニターの見える範囲に集約) */}
       <div className="space-y-2">
         {/* ① 展開 */}
-        <Step no="01" title={`スケジュール展開（月: ${month}）`}>
-          <div className="flex flex-wrap items-center gap-2">
-            {expandStatus.isLoading ? (
-              <span className="text-xs text-text-muted">確認中…</span>
-            ) : expandStatus.isError ? (
-              // 破壊的操作の安全弁: 展開状況が確認できない時は操作をブロックする。
-              <span className="text-xs text-error">
-                展開状況を確認できませんでした。ページを再読み込みしてください。
-              </span>
-            ) : isExpanded ? (
-              <>
-                <span className="inline-flex items-center gap-1 rounded bg-success-bg px-2 py-1 text-xs font-medium text-success">
-                  ✓ 展開済み
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setConfirm('reexpand')}
-                  disabled={busy || expand.isPending}
-                  className="text-xs text-text-muted underline hover:text-error disabled:opacity-50"
-                >
-                  再展開（上書き・取り消し用）
-                </button>
-              </>
-            ) : (
-              <Button
-                size="sm"
-                onClick={() => setConfirm('expand')}
-                disabled={!credentialsConfigured || busy || expand.isPending}
-              >
-                展開する
-              </Button>
-            )}
-            <span className="text-xs text-text-muted">
-              月1回のみ。カイポケに月間の予定枠を作成します（既存は上書き）。
-            </span>
-          </div>
+        <Step no="01" title="スケジュール展開（月を選ぶ）">
+          <ExpandMonthPanel busy={busy} credentialsConfigured={credentialsConfigured} />
         </Step>
 
         {/* ② 差分計算 */}
@@ -336,8 +298,6 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {confirm === 'expand' && 'この月を展開しますか？'}
-              {confirm === 'reexpand' && '再展開しますか？（上書き注意）'}
               {confirm === 'real' &&
                 (confirmGroup
                   ? `${confirmGroup.label}を本番反映しますか？`
@@ -348,20 +308,6 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
                   : 'dry-run で確認しますか？')}
             </DialogTitle>
             <DialogDescription className="space-y-2">
-              {(confirm === 'expand' || confirm === 'reexpand') && (
-                <>
-                  <span className="block">
-                    対象月: <span className="font-medium text-text-primary">{month}</span>
-                  </span>
-                  <span className="block text-error">
-                    ⚠️ 展開はカイポケに月間の予定枠を作成します。
-                    {confirm === 'reexpand'
-                      ? 'この月は既に展開済みです。再展開すると、これまでにカイポケへ入力・反映した予定がすべて上書き（消去）されます。取り消し/リセット目的の時だけ実行してください。'
-                      : '既にカイポケに手入力した予定がある場合は上書きされます。この月で初めての反映であることを確認してください。'}
-                  </span>
-                  <span className="block text-text-muted">所要時間: 約15〜20分</span>
-                </>
-              )}
               {(confirm === 'real' || confirm === 'dry') && (
                 <>
                   <span className="block">
@@ -400,14 +346,11 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
             </Button>
             <Button
               variant={confirm === 'dry' ? 'default' : 'destructive'}
-              disabled={apply.isPending || expand.isPending}
+              disabled={apply.isPending}
               onClick={() => {
-                if (confirm === 'expand' || confirm === 'reexpand') void runExpand();
-                else void runApply(confirm === 'dry', confirmMonth);
+                void runApply(confirm === 'dry', confirmMonth);
               }}
             >
-              {confirm === 'expand' && '展開する'}
-              {confirm === 'reexpand' && '上書きして再展開する'}
               {confirm === 'real' && '本番反映する'}
               {confirm === 'dry' && 'dry-run を実行'}
             </Button>

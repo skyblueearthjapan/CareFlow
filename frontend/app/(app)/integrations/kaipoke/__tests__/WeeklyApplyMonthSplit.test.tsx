@@ -6,6 +6,10 @@ import type { CorrectionItem } from '@/lib/schemas/integration';
 vi.mock('@/components/integrations/ReconcileReportButton', () => ({
   ReconcileReportButton: () => null,
 }));
+// ① 月の展開は自前で問い合わせる。ここでは ④ だけを見る。
+vi.mock('../_components/ExpandMonthPanel', () => ({
+  ExpandMonthPanel: () => null,
+}));
 
 import { WeeklyApplyControls } from '../_components/WeeklyApplyControls';
 import {
@@ -131,7 +135,6 @@ function vmStub(overrides: Partial<WeeklyApplyVm>): WeeklyApplyVm {
     monthExpanded: () => true,
     setWeekStart: vi.fn(),
     expandStatus: { data: { expanded: true }, isLoading: false },
-    expand: mutation,
     diffLocal: mutation,
     apply: mutation,
     schedule: { data: { rows: [] }, isLoading: false },
@@ -144,7 +147,6 @@ function vmStub(overrides: Partial<WeeklyApplyVm>): WeeklyApplyVm {
     looksUnexpanded: false,
     resetDiff: vi.fn(),
     shiftWeek: vi.fn(),
-    runExpand: vi.fn(),
     runDiff: vi.fn(),
     runApply: vi.fn(),
     ...overrides,

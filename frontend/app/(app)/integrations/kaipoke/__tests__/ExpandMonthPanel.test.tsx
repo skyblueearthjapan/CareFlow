@@ -1,0 +1,180 @@
+/**
+ * 月の展開 (12/5)：月の選びは来月〜＋3 か月・確認の文言・結果の数と一覧・
+ * 予定があるので飛ばした方の［上書きして展開］(mode overwrite・userIds)。
+ */
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+
+import type { ExpandStatus } from '@/lib/schemas/integration';
+
+import {
+  expandReasonText,
+  expandableMonths,
+  groupExpandUsers,
+  monthLabel,
+} from '../_components/expandMonth';
+
+const { state } = vi.hoisted(() => ({
+  state: {
+    data: undefined as ExpandStatus | undefined,
+    mutateAsync: vi.fn(),
+    refetch: vi.fn(),
+  },
+}));
+
+vi.mock('@/lib/queries/integrations', () => ({
+  useExpandStatus: () => ({
+    data: state.data,
+    isLoading: false,
+    isError: false,
+    refetch: state.refetch,
+  }),
+  useStartExpand: () => ({ mutateAsync: state.mutateAsync, isPending: false }),
+}));
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+
+import { ExpandMonthPanel } from '../_components/ExpandMonthPanel';
+
+describe('expandMonth の部品', () => {
+  it('選べる月は JST の来月〜＋3 か月', () => {
+    // 2026-12-31 15:30 UTC = 2027-01-01 00:30 JST
+    expect(expandableMonths(new Date(Date.UTC(2026, 11, 31, 15, 30)))).toEqual([
+      '2027-02',
+      '2027-03',
+      '2027-04',
+    ]);
+    expect(expandableMonths(new Date(Date.UTC(2026, 11, 5, 1)))).toEqual([
+      '2027-01',
+      '2027-02',
+      '2027-03',
+    ]);
+    expect(monthLabel('2027-01')).toBe('2027 年 1 月');
+  });
+
+  it('理由はふつうの言葉・知らない status は失敗', () => {
+    expect(expandReasonText({ status: 'exists', reason: 'rows_present' })).toContain(
+      '予定がもうカイポケにある',
+    );
+    expect(expandReasonText({ status: 'unknown', reason: 'write_unverified' })).toContain(
+      '確かめてください',
+    );
+    const groups = groupExpandUsers([
+      { name: 'A', status: 'error' },
+      { name: 'B', status: 'success' },
+    ]);
+    expect(groups.map((g) => g.status)).toEqual(['success', 'failed']);
+  });
+});
+
+const RESULT: ExpandStatus = {
+  month: '2027-01',
+  expanded: true,
+  jobStatus: 'completed',
+  running: false,
+  runningUserIds: [],
+  engine: 'http',
+  mode: 'skip_existing',
+  counts: {
+    success: 1,
+    overwritten: 0,
+    exists: 1,
+    skipped: 1,
+    failed: 0,
+    unknown: 0,
+    not_attempted: 0,
+  },
+  users: [
+    { index: 1, name: '山田', userId: '101', status: 'success' },
+    { index: 2, name: '佐藤', userId: '102', status: 'exists', reason: 'rows_present' },
+    { index: 3, name: '鈴木', userId: '103', status: 'skipped', reason: 'no_pattern' },
+  ],
+};
+
+describe('ExpandMonthPanel', () => {
+  beforeEach(() => {
+    state.data = undefined;
+    state.mutateAsync = vi.fn().mockResolvedValue({ jobId: 'x', status: 'running' });
+  });
+
+  it('月の選びは 3 つだけで、いまの月は無い', () => {
+    state.data = { month: 'x', expanded: false };
+    render(<ExpandMonthPanel busy={false} credentialsConfigured />);
+    const options = within(screen.getByLabelText('展開する月')).getAllByRole('option');
+    const months = expandableMonths();
+    expect(options.map((o) => (o as HTMLOptionElement).value)).toEqual(months);
+  });
+
+  it('展開の確認で、試しの段が無いことを書き、選んだ月を送る', async () => {
+    state.data = { month: 'x', expanded: false };
+    const user = userEvent.setup();
+    render(<ExpandMonthPanel busy={false} credentialsConfigured />);
+    const months = expandableMonths();
+    await user.selectOptions(screen.getByLabelText('展開する月'), months[2] as string);
+    await user.click(screen.getByRole('button', { name: 'この月を展開する' }));
+    expect(
+      screen.getByText('展開には試しの段がありません。押すとすぐカイポケに書きます。'),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '展開する' }));
+    expect(state.mutateAsync).toHaveBeenCalledWith({ month: months[2] });
+  });
+
+  it('走っている間は押せず、読み直しの表示を出す', () => {
+    state.data = { month: 'x', expanded: true, jobStatus: 'running', running: true };
+    render(<ExpandMonthPanel busy={false} credentialsConfigured />);
+    expect(screen.getByRole('status')).toHaveTextContent('展開しています');
+    expect(screen.queryByRole('button', { name: 'この月を展開する' })).not.toBeInTheDocument();
+  });
+
+  it('結果の数と一覧を出し、飛ばした方だけ上書きでき、mode overwrite と userIds を送る', async () => {
+    state.data = RESULT;
+    const user = userEvent.setup();
+    render(<ExpandMonthPanel busy={false} credentialsConfigured />);
+    const counts = screen.getByTestId('expand-counts');
+    expect(counts).toHaveTextContent('予定があるので飛ばした1');
+    expect(counts).toHaveTextContent('パターンなし1');
+    expect(screen.getByText('予定があるので飛ばした（1 名）')).toBeInTheDocument();
+    expect(screen.getByText('週間パターンが無いため、送っていません')).toBeInTheDocument();
+
+    const buttons = screen.getAllByRole('button', { name: '上書きして展開' });
+    expect(buttons).toHaveLength(1);
+    await user.click(buttons[0] as HTMLElement);
+    expect(screen.getByText('佐藤 様だけ上書きして展開しますか？')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '上書きして展開する' }));
+    expect(state.mutateAsync).toHaveBeenCalledWith({
+      month: expandableMonths()[0],
+      mode: 'overwrite',
+      userIds: ['102'],
+    });
+  });
+
+  it('1 名の上書きが走っている方は「上書きしています」', () => {
+    state.data = { ...RESULT, running: true, runningUserIds: ['102'] };
+    render(<ExpandMonthPanel busy={false} credentialsConfigured />);
+    expect(screen.getByText('上書きしています…')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '上書きして展開' })).not.toBeInTheDocument();
+  });
+
+  it('ロボット (rpa) の結果も一覧を出す (内部 ID が無いので上書きのボタンは無い)', () => {
+    state.data = {
+      ...RESULT,
+      engine: 'rpa',
+      users: [
+        { index: 1, name: '山田', status: 'overwritten' },
+        { index: 2, name: '佐藤', status: 'failed' },
+      ],
+      counts: { success: 0, overwritten: 1, failed: 1 },
+    };
+    render(<ExpandMonthPanel busy={false} credentialsConfigured />);
+    expect(screen.getByText('（ロボットで展開）')).toBeInTheDocument();
+    expect(screen.getByText('上書き（1 名）')).toBeInTheDocument();
+    expect(screen.getByText('失敗（1 名）')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '上書きして展開' })).not.toBeInTheDocument();
+  });
+
+  it('失敗したときは理由を出す', () => {
+    state.data = { month: 'x', expanded: false, jobStatus: 'failed', error: 'ログインできません' };
+    render(<ExpandMonthPanel busy={false} credentialsConfigured />);
+    expect(screen.getByText(/展開が止まりました：ログインできません/)).toBeInTheDocument();
+  });
+});
