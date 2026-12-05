@@ -1298,6 +1298,46 @@ async def test_list_q_matches_staff_summary_and_transcript_not_patient(
 
 
 @pytest.mark.asyncio
+async def test_list_q_ignores_kana_width_spaces_and_case(client, db, admin_user) -> None:
+    """q は画面のほかの探す欄と同じく、かなの違いを気にしない (レビュー M-3)。
+
+    スタッフ名はそろえて比べ、要約・文字起こしは探す文字の形を広げて ILIKE で当てる。
+    """
+    yamada = Staff(name="ヤマダ ハナコ")
+    smith = Staff(name="Smith ｼﾞｮﾝ")
+    db.add_all([yamada, smith])
+    await db.commit()
+    await db.refresh(yamada)
+    await db.refresh(smith)
+    by_yamada = await _seed_recording(db, yamada.id)
+    by_smith = await _seed_recording(db, smith.id)
+    kana_summary = await _seed_recording(
+        db, smith.id, summary_text="ジョクソウの処置", transcript="ほうたいを交換"
+    )
+
+    async def _ids(q: str) -> list[str]:
+        res = await client.get(
+            "/api/v1/visit-recordings", headers=_bearer(admin_user), params={"q": q}
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["total"] == len(body["items"])
+        return sorted(i["id"] for i in body["items"])
+
+    # スタッフ名: ひらがな・空白なし・半角カナ・全角英字・大文字小文字。
+    assert await _ids("やまだはなこ") == [str(by_yamada.id)]
+    assert await _ids("ﾔﾏﾀﾞ") == [str(by_yamada.id)]
+    assert await _ids("じょん") == sorted([str(by_smith.id), str(kana_summary.id)])
+    assert await _ids("ＳＭＩＴＨ") == sorted([str(by_smith.id), str(kana_summary.id)])
+    # 要約 (カタカナ) にひらがなで・文字起こし (ひらがな) にカタカナで当たる。
+    assert await _ids("じょくそう") == [str(kana_summary.id)]
+    assert await _ids("ホウタイ") == [str(kana_summary.id)]
+    assert await _ids("ｼﾞｮｸｿｳ") == [str(kana_summary.id)]
+    assert await _ids("当たらない") == []
+    await db.rollback()
+
+
+@pytest.mark.asyncio
 async def test_list_q_requires_two_characters(client, db, audio_dir, staff_user) -> None:
     """1 文字の q は 422 (全文にほぼ必ず当たり、絞り込みにならない)."""
     _staff, user = staff_user

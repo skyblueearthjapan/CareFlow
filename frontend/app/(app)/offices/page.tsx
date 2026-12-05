@@ -10,6 +10,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { SearchInput } from '@/components/ui/search-input';
 import { useOffices } from '@/lib/queries/offices';
+import { matchesSearchText } from '@/lib/search-normalize';
 
 const PAGE_SIZE = 20;
 
@@ -17,7 +18,13 @@ export default function OfficesPage() {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
 
-  const { offices, isLoading, isError, error } = useOffices({ search });
+  // 探す文字は画面の側で当てる (かなの違いを気にしない・住所にも当てる)。拠点は数件なので
+  // 上限 (500) まで 1 回で読んでから絞る。
+  const { offices: allOffices, isLoading, isError, error } = useOffices({ limit: 500 });
+  const offices = useMemo(
+    () => allOffices.filter((o) => matchesSearchText(search, [o.name, o.code, o.address])),
+    [allOffices, search],
+  );
 
   const totalPages = Math.max(1, Math.ceil(offices.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);

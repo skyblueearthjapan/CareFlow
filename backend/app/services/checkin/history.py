@@ -43,6 +43,7 @@ from app.services.checkin.actuals import (
     stay_minutes,
 )
 from app.services.checkin.monitor import visit_staff_id_set
+from app.utils.search_text import matches_search_text, normalize_for_search
 
 JST = ZoneInfo("Asia/Tokyo")
 
@@ -505,16 +506,18 @@ def filter_rows(
     ``scope_staff_id`` は staff ロールの可視範囲 (自分が担当集合に入る訪問・主担当が
     空で自分がコース担当の訪問・自分が打刻した訪問)。``staff_id`` は画面の絞り込み (予定の担当 **または** 実際の
     打刻者が一致)。``q`` は 患者名・予定の担当・打刻者の名前に当てる (らく助エージェントが
-    q=患者名 で引く)。``staff_q`` は 予定の担当・打刻者の名前だけに当てる (画面の
-    「看護師名で検索」)。どちらも 2 文字未満なら無視する。
+    q=患者名 で引く・当て方は前のまま)。``staff_q`` は 予定の担当・打刻者の名前だけに
+    当て (画面の「スタッフ名で検索」)、画面のほかの探す欄と同じく、かなの違い (ひらがな／
+    カタカナ・全角／半角・空白・大文字／小文字) を気にしない (:mod:`app.utils.search_text`)。
+    どちらも 2 文字未満なら無視する。
     """
 
-    def _needle(text: str | None) -> str:
-        n = (text or "").strip().casefold()
-        return n if len(n) >= 2 else ""
-
-    needle = _needle(q)
-    staff_needle = _needle(staff_q)
+    needle = (q or "").strip().casefold()
+    if len(needle) < 2:
+        needle = ""
+    staff_needle = normalize_for_search(staff_q)
+    if len(staff_needle) < 2:
+        staff_needle = ""
 
     def keep(r: HistoryRow) -> bool:
         if scope_staff_id is not None and scope_staff_id not in r.related_staff_ids:
@@ -542,9 +545,8 @@ def filter_rows(
             for name in (r.patient_name, r.planned_staff_name, r.actual_staff_name)
         ):
             return False
-        if staff_needle and not any(
-            staff_needle in (name or "").casefold()
-            for name in (r.planned_staff_name, r.actual_staff_name)
+        if staff_needle and not matches_search_text(
+            staff_needle, (r.planned_staff_name, r.actual_staff_name)
         ):
             return False
         return True

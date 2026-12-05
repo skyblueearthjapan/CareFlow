@@ -22,6 +22,7 @@ import { RakusukeNote, RakusukeTitle } from '@/components/brand/Rakusuke';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { SearchInput } from '@/components/ui/search-input';
+import { matchesSearchText } from '@/lib/search-normalize';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   useAdminUsers,
@@ -68,11 +69,12 @@ export default function AdminUsersPage() {
     null,
   );
 
+  // 探す文字は画面の側で当てる (かなの違いを気にしない・ほかの一覧とそろえる)。
+  // ユーザーは多くても数十名なので、上限 (500) まで 1 回で読んでから絞る。
   const { data, isLoading, isError, error } = useAdminUsers({
     role: roleFilter === 'all' ? undefined : roleFilter,
-    q: search || undefined,
     includeDeleted,
-    limit: 200,
+    limit: 500,
   });
 
   const resetPw = useResetAdminUserPassword({
@@ -87,7 +89,21 @@ export default function AdminUsersPage() {
 
   const deleteUser = useDeleteAdminUser();
 
-  const rows = useMemo(() => [...(data?.items ?? [])].sort(compareAdminUsers), [data]);
+  const rows = useMemo(
+    () =>
+      (data?.items ?? [])
+        .filter((u) =>
+          matchesSearchText(search, [
+            u.display_name,
+            u.email,
+            u.username,
+            loginIdLabel(u.username),
+            u.staff_name,
+          ]),
+        )
+        .sort(compareAdminUsers),
+    [data, search],
+  );
 
   if (status === 'loading' || (status === 'authenticated' && !isAdmin)) {
     return null;

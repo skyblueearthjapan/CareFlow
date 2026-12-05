@@ -590,6 +590,9 @@ async def test_filters_and_sort(client, db) -> None:
     assert await names(staff_q="上") == ["伊藤 三", "佐藤 一", "加藤 二"]
     # q と staff_q は両方満たす行だけ。
     assert await names(q="加藤", staff_q="上田") == ["加藤 二"]
+    # staff_q は空白を気にしない (「上田看護」でも「上田 看護」に当たる)。
+    assert await names(staff_q="上田看護") == ["伊藤 三", "加藤 二"]
+    assert await names(staff_q="上田　看護") == ["伊藤 三", "加藤 二"]
 
     res = await client.get(URL, headers=headers, params={**_range(), "state": "bogus"})
     assert res.status_code == 422
@@ -833,6 +836,78 @@ async def _seed_export(db) -> None:
         end=time(12, 0),
     )
     await _visit(db, await _patient(db, "VH-X3", "これから"), nurse, _tomorrow())
+
+
+async def test_staff_q_ignores_kana_width_and_case(client, db) -> None:
+    """staff_q は画面のほかの探す欄と同じく、かなの違いを気にしない (レビュー M-3)。
+
+    q (エージェントが患者名で引く) の当て方は変えない。
+    """
+    admin = await _admin(db)
+    yamada = await _staff(db, "ヤマダ ハナコ")
+    smith = await _staff(db, "Smith ｼﾞｮﾝ")
+    day = _yesterday()
+    v1 = await _visit(db, await _patient(db, "VH-K1", "患者 一"), yamada, day, start=time(9, 0))
+    await _checkin(db, v1, yamada, "arrival", time(9, 0))
+    await _visit(db, await _patient(db, "VH-K2", "患者 二"), smith, day, start=time(10, 0))
+    headers = _bearer(admin)
+
+    async def names(**params: str) -> list[str]:
+        res = await client.get(URL, headers=headers, params={**_range(), **params})
+        assert res.status_code == 200, res.text
+        return [i["patient_name"] for i in res.json()["items"]]
+
+    # ひらがな・空白なしでカタカナの名前に当たる。
+    assert await names(staff_q="やまだはなこ") == ["患者 一"]
+    assert await names(staff_q="ﾔﾏﾀﾞ") == ["患者 一"]
+    # 半角カナ・英字の大文字小文字・全角英字。
+    assert await names(staff_q="じょん") == ["患者 二"]
+    assert await names(staff_q="ＳＭＩＴＨ") == ["患者 二"]
+    # そろえた後で 2 文字未満は無視 (全件)。
+    assert await names(staff_q=" や ") == ["患者 一", "患者 二"]
+    # q は前のまま (かなをそろえない)。
+    assert await names(q="やまだ") == []
+    assert await names(q="ヤマダ") == ["患者 一"]
+    await db.rollback()
+
+
+async def test_export_and_report_follow_staff_q(client, db) -> None:
+    """Excel・A4 も画面の staff_q と同じ条件で出す (患者名には当てない・かなをそろえる)。"""
+    admin = await _admin(db)
+    await _seed_export(db)
+    headers = _bearer(admin)
+
+    # 代行 花子 が打刻した訪問だけ。
+    res = await client.get(
+        f"{URL}/export", headers=headers, params={**_range(), "staff_q": "代行花子"}
+    )
+    assert res.status_code == 200, res.text
+    wb = load_workbook(BytesIO(res.content))
+    assert [r[3] for r in list(wb["全予定"].iter_rows(values_only=True))[1:]] == ["到着あり"]
+    # 患者名 (「打刻なし」) には当てない。
+    res = await client.get(
+        f"{URL}/export", headers=headers, params={**_range(), "staff_q": "打刻なし"}
+    )
+    assert res.status_code == 200, res.text
+    wb = load_workbook(BytesIO(res.content))
+    assert list(wb["全予定"].iter_rows(values_only=True))[1:] == []
+
+    res = await client.get(
+        f"{URL}/report",
+        headers=headers,
+        params={**_range(), "staff_q": "代行", "include_none": "true"},
+    )
+    assert res.status_code == 200, res.text
+    assert "<td>到着あり</td>" in res.text
+    assert "<td>打刻なし</td>" not in res.text
+    res = await client.get(
+        f"{URL}/report",
+        headers=headers,
+        params={**_range(), "staff_q": "到着あり", "include_none": "true"},
+    )
+    assert res.status_code == 200, res.text
+    assert "<td>到着あり</td>" not in res.text
+    await db.rollback()
 
 
 async def test_export_returns_xlsx_with_four_sheets(client, db) -> None:

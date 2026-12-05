@@ -5,13 +5,14 @@
  *   - 並び順: S の ID (番号順) → A の ID (番号順) → ほかの ID → ID なし (メール順)。
  *   - 作成/編集ダイアログ: 名前を送る・空にすると null を送る。
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent, within } from '@testing-library/react';
 
-const { mockCreate, mockUpdate, hooks } = vi.hoisted(() => ({
+const { mockCreate, mockUpdate, hooks, usersParams } = vi.hoisted(() => ({
   mockCreate: vi.fn(),
   mockUpdate: vi.fn(),
   hooks: { usersItems: [] as unknown[] },
+  usersParams: [] as unknown[],
 }));
 
 vi.mock('next-auth/react', () => ({
@@ -20,12 +21,15 @@ vi.mock('next-auth/react', () => ({
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }) }));
 vi.mock('@/lib/queries/staff', () => ({ useStaffList: () => ({ data: [] }) }));
 vi.mock('@/lib/queries/admin-users', () => ({
-  useAdminUsers: () => ({
-    data: { items: hooks.usersItems, total: hooks.usersItems.length },
-    isLoading: false,
-    isError: false,
-    error: null,
-  }),
+  useAdminUsers: (params: unknown) => {
+    usersParams.push(params);
+    return {
+      data: { items: hooks.usersItems, total: hooks.usersItems.length },
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+  },
   useResetAdminUserPassword: () => ({ mutate: vi.fn(), isPending: false }),
   useDeleteAdminUser: () => ({ mutate: vi.fn() }),
   useCreateAdminUser: () => ({
@@ -109,6 +113,52 @@ describe('AdminUsersPage — 名前の列', () => {
     expect(within(rows[0]).getAllByText('--').length).toBeGreaterThan(0);
     expect(within(rows[1]).getByText('A001')).toBeInTheDocument();
     expect(within(rows[1]).getByText('職員J 次郎')).toBeInTheDocument();
+  });
+});
+
+describe('AdminUsersPage — 探す欄 (かなの違いを気にしない)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    usersParams.length = 0;
+    hooks.usersItems = [
+      user('u-a', 'a001', 'boss@x.jp', { role: 'admin', display_name: 'ヤマダ 次郎' }),
+      user('u-s', 's001', null, { staff_name: 'すずき 花子' }),
+    ];
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const search = (text: string) => {
+    fireEvent.change(screen.getByLabelText('検索'), { target: { value: text } });
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+  };
+
+  it('ひらがな・空白なしで名前に当たり、探す文字はサーバーへ送らない', () => {
+    render(<AdminUsersPage />);
+    search('やまだ次郎');
+    expect(screen.getByText('ヤマダ 次郎')).toBeInTheDocument();
+    expect(screen.queryByText('S001')).not.toBeInTheDocument();
+    for (const params of usersParams) {
+      expect(params).not.toHaveProperty('q');
+    }
+  });
+
+  it('ログイン ID (大文字でも)・メール・職員名に当たる', () => {
+    render(<AdminUsersPage />);
+    search('S001');
+    expect(screen.getByText('S001')).toBeInTheDocument();
+    expect(screen.queryByText('A001')).not.toBeInTheDocument();
+
+    search('ＢＯＳＳ@');
+    expect(screen.getByText('A001')).toBeInTheDocument();
+    expect(screen.queryByText('S001')).not.toBeInTheDocument();
+
+    search('スズキ');
+    expect(screen.getByText('S001')).toBeInTheDocument();
+    expect(screen.queryByText('A001')).not.toBeInTheDocument();
   });
 });
 

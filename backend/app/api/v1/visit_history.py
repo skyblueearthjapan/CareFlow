@@ -50,6 +50,7 @@ from app.services.checkin.history import (
 from app.services.checkin.history_report_html import render_history_report_html
 from app.services.checkin.history_xlsx import build_history_xlsx
 from app.services.checkin.judge import load_thresholds
+from app.utils.search_text import normalize_for_search
 
 logger = logging.getLogger(__name__)
 
@@ -128,8 +129,11 @@ async def _history_query(
     )
     if scope_staff_id is not None:
         scope_note: str | None = "自分の担当・打刻分"
-    elif any(x is not None for x in (patient_id, office_id, staff_id, state)) or any(
-        t is not None and len(t.strip()) >= 2 for t in (q, staff_q)
+    elif (
+        any(x is not None for x in (patient_id, office_id, staff_id, state))
+        or len((q or "").strip()) >= 2
+        # staff_q は filter_rows と同じくそろえた後の長さで見る。
+        or len(normalize_for_search(staff_q)) >= 2
     ):
         scope_note = "画面の条件で絞り込んだ結果"
     else:
