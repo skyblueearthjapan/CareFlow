@@ -34,6 +34,7 @@ from app.services.kaipoke.sync_report_items import (
     OP_LABELS,
     REASON_LABELS,
     REPORTABLE_OPS,
+    classify_apply_detail,
 )
 
 # 「要対応」に必ず載せる理由コード (失敗していなくても人が目視すべき型)。
@@ -47,6 +48,9 @@ ATTENTION_REASONS = frozenset(
         "add_failed_old_row_intact",
         "delete_not_verified",
         "no_rpa_result",
+        # 止めたために送っていない行 (書いていない)。送り直しが要る。
+        "not_attempted_page_broken",
+        "not_attempted_after_unknown",
     }
 )
 
@@ -383,6 +387,16 @@ def change_text(before: dict[str, Any] | None, after: dict[str, Any] | None) -> 
     return f"{left} → {right}"
 
 
+def needs_attention(outcome: str, reason: str | None, direction: str) -> bool:
+    """要対応に載せる行か。表紙の一覧と日ごとの「要確認」の数が同じ決まりを使う。"""
+    # 「確定した無事」以外はすべて要対応 — pending/未知を握り潰さない。
+    if outcome not in SETTLED_OUTCOMES:
+        return True
+    if reason and reason in ATTENTION_REASONS:
+        return True
+    return direction == "inbound" and outcome == "skipped"
+
+
 def _outcome_meta(outcome: str) -> tuple[str, str]:
     return OUTCOME_META.get(outcome, (outcome or "結果不明", "warn"))
 
@@ -393,7 +407,10 @@ def _normalize_outcome(raw: str | None, item_status: str | None) -> str:
         return v
     if v in ("completed", "ok", "done"):
         return "success"
-    if v in ("error", "fail"):
+    if v == "error":
+        # 送った後で書けたか分からない行 (古いジョブ) — 失敗にすると送り直されて二重になる
+        return "unknown"
+    if v == "fail":
         return "failed"
     if v in ("skip",):
         return "skipped"
@@ -466,9 +483,8 @@ def _rows_from_result_details(job: KaipokeJob, week_start: date | None) -> list[
         elif isinstance(raw_date, int) and not isinstance(raw_date, bool):
             iso = _iso_from_day_number(raw_date, week_start)
         action = _s(d.get("action"))
-        outcome = _normalize_outcome(_s(d.get("status")) or None, None)
+        outcome, reason, reason_label = classify_apply_detail(d)
         label, tag = _outcome_meta(outcome)
-        reason = d.get("reason") or None
         out.append(
             RowChange(
                 date=iso,
@@ -482,7 +498,7 @@ def _rows_from_result_details(job: KaipokeJob, week_start: date | None) -> list[
                 outcome_tag=tag,
                 change_text="",
                 reason=reason,
-                reason_label=_reason_label(reason),
+                reason_label=reason_label or "",
             )
         )
     return out
@@ -756,12 +772,7 @@ async def build_sync_report(db, job_id: uuid.UUID | str, *, verify: bool = True)
 
     # --- 要対応 -----------------------------------------------------------
     def _needs_attention(outcome: str, reason: str | None) -> bool:
-        # 「確定した無事」以外はすべて要対応 — pending/未知を握り潰さない。
-        if outcome not in SETTLED_OUTCOMES:
-            return True
-        if reason and reason in ATTENTION_REASONS:
-            return True
-        return direction == "inbound" and outcome == "skipped"
+        return needs_attention(outcome, reason, direction)
 
     attention: list[AttentionRow] = []
     for r in live_rows:

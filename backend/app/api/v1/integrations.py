@@ -519,12 +519,23 @@ async def _notify_apply_result(db, job: KaipokeJob) -> None:
     reference_id=job.id で冪等 (reconcile が複数回走っても1件)。成功のみの時は作らない。
     """
     from app.services.checkin.notify import _active_admin_manager_users, _create_idempotent
+    from app.services.kaipoke.sync_report_items import classify_apply_detail
 
     result = (job.result_summary or {}).get("result") or {}
-    failed = int(result.get("failed") or 0)
-    skipped = int(result.get("skipped") or 0)
+    details = result.get("details")
+    if isinstance(details, list) and details:
+        # 行ごとに数える: status=error は「結果不明（要目視）」で失敗と分ける
+        # (失敗と書くと送り直されて二重の行ができる)。止めて送っていない行は失敗。
+        outcomes = [classify_apply_detail(d)[0] for d in details if isinstance(d, dict)]
+        failed = outcomes.count("failed")
+        unknown = outcomes.count("unknown")
+        skipped = outcomes.count("skipped")
+    else:
+        failed = int(result.get("failed") or 0)
+        unknown = 0
+        skipped = int(result.get("skipped") or 0)
     is_failed = job.status == "failed"
-    if not (is_failed or failed > 0 or skipped > 0):
+    if not (is_failed or failed > 0 or unknown > 0 or skipped > 0):
         return  # 全件成功 → 通知不要 (要対応がある時だけ通知する)
 
     month = (job.params or {}).get("month") or ""
@@ -535,6 +546,8 @@ async def _notify_apply_result(db, job: KaipokeJob) -> None:
         parts = []
         if failed > 0:
             parts.append(f"失敗{failed}件")
+        if unknown > 0:
+            parts.append(f"結果不明{unknown}件（要目視）")
         if skipped > 0:
             parts.append(f"スキップ{skipped}件")
         title = f"カイポケ反映に要確認（{'・'.join(parts)}）"
@@ -542,6 +555,8 @@ async def _notify_apply_result(db, job: KaipokeJob) -> None:
             f"{month} の反映は完了しましたが {('・'.join(parts))} があります。"
             "未登録のまま放置しないよう、カイポケ連携画面で内訳を確認してください。"
         )
+        if unknown > 0:
+            body += "結果不明の行は、カイポケの画面で書けているか確かめてから扱ってください。"
 
     users = await _active_admin_manager_users(db)
     await _create_idempotent(
@@ -703,6 +718,32 @@ async def _reconcile_latest_job(
     )
 
 
+def _apply_counts(src: dict[str, Any]) -> tuple[Any, Any, Any, Any]:
+    """RPA の進み具合・結果の件数 → (成功, 失敗, スキップ, 結果不明)。
+
+    RPA の failed は「書けたか分からない」(status=error) の行も含む。新しい RPA は
+    その数を unknown で別に返すので、失敗から引いて分ける。unknown が無い古い RPA は
+    今までどおり (結果不明は None)。
+    """
+    failed, unknown = src.get("failed"), src.get("unknown")
+    if isinstance(unknown, int) and isinstance(failed, int):
+        failed = max(0, failed - unknown)
+    elif not isinstance(unknown, int):
+        unknown = None
+    return src.get("success"), failed, src.get("skipped"), unknown
+
+
+def _latest_job_read(job: KaipokeJob | None) -> KaipokeJobRead | None:
+    """直近のジョブ。details の各行に outcome と日本語の理由 (reason_label) を足して返す
+    (画面が結果不明を失敗と分け、理由を日本語で出すため。DB は変えない)。"""
+    if job is None:
+        return None
+    from app.services.kaipoke.sync_report_items import label_apply_details
+
+    read = KaipokeJobRead.model_validate(job, from_attributes=True)
+    return read.model_copy(update={"result_summary": label_apply_details(read.result_summary)})
+
+
 @router.get(
     "/live",
     response_model=LiveSnapshotRead,
@@ -726,7 +767,7 @@ async def get_live_snapshot(
     running = bool(task.get("running"))
 
     phase = processed = total = current_name = None
-    success = failed = skipped = None
+    success = failed = skipped = unknown = None
     result_payload: dict[str, Any] | None = None
 
     # Pull richer progress/result for the op-specific poll endpoints.
@@ -739,19 +780,11 @@ async def get_live_snapshot(
                 processed = prog.get("processed")
                 total = prog.get("total")
                 current_name = prog.get("current_name")
-                success, failed, skipped = (
-                    prog.get("success"),
-                    prog.get("failed"),
-                    prog.get("skipped"),
-                )
+                success, failed, skipped, unknown = _apply_counts(prog)
             elif ap.get("status") in {"completed", "error"}:
                 result_payload = ap
                 res = ap.get("result") or {}
-                success, failed, skipped = (
-                    res.get("success"),
-                    res.get("failed"),
-                    res.get("skipped"),
-                )
+                success, failed, skipped, unknown = _apply_counts(res)
         if command == "export" or (result_payload is None and not running):
             ep = await kaipoke.export_result()
             if ep.get("status") in {"completed", "error"} and result_payload is None:
@@ -785,11 +818,10 @@ async def get_live_snapshot(
         success=success,
         failed=failed,
         skipped=skipped,
+        unknown=unknown,
         logs=log_lines,
         monitor_url=settings.kaipoke_novnc_url,
-        latest_job=(
-            KaipokeJobRead.model_validate(latest, from_attributes=True) if latest else None
-        ),
+        latest_job=_latest_job_read(latest),
         error=None,
     )
 

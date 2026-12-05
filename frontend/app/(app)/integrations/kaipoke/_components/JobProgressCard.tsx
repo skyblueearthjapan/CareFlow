@@ -29,7 +29,9 @@ interface Props {
 }
 
 export function JobProgressCard({ live }: Props) {
-  const { processed, total, currentName, success, failed, skipped } = live;
+  const { processed, total, currentName, success, failed, skipped, unknown } = live;
+  // 結果不明は新しい RPA だけが返す。返らないときは今までどおり 3 つ
+  const hasUnknown = typeof unknown === 'number';
   const hasCount = typeof processed === 'number' && typeof total === 'number' && total > 0;
   const pct = hasCount ? Math.min(100, Math.round((processed! / total!) * 100)) : null;
   const label = commandLabel(live.command) ?? '処理';
@@ -72,9 +74,10 @@ export function JobProgressCard({ live }: Props) {
       {(typeof success === 'number' ||
         typeof failed === 'number' ||
         typeof skipped === 'number') && (
-        <div className="mt-4 grid grid-cols-3 gap-2">
+        <div className={`mt-4 grid gap-2 ${hasUnknown ? 'grid-cols-4' : 'grid-cols-3'}`}>
           <MiniStat label="成功" value={success} tone="success" />
           <MiniStat label="失敗" value={failed} tone="error" />
+          {hasUnknown && <MiniStat label="結果不明（要目視）" value={unknown} tone="warning" />}
           <MiniStat label="スキップ" value={skipped} tone="warning" />
         </div>
       )}

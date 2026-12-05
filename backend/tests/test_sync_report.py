@@ -202,6 +202,23 @@ def test_day_section_compact_only_when_14_rows_or_fewer():
     assert '<section class="day">' in big
 
 
+def test_day_count_uses_the_same_rule_as_the_attention_list():
+    """日ごとの「要確認」の数は表紙の要対応と同じ決まり: 送信のスキップ (既にある) は数えず、
+    結果不明・失敗・要対応の理由コードの行を数える。"""
+    report = _report(day_rows=0)
+    report.days[0].rows = [
+        _row(start="09:00", outcome="skipped"),  # 既にある行など: 送信では要対応にしない
+        _row(start="10:00", outcome="unknown"),
+        _row(start="11:00", outcome="failed"),
+        _row(start="12:00", outcome="success", reason="old_row_remains_duplicate"),
+    ]
+    out = render_sync_report_html(report)
+    assert "4件・要確認 3" in out
+
+    report.job.direction = "inbound"  # 取込のスキップは要対応
+    assert "4件・要確認 4" in render_sync_report_html(report)
+
+
 def test_attention_capped_at_15_with_overflow_note():
     out = render_sync_report_html(_report(attention_count=18))
     assert "他 3 件は明細参照。" in out
@@ -471,6 +488,54 @@ async def test_report_endpoint_summary_only_from_result_details(client, db):
     assert body["summary"]["failed"] == 1
     assert body["days"][0]["date"] == WEEK_START.isoformat()
     assert "改修前のジョブのため行単位の明細はありません" in body["html"]
+
+
+@pytest.mark.asyncio
+async def test_summary_only_apply_error_is_unknown_and_not_attempted_is_failed(client, db):
+    """改修前ジョブの明細でも、status=error は結果不明、止めて送っていない行は失敗 (要対応)。"""
+    headers, admin = await _admin_headers(db)
+    job = KaipokeJob(
+        job_type="push",
+        week_start=WEEK_START,
+        status="completed",
+        params={"op": "apply"},
+        result_summary={
+            "result": {
+                "details": [
+                    {"date": "7", "user": "利用者S 太郎", "action": "add", "status": "success"},
+                    {
+                        "date": "8",
+                        "user": "清水 花子",
+                        "action": "edit",
+                        "status": "error",
+                        "reason": "register_failed",
+                    },
+                    {
+                        "date": "8",
+                        "user": "清水 花子",
+                        "action": "add",
+                        "status": "skipped",
+                        "reason": "not_attempted_page_broken",
+                        "message": "前の行が書いたか分からないため送っていません",
+                    },
+                ],
+            }
+        },
+        created_by_user_id=admin.id,
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await client.get(f"/api/v1/integrations/kaipoke/jobs/{job.id}/report", headers=headers)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    s = body["summary"]
+    assert (s["total"], s["success"], s["failed"], s["skipped"], s["unresolved"]) == (3, 1, 1, 0, 1)
+    labels = {a["reasonLabel"] for a in body["attention"]}
+    assert labels == {
+        "変更を送ったが、書けたか分からない（要目視）",
+        "前の行が書けたか分からないため送っていない",
+    }
 
 
 @pytest.mark.asyncio

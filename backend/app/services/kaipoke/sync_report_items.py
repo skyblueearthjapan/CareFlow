@@ -56,10 +56,14 @@ REASON_LABELS: dict[str, str] = {
     "add_failed_old_row_intact": "追加失敗・旧行は残存",
     "invalid_date_from": "変更前日付が不正",
     "unknown": "不明",
-    # 直接送信 (http) が返す理由
-    "verify_failed": "書けたか確かめられない（要目視）",
-    "write_unverified": "前の行が書けたか分からないため送っていない",
+    # 直接送信 (http) が返す理由。送った後の確かめの失敗 (verify_failed 等) は
+    # reason ではなく message の頭に付くので、ここには持たない。
     "already_applied": "カイポケに同じ予定が既にある（送信不要）",
+    # 送っていない行 (書いていない)。RPA・直接送信とも reason は
+    # not_attempted_page_broken で、直接送信は message で止めた訳を分ける。
+    # 後者は本モジュールが message から付け替えるコード。
+    "not_attempted_page_broken": "通信・画面の失敗が続いたため送っていない",
+    "not_attempted_after_unknown": "前の行が書けたか分からないため送っていない",
     # 本モジュールが付ける理由
     "no_rpa_result": "RPA から結果が返らなかった（要目視）",
 }
@@ -547,6 +551,68 @@ _RPA_STATUS = {
     "error": "unknown",
 }
 _UNKNOWN_NOTE = "書けたか分からない（要目視）"
+#: 結果不明 (status=error) の行の理由ラベル。RPA の理由コードは「失敗」寄りの
+#: 言い方 (例: register_failed「登録が完了しない」) なので、要目視の行では
+#: 「送ったが、書けたか分からない」に言い換えて食い違わないようにする。
+_UNKNOWN_LABELS = {
+    "register_failed": "変更を送ったが、書けたか分からない（要目視）",
+    "add_may_have_registered": "追加を送ったが、書けたか分からない（要目視）",
+    "delete_not_verified": "削除を送ったが、消えたか分からない（要目視）",
+    "add_failed_row_lost": "元に戻す追加を送ったが、書けたか分からない（要目視）",
+    "no_rpa_result": REASON_LABELS["no_rpa_result"],
+}
+_NOT_ATTEMPTED = "not_attempted_page_broken"
+_NOT_ATTEMPTED_AFTER_UNKNOWN = "not_attempted_after_unknown"
+
+
+def classify_apply_detail(detail: dict[str, Any]) -> tuple[str, str | None, str | None]:
+    """RPA / 直接送信の ``details[]`` 1 行 → (outcome, reason, reason_label)。
+
+    レポートの明細・改修前ジョブの明細・画面の「直近の実行結果」・通知が同じ
+    数え方をするための 1 か所。
+
+    - status=error → unknown (書けたか分からない・要目視)。
+    - reason=not_attempted_page_broken (status=skipped) → failed。止めたために
+      送っていない (書いていない) 行で、安全なスキップではない。直接送信の
+      message が「前の行が書いたか分からない…」なら not_attempted_after_unknown。
+    - reason が空で message=already_applied → reason already_applied (スキップ)。
+    """
+    status = str(detail.get("status") or "")
+    message = str(detail.get("message") or "")
+    outcome = _RPA_STATUS.get(status, "failed")
+    reason = str(detail.get("reason") or "") or None
+    if reason is None and (status == "already_applied" or message == "already_applied"):
+        # 直接送信は「既にある」を reason="" + message="already_applied" で返す
+        reason = "already_applied"
+    if reason == _NOT_ATTEMPTED:
+        outcome = "failed"
+        if "書いたか分からない" in message:
+            reason = _NOT_ATTEMPTED_AFTER_UNKNOWN
+    if outcome == "unknown":
+        # 古い RPA は例外の文を reason に入れる — ラベルは言い換え、原文は reason に残す
+        return outcome, reason, _UNKNOWN_LABELS.get(reason or "", _UNKNOWN_NOTE)
+    return outcome, reason, reason_label(reason)
+
+
+def label_apply_details(result_summary: dict[str, Any] | None) -> dict[str, Any] | None:
+    """``result_summary.result.details[]`` の各行に outcome / reason_label を足した写しを返す。
+
+    画面 (直近の実行結果) が理由を日本語で出し、結果不明を失敗と分けて数えるため。
+    DB の値は変えない (返す写しだけ)。details が無ければそのまま返す。
+    """
+    if not isinstance(result_summary, dict):
+        return result_summary
+    result = result_summary.get("result")
+    details = result.get("details") if isinstance(result, dict) else None
+    if not isinstance(details, list):
+        return result_summary
+    labeled = []
+    for d in details:
+        if isinstance(d, dict):
+            outcome, _reason, label = classify_apply_detail(d)
+            d = {**d, "outcome": outcome, "reason_label": label}
+        labeled.append(d)
+    return {**result_summary, "result": {**result, "details": labeled}}
 
 
 async def finalize_apply_items(db, job: KaipokeJob, details: list[dict[str, Any]]) -> int:
@@ -589,17 +655,7 @@ async def finalize_apply_items(db, job: KaipokeJob, details: list[dict[str, Any]
         if not bucket:
             continue
         item = bucket.pop(0)
-        status = str(detail.get("status") or "")
-        outcome = _RPA_STATUS.get(status, "failed")
-        reason = str(detail.get("reason") or "") or None
-        if reason is None and status == "already_applied":
-            reason = "already_applied"
-        if reason is None and str(detail.get("message") or "") == "already_applied":
-            # 直接送信は「既にある」を reason="" + message="already_applied" で返す
-            reason = "already_applied"
-        label = reason_label(reason)
-        if outcome == "unknown" and "要目視" not in (label or ""):
-            label = f"{label}・{_UNKNOWN_NOTE}" if label else _UNKNOWN_NOTE
+        outcome, reason, label = classify_apply_detail(detail)
         item.content = {
             **(item.content or {}),
             "outcome": outcome,

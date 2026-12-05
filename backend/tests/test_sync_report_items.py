@@ -534,11 +534,12 @@ async def test_finalize_apply_items_error_is_unknown_and_already_is_skipped(db) 
     added = by_name["追加　一郎"]
     assert added.content["outcome"] == "unknown" and added.status == "unknown"
     assert added.content["reason"] == "add_may_have_registered"
-    assert added.error_msg == "追加が登録済みの可能性（要目視）"
+    assert added.error_msg == "追加を送ったが、書けたか分からない（要目視）"
 
     edited = by_name["変更　二郎"]
     assert edited.content["outcome"] == "unknown"
-    assert edited.error_msg == "登録が完了しない・書けたか分からない（要目視）"
+    # 「登録が完了しない」(失敗の言い方) と食い違わないよう言い換える
+    assert edited.error_msg == "変更を送ったが、書けたか分からない（要目視）"
 
     already = by_name["既存　三郎"]
     assert already.content["outcome"] == "skipped" and already.status == "skipped"
@@ -547,12 +548,71 @@ async def test_finalize_apply_items_error_is_unknown_and_already_is_skipped(db) 
 
     legacy = by_name["古い　四郎"]
     assert legacy.content["outcome"] == "unknown"
-    assert legacy.error_msg == "Timeout 30000ms exceeded・書けたか分からない（要目視）"
+    assert legacy.content["reason"] == "Timeout 30000ms exceeded"  # 原文は reason に残す
+    assert legacy.error_msg == "書けたか分からない（要目視）"
 
     # 本当の失敗は failed のまま
     failed = by_name["失敗　五郎"]
     assert failed.content["outcome"] == "failed" and failed.status == "failed"
     assert failed.error_msg == "カイポケに利用者が見つからない（氏名表記の違い等）"
+
+
+def test_classify_apply_detail_not_attempted_is_not_a_safe_skip() -> None:
+    """止めたために送っていない行は failed (送っていない・要対応)。止めた訳は message で分ける。"""
+    after_unknown = {
+        "status": "skipped",
+        "reason": "not_attempted_page_broken",
+        "message": "前の行が書いたか分からないため送っていません",
+    }
+    assert sri.classify_apply_detail(after_unknown) == (
+        "failed",
+        "not_attempted_after_unknown",
+        "前の行が書けたか分からないため送っていない",
+    )
+    for message in ("通信の失敗が続いたため送っていません", ""):  # "" = 古い RPA の画面の崩れ
+        assert sri.classify_apply_detail(
+            {"status": "skipped", "reason": "not_attempted_page_broken", "message": message}
+        ) == ("failed", "not_attempted_page_broken", "通信・画面の失敗が続いたため送っていない")
+    # ほかのスキップはスキップのまま
+    assert sri.classify_apply_detail({"status": "skipped", "reason": "user_not_found"})[0] == (
+        "skipped"
+    )
+    # 結果不明の削除は「消えたか分からない」
+    assert sri.classify_apply_detail({"status": "error", "reason": "delete_not_verified"}) == (
+        "unknown",
+        "delete_not_verified",
+        "削除を送ったが、消えたか分からない（要目視）",
+    )
+
+
+def test_reason_labels_have_no_unused_http_codes() -> None:
+    """直接送信が reason に入れないコード (message の頭・stop_reason) はラベルに持たない。"""
+    assert "verify_failed" not in sri.REASON_LABELS
+    assert "write_unverified" not in sri.REASON_LABELS
+
+
+def test_label_apply_details_adds_outcome_and_japanese_reason() -> None:
+    summary = {
+        "result": {
+            "failed": 2,
+            "details": [
+                {"status": "success", "user": "A"},
+                {"status": "error", "reason": "register_failed", "user": "B"},
+                {"status": "failed", "reason": "user_not_found", "user": "C"},
+            ],
+        }
+    }
+    out = sri.label_apply_details(summary)
+    got = [(d["outcome"], d["reason_label"]) for d in out["result"]["details"]]
+    assert got == [
+        ("success", None),
+        ("unknown", "変更を送ったが、書けたか分からない（要目視）"),
+        ("failed", "カイポケに利用者が見つからない（氏名表記の違い等）"),
+    ]
+    assert out["result"]["failed"] == 2
+    assert "outcome" not in summary["result"]["details"][0]  # 元は変えない
+    assert sri.label_apply_details({"result": {"row_count": 3}}) == {"result": {"row_count": 3}}
+    assert sri.label_apply_details(None) is None
 
 
 # --- 3. API: apply (除外 + pending) → reconcile で確定 ------------------------

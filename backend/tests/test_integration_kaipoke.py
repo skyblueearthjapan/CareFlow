@@ -661,6 +661,111 @@ async def test_live_unreachable_returns_reachable_false(client, db, stub_kaipoke
 
 
 @pytest.mark.asyncio
+async def test_live_running_apply_splits_unknown_from_failed(client, db, stub_kaipoke) -> None:
+    """新しい RPA が unknown を返すときは、失敗から結果不明を引いて分ける。"""
+    admin = await _make_user(db, "live-unknown@example.com", "admin")
+    stub_kaipoke.responses["status"] = {"current_task": {"running": True, "command": "apply"}}
+    stub_kaipoke.responses["apply_result"] = {
+        "status": "running",
+        "progress": {"processed": 5, "total": 9, "success": 2, "failed": 3, "unknown": 2},
+    }
+    stub_kaipoke.responses["logs"] = {"lines": [], "total": 0}
+
+    body = (await client.get("/api/v1/integrations/live", headers=_bearer(admin))).json()
+    assert body["failed"] == 1
+    assert body["unknown"] == 2
+
+    # 古い RPA (unknown なし) は今までどおり
+    stub_kaipoke.responses["apply_result"] = {
+        "status": "running",
+        "progress": {"processed": 5, "total": 9, "success": 2, "failed": 3},
+    }
+    body = (await client.get("/api/v1/integrations/live", headers=_bearer(admin))).json()
+    assert body["failed"] == 3
+    assert body["unknown"] is None
+
+
+@pytest.mark.asyncio
+async def test_live_latest_apply_job_details_carry_outcome_and_label(
+    client, db, stub_kaipoke
+) -> None:
+    """直近の apply の明細に outcome と日本語の理由を足し、結果不明の行は通知でも分けて数える。"""
+    from sqlalchemy import select
+
+    from app.models.kaipoke_job import KaipokeJob
+    from app.models.notification import Notification
+
+    admin = await _make_user(db, "live-labels@example.com", "admin")
+    job = KaipokeJob(
+        job_type="push",
+        week_start=jst_today(),
+        status="running",
+        params={"op": "apply", "month": "2026-12"},
+        created_by_user_id=admin.id,
+    )
+    db.add(job)
+    await db.commit()
+
+    stub_kaipoke.responses["status"] = {"current_task": {"running": False, "command": None}}
+    stub_kaipoke.responses["apply_result"] = {
+        "status": "completed",
+        "result": {
+            "success": 1,
+            "failed": 2,
+            "skipped": 1,
+            "unknown": 1,
+            "details": [
+                {"user": "A", "date": "3", "action": "add", "status": "success"},
+                {
+                    "user": "B",
+                    "date": "4",
+                    "action": "edit",
+                    "status": "error",
+                    "reason": "register_failed",
+                },
+                {
+                    "user": "C",
+                    "date": "5",
+                    "action": "add",
+                    "status": "failed",
+                    "reason": "user_not_found",
+                },
+                {
+                    "user": "B",
+                    "date": "6",
+                    "action": "add",
+                    "status": "skipped",
+                    "reason": "not_attempted_page_broken",
+                    "message": "前の行が書いたか分からないため送っていません",
+                },
+            ],
+        },
+    }
+    stub_kaipoke.responses["export_result"] = {"status": "no_result"}
+    stub_kaipoke.responses["logs"] = {"lines": [], "total": 0}
+
+    body = (await client.get("/api/v1/integrations/live", headers=_bearer(admin))).json()
+    assert (body["failed"], body["unknown"]) == (1, 1)
+    details = body["latestJob"]["result_summary"]["result"]["details"]
+    assert [(d["outcome"], d["reason_label"]) for d in details] == [
+        ("success", None),
+        ("unknown", "変更を送ったが、書けたか分からない（要目視）"),
+        ("failed", "カイポケに利用者が見つからない（氏名表記の違い等）"),
+        ("failed", "前の行が書けたか分からないため送っていない"),
+    ]
+    # DB には足さない (返す写しだけ)
+    await db.refresh(job)
+    assert "outcome" not in job.result_summary["result"]["details"][1]
+
+    notes = (
+        await db.scalars(select(Notification).where(Notification.reference_id == job.id))
+    ).all()
+    assert notes, "apply の結果に要確認があれば通知を残す"
+    assert notes[0].title == "カイポケ反映に要確認（失敗2件・結果不明1件（要目視））"
+    assert "書けているか確かめてから" in notes[0].body
+
+
+@pytest.mark.asyncio
 async def test_live_requires_admin(client, db, stub_kaipoke) -> None:
     manager = await _make_user(db, "wave4-live-mgr@example.com", "manager")
     res = await client.get("/api/v1/integrations/live", headers=_bearer(manager))

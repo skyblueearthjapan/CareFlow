@@ -19,12 +19,17 @@ export const KAIPOKE_JOB_STATUSES = [
   'failed',
   'cancelled',
 ] as const;
+// BE `KaipokeJobItemStatus` と同じ。連携結果レポートの明細は行の outcome
+// (success / excluded / unknown = 結果不明・要目視) をそのまま入れる。
 export const KAIPOKE_JOB_ITEM_STATUSES = [
   'pending',
   'running',
   'completed',
   'failed',
   'skipped',
+  'success',
+  'excluded',
+  'unknown',
 ] as const;
 
 export const KaipokeJobTypeSchema = z.enum(KAIPOKE_JOB_TYPES);
@@ -114,6 +119,8 @@ export const LiveSnapshotSchema = z.object({
   success: z.number().int().nullable().optional(),
   failed: z.number().int().nullable().optional(),
   skipped: z.number().int().nullable().optional(),
+  /** 結果不明（要目視）の行数。新しい RPA のときだけ入り、そのとき failed は結果不明を除いた数。 */
+  unknown: z.number().int().nullable().optional(),
   logs: z.array(z.string()).default([]),
   monitorUrl: z.string().nullable().optional(),
   latestJob: KaipokeJobReadSchema.nullable().optional(),

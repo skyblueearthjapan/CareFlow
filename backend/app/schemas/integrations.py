@@ -132,6 +132,9 @@ class LiveSnapshotRead(BaseModel):
     success: int | None = None
     failed: int | None = None
     skipped: int | None = None
+    # 結果不明（要目視）の行数。RPA が unknown を返すときだけ入り、そのとき failed は
+    # 結果不明を除いた数。古い RPA では None (failed に結果不明も含む)。
+    unknown: int | None = None
     logs: list[str] = Field(default_factory=list)
     monitor_url: str | None = Field(default=None, alias="monitorUrl")
     latest_job: KaipokeJobRead | None = Field(default=None, alias="latestJob")

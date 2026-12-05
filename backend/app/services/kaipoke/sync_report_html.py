@@ -18,6 +18,7 @@ from app.services.kaipoke.sync_report import (
     ATTENTION_COVER_LIMIT,
     SyncReport,
     day_label,
+    needs_attention,
 )
 
 
@@ -243,7 +244,8 @@ def _day_sections(report: SyncReport) -> str:
     out: list[str] = []
     for d in report.days:
         cls = "day compact" if d.compact else "day"
-        ng = sum(1 for r in d.rows if r.outcome in ("failed", "skipped", "unknown", "pending"))
+        # 表紙の要対応一覧と同じ決まりで数える (数が食い違わないように)
+        ng = sum(1 for r in d.rows if needs_attention(r.outcome, r.reason, report.job.direction))
         body = "".join(_row_tr(r) for r in d.rows)
         out.append(
             f'<section class="{cls}">'
