@@ -6,6 +6,7 @@
  */
 'use client';
 
+import { useEffect, useRef } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSession } from 'next-auth/react';
 
@@ -92,17 +93,38 @@ export interface MonthSendRun {
   created_by: string | null;
 }
 
+export interface MonthSendStepTotals extends MonthSendTotals {
+  /** 送っていない週 (途中で止めた・止まった 1 回の残り)。 */
+  not_sent_weeks: number;
+  /** ［止める］で止めた週。 */
+  stopped_weeks: number;
+}
+
+export interface MonthSendStep {
+  state: 'none' | 'done' | 'not_done' | 'scheduled' | 'running';
+  /** 送り始めた最後の 1 回が終わった時刻 (取り消した予約は入れない)。 */
+  last_sent_at: string | null;
+  /** はじめの 1 回を送り始めた後に、その月の明日以降の予定を変えたか。 */
+  changed_after: boolean;
+  /** 送り始めた最後の 1 回の状態。 */
+  run_state: MonthSendState | null;
+  /** 送り直しのもとの 1 回も合わせた、週ごとの最新の結果の合計。 */
+  totals: MonthSendStepTotals | null;
+  /** 担当なしなどで送らなかった行 (理由ごと)。 */
+  excluded: Record<string, number>;
+}
+
 export interface MonthSendOverview {
   month: string;
   /** いま動いている (予約中を含む) 1 回。月を問わない。 */
   active: MonthSendRun | null;
-  /** その月の最後の 1 回。 */
+  /** その月の送り始めた最後の 1 回 (予約のまま終わった 1 回は入れない)。 */
   latest: MonthSendRun | null;
-  step: {
-    state: 'none' | 'done' | 'not_done' | 'scheduled' | 'running';
-    last_sent_at: string | null;
-    changed_after: boolean;
-  };
+  /** 送り始める前に取り消した・取り下げた最後の予約 (latest より新しいときだけ)。 */
+  last_schedule: MonthSendRun | null;
+  step: MonthSendStep;
+  /** 月の締め (月の実績) の夜の予約。 */
+  actual_schedules: { month: string; scheduled_at: string | null }[];
   evening_warning: string | null;
 }
 
@@ -147,7 +169,8 @@ export function isMonthSendActive(run: MonthSendRun | null | undefined): boolean
 /** 月をまとめて送る 1 回のようす。送っている間は 5 秒おき、予約中は 1 分おきに読み直す。 */
 export function useMonthSend(month: string | null) {
   const { accessToken, refreshToken, isAdmin } = useAuth();
-  return useQuery<MonthSendOverview>({
+  const qc = useQueryClient();
+  const query = useQuery<MonthSendOverview>({
     queryKey: [...MONTH_SEND_KEY, month],
     queryFn: () =>
       fetcher<MonthSendOverview>(`/api/v1/integrations/month-send?month=${month}`, {
@@ -160,6 +183,17 @@ export function useMonthSend(month: string | null) {
       return state === 'running' ? 5_000 : state === 'scheduled' ? 60_000 : false;
     },
   });
+  // 送り終えたら (送っている → 終わった)、今月のようすの数と記録を読み直す。
+  const activeState = query.data?.active?.state ?? null;
+  const prevState = useRef<string | null>(activeState);
+  useEffect(() => {
+    if (prevState.current === 'running' && activeState !== 'running') {
+      void qc.invalidateQueries({ queryKey: MONTH_STATUS_KEY });
+      void qc.invalidateQueries({ queryKey: ['integrations', 'kaipoke', 'jobs'] });
+    }
+    prevState.current = activeState;
+  }, [activeState, qc]);
+  return query;
 }
 
 /** 今月のようす (月ごとの未送信・カイポケとの違い)。BE は保存済みの写しで数えるだけ。 */
@@ -198,6 +232,7 @@ function useMonthSendMutation<TVars>(
     onSuccess: (data) => {
       qc.setQueryData([...MONTH_SEND_KEY, data.month], data);
       void qc.invalidateQueries({ queryKey: MONTH_SEND_KEY });
+      void qc.invalidateQueries({ queryKey: MONTH_STATUS_KEY });
       void qc.invalidateQueries({ queryKey: ['integrations', 'live'] });
       void qc.invalidateQueries({ queryKey: ['integrations', 'kaipoke', 'jobs'] });
     },

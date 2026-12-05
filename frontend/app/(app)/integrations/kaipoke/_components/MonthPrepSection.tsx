@@ -30,7 +30,15 @@ import type { LiveSnapshot } from '@/lib/schemas/integration';
 
 import { DailySyncMonthsCard } from './DailySyncMonthsCard';
 import { ExpandMonthPanel } from './ExpandMonthPanel';
-import { fmtWhen, MonthSendPanel } from './MonthSendPanel';
+import {
+  excludedCount,
+  excludedText,
+  fmtWhen,
+  MonthSendPanel,
+  nightWhen,
+  sendLeftovers,
+  shortMonth,
+} from './MonthSendPanel';
 import { currentMonth, monthLabel, prepMonths } from './expandMonth';
 import { RunningProgress, runningTarget } from './RunningProgress';
 import { WeeklyApplyCalendar } from './WeeklyApplyCalendar';
@@ -95,6 +103,10 @@ export function MonthPrepSection({
   const sendStep = monthSend?.step;
   const ownSendActive = isMonthSendActive(monthSend?.active) && monthSend?.active?.month === month;
   const monthSendActive = isMonthSendActive(monthSend?.active);
+  const sendActive = monthSendActive ? (monthSend?.active ?? null) : null;
+  const sendExcluded = excludedCount(sendStep?.excluded);
+  // 「その後に変えた」は下の一言で言うので、かっこの中には入れない。
+  const sendRest = sendStep ? sendLeftovers({ ...sendStep, changed_after: false }) : [];
 
   const step1: StepState = isCurrent ? 'skip' : expandDone ? 'done' : 'now';
   const sendOpen =
@@ -196,6 +208,9 @@ export function MonthPrepSection({
             <>
               {lastSent} に{monthLabel(month)}
               の予定をまとめて送りました。その後に変えた予定はありません。
+              {sendExcluded > 0 && sendStep
+                ? `送らなかった予定があります（${excludedText(sendStep.excluded)}）。`
+                : ''}
             </>
           ) : step2 === 'todo' ? (
             <span className="inline-flex flex-wrap items-center gap-2">
@@ -208,12 +223,20 @@ export function MonthPrepSection({
                 カイポケで先に展開したときは、ここを開く
               </button>
             </span>
-          ) : lastSent ? (
+          ) : ownSendActive && sendActive?.state === 'running' ? (
+            <>いま{monthLabel(month)}の予定をまとめて送っています。</>
+          ) : ownSendActive && sendActive?.state === 'scheduled' ? (
             <>
-              最後にまとめて送ったのは {lastSent} です。
-              {sendStep?.changed_after
-                ? 'その後に予定を変えているので、もう一度送ってください。'
-                : '送れなかった予定か、結果の分からない予定があります。下の結果を見てください。'}
+              {nightWhen(sendActive.scheduled_at)}に{monthLabel(month)}
+              の予定をまとめて送る予約が入っています。
+            </>
+          ) : lastSent && sendStep ? (
+            <>
+              最後にまとめて送ったのは {lastSent} です
+              {sendRest.length > 0 ? `（${sendRest.join('・')}）` : ''}。
+              {sendStep.changed_after
+                ? 'その後に変えた予定があるので、もう一度送ってください。'
+                : '下の結果を見てください。'}
             </>
           ) : isCurrent ? (
             <>
@@ -243,6 +266,20 @@ export function MonthPrepSection({
                   1
                   週ずつ、カイポケを読んで確かめてから送ります。結果の分からない予定をカイポケで確かめた後などに使います。
                 </p>
+                {sendActive && (
+                  <p
+                    className="rounded-md bg-bg-muted px-3 py-2 text-xs text-text-secondary"
+                    data-testid="prep-send-weekly-blocked"
+                  >
+                    {sendActive.state === 'scheduled'
+                      ? `${nightWhen(sendActive.scheduled_at)}に${shortMonth(sendActive.month)}の予定をまとめて送る予約が入っているため、週ごとには送れません。週ごとに送るときは、${
+                          sendActive.month === month
+                            ? '上の'
+                            : `月の欄で${monthLabel(sendActive.month)}を選び、2 の札の`
+                        }［予約を取り消す］を押してください。`
+                      : `いま${shortMonth(sendActive.month)}の予定をまとめて送っているため、週ごとには送れません。終わるか、［止める］を押すと送れます。`}
+                  </p>
+                )}
                 {!monthSendActive && runningBlock('prep-send')}
                 <SendStep
                   month={month}

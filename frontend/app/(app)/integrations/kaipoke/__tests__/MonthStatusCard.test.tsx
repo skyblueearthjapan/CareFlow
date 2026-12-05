@@ -181,47 +181,105 @@ describe('今月のようす', () => {
     expect(screen.getByTestId('month-status-diff')).toHaveTextContent('6 件');
     const send = screen.getAllByTestId('month-status-send');
     expect(send[0]).toHaveTextContent('月の予定を送る：—');
-    expect(send[1]).toHaveTextContent('送っています（送った 354 件）');
+    expect(send[1]).toHaveTextContent('送っています（送れた 350 件・失敗 2 件・結果不明 2 件）');
     expect(screen.queryAllByRole('button')).toHaveLength(0);
   });
 
   it('まとめて送るのようすの言葉', () => {
-    const base = { month: '2027-01', active: null, evening_warning: null };
+    const base = {
+      month: '2027-01',
+      active: null,
+      last_schedule: null,
+      actual_schedules: [],
+      evening_warning: null,
+    };
+    const totals = {
+      sent: 690,
+      failed: 0,
+      unknown: 0,
+      excluded: 0,
+      planned: 690,
+      processed: 690,
+      week_errors: 0,
+      not_sent_weeks: 0,
+      stopped_weeks: 0,
+    };
+    const step = (over: Record<string, unknown>) => ({
+      state: 'not_done',
+      last_sent_at: '2026-12-05T11:00:00+09:00',
+      changed_after: false,
+      run_state: 'completed',
+      totals,
+      excluded: {},
+      ...over,
+    });
+    const latest = { state: 'completed', finished_at: '2026-12-05T11:00:00+09:00', totals };
     expect(sendText(undefined)).toBe('—');
     expect(
       sendText({
         ...base,
         latest: null,
-        step: { state: 'none', last_sent_at: null, changed_after: false },
+        step: step({ state: 'none', last_sent_at: null, run_state: null, totals: null }),
       } as never),
     ).toBe('まだです');
+    // 予約のまま取り消した 1 回は「最後に送った」にしない。
     expect(
       sendText({
         ...base,
-        active: { month: '2027-01', state: 'scheduled' },
         latest: null,
-        step: { state: 'scheduled', last_sent_at: null, changed_after: false },
+        last_schedule: { state: 'cancelled', finished_at: '2026-12-05T09:00:00+09:00' },
+        step: step({ state: 'none', last_sent_at: null, run_state: null, totals: null }),
+      } as never),
+    ).toBe('まだです（予約は取り消しました）');
+    expect(
+      sendText({
+        ...base,
+        active: { month: '2027-01', state: 'scheduled', scheduled_at: '2026-12-05T22:00:00+09:00' },
+        latest: null,
+        step: step({ state: 'scheduled', last_sent_at: null }),
       } as never),
     ).toBe('今夜 22 時に送ります');
-    const latest = {
-      state: 'completed',
-      finished_at: '2026-12-05T11:00:00+09:00',
-      totals: { sent: 690, failed: 2, unknown: 1, week_errors: 0 },
-    };
     expect(
       sendText({
         ...base,
         latest,
-        step: { state: 'not_done', last_sent_at: latest.finished_at, changed_after: false },
+        step: step({ totals: { ...totals, failed: 2, unknown: 1 } }),
       } as never),
-    ).toBe('最後に送った 12/5 11:00（失敗 2・結果不明 1）');
+    ).toBe('最後に送った 12/5 11:00（失敗 2 件・結果不明 1 件）');
+    // 人が止めた 1 回は、失敗や結果不明があるとは言わない。
     expect(
       sendText({
         ...base,
-        latest: { ...latest, totals: { sent: 690, failed: 0, unknown: 0, week_errors: 0 } },
-        step: { state: 'done', last_sent_at: latest.finished_at, changed_after: false },
+        latest: { ...latest, state: 'stopped' },
+        step: step({ run_state: 'stopped', totals: { ...totals, not_sent_weeks: 3 } }),
       } as never),
-    ).toBe('済み（12/5 11:00）');
+    ).toBe('最後に送った 12/5 11:00（途中で止めました・送っていない週 3）');
+    expect(sendText({ ...base, latest, step: step({ changed_after: true }) } as never)).toBe(
+      '最後に送った 12/5 11:00（その後に予定を変えています）',
+    );
+    // 済みでも、担当なしなどで送らなかった件数を添える。
+    expect(
+      sendText({
+        ...base,
+        latest,
+        step: step({ state: 'done', excluded: { unassigned: 2, rpa_unsupported: 1 } }),
+      } as never),
+    ).toBe('済み（12/5 11:00・担当なしなどで送らなかった 3 件）');
+  });
+
+  it('22 時を過ぎてからの予約は「明日（12/6）22 時」と言い、今夜とは言わない', () => {
+    vi.setSystemTime(new Date('2026-12-05T22:30:00+09:00'));
+    expect(
+      sendText({
+        month: '2027-01',
+        active: { month: '2027-01', state: 'scheduled', scheduled_at: '2026-12-06T22:00:00+09:00' },
+        latest: null,
+        last_schedule: null,
+        actual_schedules: [],
+        evening_warning: null,
+        step: { state: 'scheduled', last_sent_at: null, changed_after: false },
+      } as never),
+    ).toBe('明日（12/6）22 時に送ります');
   });
 });
 

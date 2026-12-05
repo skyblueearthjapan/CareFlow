@@ -17,7 +17,10 @@ const state = vi.hoisted(() => ({
   dailySyncOffices: [] as Array<{ id: string; name: string }>,
   monthSend: undefined as unknown,
   stopMonthSend: vi.fn(),
+  toastError: vi.fn(),
 }));
+
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: state.toastError } }));
 
 vi.mock('next-auth/react', () => ({
   useSession: () => ({ data: { user: { role: state.role } }, status: 'authenticated' }),
@@ -173,11 +176,17 @@ describe('#印で開く・月をまとめて送る間の 1 行', () => {
     render(<KaipokeIntegrationPage />);
     expect(screen.queryByTestId('running-banner')).toBeNull();
     const banner = screen.getByTestId('month-send-banner');
-    expect(banner).toHaveTextContent('いま1月の予定をまとめて送っています（送った 354 件）');
+    expect(banner).toHaveTextContent(
+      'いま1月の予定をまとめて送っています（送れた 350 件・失敗 2 件・結果不明 2 件）',
+    );
     fireEvent.click(within(banner).getByRole('button', { name: '止める' }));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '止める' }));
-    expect(state.stopMonthSend).toHaveBeenCalledWith('run-1');
+    expect(state.stopMonthSend).toHaveBeenCalledWith('run-1', expect.anything());
     expect(state.stopMutate).not.toHaveBeenCalled();
+    // 止められなかったときは知らせる。
+    const opts = state.stopMonthSend.mock.calls[0]?.[1] as { onError: (e: Error) => void };
+    opts.onError(new Error('もう終わっています'));
+    expect(state.toastError).toHaveBeenCalledWith('もう終わっています');
   });
 });
 

@@ -16,11 +16,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSession } from 'next-auth/react';
 import { useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
 
 import { usePublishScreenContext, type ScreenContext } from '@/components/agent/screenContext';
 import { RakusukeTitle } from '@/components/brand/Rakusuke';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Card } from '@/components/ui/card';
+import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { isoWeekFromLocalDate } from '@/lib/format/isoWeek';
 import { useScrollToHash } from '@/lib/hooks/useScrollToHash';
 import { useDailySyncOffices } from '@/lib/queries/dailySync';
@@ -179,7 +181,11 @@ export default function KaipokeIntegrationPage() {
         <MonthSendBanner
           run={sendRun}
           stopPending={stopMonthSend.isPending}
-          onStop={() => stopMonthSend.mutate(sendRun.id)}
+          onStop={() =>
+            stopMonthSend.mutate(sendRun.id, {
+              onError: (e) => toast.error(apiErrorMessage(e, '止められませんでした')),
+            })
+          }
           onGoTo={() => {
             setPrepMonth(sendRun.month);
             goTo('prep-send');

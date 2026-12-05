@@ -31,7 +31,7 @@ import {
 import type { KaipokeJob } from '@/lib/schemas/integration';
 
 import { monthLabel } from './expandMonth';
-import { weekLabel } from './MonthSendPanel';
+import { countsText, excludedCount, nightWhen, sendLeftovers, weekLabel } from './MonthSendPanel';
 
 /** JST の今月と来月 ("YYYY-MM")。 */
 export function currentAndNextMonth(now: Date = new Date()): [string, string] {
@@ -222,20 +222,21 @@ function UnsentText({
 export function sendText(send: MonthSendOverview | undefined): string {
   if (!send) return '—';
   const active = send.active && send.active.month === send.month ? send.active : null;
-  if (active?.state === 'running') {
-    const t = active.totals;
-    return `送っています（送った ${t.sent + t.failed + t.unknown} 件）`;
+  if (active?.state === 'running') return `送っています（${countsText(active.totals)}）`;
+  if (active?.state === 'scheduled') return `${nightWhen(active.scheduled_at)}に送ります`;
+  const step = send.step;
+  const when = fmtWhen(step.last_sent_at);
+  if (step.state === 'done') {
+    const n = excludedCount(step.excluded);
+    const parts = [when, n > 0 ? `担当なしなどで送らなかった ${n} 件` : null].filter(Boolean);
+    return `済み${parts.length ? `（${parts.join('・')}）` : ''}`;
   }
-  if (active?.state === 'scheduled') return '今夜 22 時に送ります';
-  const when = fmtWhen(send.step.last_sent_at);
-  if (send.step.state === 'done') return `済み${when ? `（${when}）` : ''}`;
-  const latest = send.latest;
-  if (!latest || !when) return 'まだです';
-  const t = latest.totals;
-  const left = [
-    t.failed > 0 ? `失敗 ${t.failed}` : null,
-    t.unknown > 0 ? `結果不明 ${t.unknown}` : null,
-    t.week_errors > 0 ? `送れなかった週 ${t.week_errors}` : null,
-  ].filter(Boolean);
-  return `最後に送った ${when}${left.length ? `（${left.join('・')}）` : '（その後に予定を変えています）'}`;
+  if (!send.latest || !when) {
+    const ended = send.last_schedule;
+    if (ended?.state === 'cancelled') return 'まだです（予約は取り消しました）';
+    if (ended) return 'まだです（予約を取り下げました）';
+    return 'まだです';
+  }
+  const left = sendLeftovers(step);
+  return `最後に送った ${when}${left.length ? `（${left.join('・')}）` : ''}`;
 }

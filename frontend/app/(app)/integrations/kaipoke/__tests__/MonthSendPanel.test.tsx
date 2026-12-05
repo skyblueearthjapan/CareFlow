@@ -100,7 +100,16 @@ function overview(over: Partial<MonthSendOverview> = {}): MonthSendOverview {
     month: MONTH,
     active: null,
     latest: null,
-    step: { state: 'none', last_sent_at: null, changed_after: false },
+    last_schedule: null,
+    step: {
+      state: 'none',
+      last_sent_at: null,
+      changed_after: false,
+      run_state: null,
+      totals: null,
+      excluded: {},
+    },
+    actual_schedules: [],
     evening_warning: null,
     ...over,
   };
@@ -149,6 +158,58 @@ describe('MonthSendPanel', () => {
     expect(screen.getByTestId('month-send-tonight')).toHaveTextContent('今夜 22 時に送る');
   });
 
+  it('確かめの窓の件数の言い方 (めやす)', () => {
+    renderPanel();
+    fireEvent.click(screen.getByTestId('month-send-now'));
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      '3 週を、週ごとにカイポケを読み直してから送ります（めやす 190 件）。',
+    );
+  });
+
+  it('22 時を過ぎると、予約は「明日（12/6）22 時」と言い、今夜とは言わない', () => {
+    vi.setSystemTime(new Date('2026-12-05T22:10:00+09:00'));
+    renderPanel();
+    expect(screen.getByTestId('month-send-tonight')).toHaveTextContent('明日（12/6）22 時に送る');
+    fireEvent.click(screen.getByTestId('month-send-tonight'));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('明日（12/6）22 時に1月の予定を送りますか？');
+    expect(dialog).not.toHaveTextContent('今夜');
+  });
+
+  it('同じ夜に月の締め (実績) の予約があれば、どちらを先に送るかを確かめの窓に出す', () => {
+    state.overview = overview({
+      actual_schedules: [{ month: '2026-11', scheduled_at: '2026-12-05T22:00:00+09:00' }],
+    });
+    renderPanel();
+    fireEvent.click(screen.getByTestId('month-send-tonight'));
+    const note = screen.getByTestId('month-send-actual-same-night');
+    expect(note).toHaveTextContent(
+      '「月の締め：実績を合わせる」（11月の実績）の予約も入っています',
+    );
+    expect(note).toHaveTextContent('実績を先に送り、終わってから予定を送り始めます');
+    // すぐ送るときは出さない。
+    fireEvent.click(screen.getByRole('button', { name: 'やめる' }));
+    fireEvent.click(screen.getByTestId('month-send-now'));
+    expect(screen.queryByTestId('month-send-actual-same-night')).toBeNull();
+  });
+
+  it('取り消した予約は「最後にまとめて送った」と言わず、分けて出す', () => {
+    state.overview = overview({
+      last_schedule: run({
+        state: 'cancelled',
+        mode: 'tonight',
+        started_at: null,
+        finished_at: '2026-12-05T09:00:00+09:00',
+      }),
+    });
+    renderPanel();
+    expect(screen.getByTestId('month-send-last-schedule')).toHaveTextContent(
+      '最後の予約は取り消しました（12/5 09:00）。',
+    );
+    expect(screen.queryByTestId('month-send-last')).toBeNull();
+    expect(document.body.textContent).not.toContain('最後にまとめて送った');
+  });
+
   it('［今夜 22 時に送る］は確かめてから tonight で予約する', async () => {
     renderPanel();
     fireEvent.click(screen.getByTestId('month-send-tonight'));
@@ -188,7 +249,7 @@ describe('MonthSendPanel', () => {
     });
     renderPanel();
     expect(screen.getByTestId('month-send-scheduled')).toHaveTextContent(
-      '今夜 22:00 に1月の予定を送ります',
+      '今夜 22 時に1月の予定を送ります',
     );
     expect(screen.queryByTestId('month-send-now')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '予約を取り消す' }));
@@ -247,7 +308,9 @@ describe('MonthSendPanel', () => {
     });
     renderPanel(true);
     const box = screen.getByTestId('month-send-running');
-    expect(box).toHaveTextContent('1月の予定を送っています（送った 190 件）');
+    expect(box).toHaveTextContent(
+      '1月の予定を送っています（送れた 188 件・失敗 1 件・結果不明 1 件）',
+    );
     const weeks = screen.getByTestId('month-send-weeks');
     expect(weeks).toHaveTextContent('済み 18');
     expect(weeks).toHaveTextContent('済み 170・失敗 1');
@@ -370,6 +433,8 @@ describe('MonthSendPanel', () => {
     for (const word of [
       'RPA',
       'ジョブ',
+      '差分',
+      '入れ替',
       'dry',
       '反映',
       '突合',

@@ -7,7 +7,7 @@
 import type { MonthSendRun } from '@/lib/queries/monthSend';
 
 import { EmergencyStopButton } from './EmergencyStopButton';
-import { shortMonth } from './MonthSendPanel';
+import { countsText, shortMonth } from './MonthSendPanel';
 
 export function MonthSendBanner({
   run,
@@ -20,8 +20,6 @@ export function MonthSendBanner({
   onStop: () => void;
   onGoTo: () => void;
 }) {
-  const t = run.totals;
-  const done = t.sent + t.failed + t.unknown;
   return (
     <div
       className="flex flex-wrap items-center gap-3 rounded-md border border-brand-primary/40 bg-brand-primary/5 px-4 py-2 text-sm"
@@ -35,7 +33,7 @@ export function MonthSendBanner({
         ) : (
           <>
             いま{shortMonth(run.month)}の予定をまとめて送っています
-            <span className="tnum">（送った {done} 件）</span>
+            <span className="tnum">（{countsText(run.totals)}）</span>
             。終わるまで、ほかの書く操作は待ってください。
           </>
         )}

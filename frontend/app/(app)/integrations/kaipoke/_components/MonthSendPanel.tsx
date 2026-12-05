@@ -29,6 +29,7 @@ import {
   useStartMonthSend,
   useStopMonthSend,
   type MonthSendRun,
+  type MonthSendStep,
   type MonthSendWeek,
   type MonthStatusWeek,
 } from '@/lib/queries/monthSend';
@@ -59,13 +60,70 @@ export function fmtWhen(iso: string | null | undefined): string | null {
   ).padStart(2, '0')}`;
 }
 
+function ymd(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate(),
+  ).padStart(2, '0')}`;
+}
+
 /** 明日 ("YYYY-MM-DD"・端末の日付)。 */
 function tomorrowIso(now: Date = new Date()): string {
   const t = new Date(now);
   t.setDate(t.getDate() + 1);
-  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(
-    t.getDate(),
-  ).padStart(2, '0')}`;
+  return ymd(t);
+}
+
+/** 次の 22 時 (BE の next_default_schedule と同じ：22 時を過ぎていれば翌日の 22 時)。 */
+export function nextNight(now: Date = new Date()): Date {
+  const at = new Date(now);
+  at.setHours(22, 0, 0, 0);
+  if (at.getTime() <= now.getTime()) at.setDate(at.getDate() + 1);
+  return at;
+}
+
+/** 予約の時刻の言い方：「今夜 22 時」「明日（12/6）22 時」「12/8 22 時」。 */
+export function nightWhen(at: string | Date | null | undefined, now: Date = new Date()): string {
+  const d = at instanceof Date ? at : at ? new Date(at) : null;
+  if (!d || Number.isNaN(d.getTime())) return '22 時';
+  const hm =
+    d.getMinutes() === 0
+      ? `${d.getHours()} 時`
+      : `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+  if (ymd(d) === ymd(now)) return `今夜 ${hm}`;
+  if (ymd(d) === tomorrowIso(now)) return `明日（${d.getMonth() + 1}/${d.getDate()}）${hm}`;
+  return `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
+
+/** 送れた・失敗・結果不明の数 (失敗と結果不明は 1 件以上のときだけ)。 */
+export function countsText(t: { sent: number; failed: number; unknown: number }): string {
+  const parts = [`送れた ${t.sent} 件`];
+  if (t.failed > 0) parts.push(`失敗 ${t.failed} 件`);
+  if (t.unknown > 0) parts.push(`結果不明 ${t.unknown} 件`);
+  return parts.join('・');
+}
+
+/** 2 の札が「済み」でないわけ (人が止めた・止まった・失敗・結果不明・その後に変えた)。 */
+export function sendLeftovers(step: MonthSendStep): string[] {
+  const t = step.totals;
+  const out: string[] = [];
+  if (step.run_state === 'stopped') out.push('途中で止めました');
+  if (step.run_state === 'failed') out.push('途中で止まりました');
+  if (t) {
+    if (t.failed > 0) out.push(`失敗 ${t.failed} 件`);
+    if (t.unknown > 0) out.push(`結果不明 ${t.unknown} 件`);
+    if (t.week_errors > 0) out.push(`送れなかった週 ${t.week_errors}`);
+    if (t.not_sent_weeks > 0) out.push(`送っていない週 ${t.not_sent_weeks}`);
+    if (t.stopped_weeks > 0 && step.run_state !== 'stopped') {
+      out.push(`途中で止めた週 ${t.stopped_weeks}`);
+    }
+  }
+  if (step.changed_after) out.push('その後に予定を変えています');
+  return out;
+}
+
+/** 担当なしなどで送らなかった行の合計。 */
+export function excludedCount(excluded: Record<string, number> | undefined): number {
+  return Object.values(excluded ?? {}).reduce((a, n) => a + n, 0);
 }
 
 /** 週の 1 行の状態の言葉。 */
@@ -165,6 +223,11 @@ export function MonthSendPanel({
 
   const pending = start.isPending || retry.isPending;
   const disabled = !credentialsConfigured || busy || Boolean(active) || pending;
+  const night = nextNight();
+  // 同じ夜に、月の締め (月の実績) の予約も入っているか (どちらを先に送るかを知らせる)。
+  const actualSameNight = (data?.actual_schedules ?? []).find(
+    (a) => a.scheduled_at && ymd(new Date(a.scheduled_at)) === ymd(night),
+  );
 
   const onConfirm = async () => {
     const kind = confirm;
@@ -174,11 +237,11 @@ export function MonthSendPanel({
         await retry.mutateAsync({ id: latest.id, mode: 'now' });
         toast.success('送れなかった週を、もう一度送り始めました。進み具合はこの札に出ます。');
       } else if (kind === 'now' || kind === 'tonight') {
-        await start.mutateAsync({ month, mode: kind });
+        const res = await start.mutateAsync({ month, mode: kind });
         toast.success(
           kind === 'now'
             ? `${label}の予定を送り始めました。画面を閉じても続きます。`
-            : `今夜 22 時に${label}の予定を送ります。`,
+            : `${nightWhen(res.active?.scheduled_at ?? nextNight())}に${label}の予定を送ります。`,
         );
       }
     } catch (e) {
@@ -201,7 +264,9 @@ export function MonthSendPanel({
       {otherActive && (
         <p className="rounded-md bg-bg-muted px-3 py-2 text-sm text-text-secondary">
           いま{shortMonth(otherActive.month)}の予定を
-          {otherActive.state === 'scheduled' ? '今夜送る予約が入っています' : '送っています'}
+          {otherActive.state === 'scheduled'
+            ? `${nightWhen(otherActive.scheduled_at)}に送る予約が入っています`
+            : '送っています'}
           。終わるまで、この月はまとめて送れません。
         </p>
       )}
@@ -212,7 +277,7 @@ export function MonthSendPanel({
           data-testid="month-send-scheduled"
         >
           <span className="text-text-primary">
-            今夜 {fmtWhen(ownActive.scheduled_at)?.split(' ')[1] ?? '22:00'} に{label}
+            {nightWhen(ownActive.scheduled_at)}に{label}
             の予定を送ります
             {ownActive.created_by ? `（${ownActive.created_by} が予約しました）` : ''}。
           </span>
@@ -297,7 +362,7 @@ export function MonthSendPanel({
               onClick={() => setConfirm('tonight')}
               data-testid="month-send-tonight"
             >
-              今夜 22 時に送る
+              {nightWhen(night)}に送る
             </Button>
             <span className="text-xs text-text-muted">途中で画面を閉じても続きます。</span>
           </div>
@@ -310,6 +375,7 @@ export function MonthSendPanel({
         </>
       )}
 
+      {!ownActive && data?.last_schedule && <LastSchedule run={data.last_schedule} />}
       {!ownActive && latest && (
         <LastResult run={latest} retryDisabled={disabled} onRetry={() => setConfirm('retry')} />
       )}
@@ -319,7 +385,7 @@ export function MonthSendPanel({
           <DialogHeader>
             <DialogTitle>
               {confirm === 'tonight'
-                ? `今夜 22 時に${label}の予定を送りますか？`
+                ? `${nightWhen(night)}に${label}の予定を送りますか？`
                 : confirm === 'retry'
                   ? '送れなかった週を、もう一度送りますか？'
                   : `${label}の予定を、いまカイポケへまとめて送りますか？`}
@@ -329,17 +395,29 @@ export function MonthSendPanel({
                 {confirm === 'retry' && latest ? (
                   <p>
                     {latest.retry_weeks.map(weekLabel).join('・')}
-                    を、カイポケを読み直してから送ります。結果不明の行がある週は送りません。
+                    を、カイポケを読み直してから送ります。結果不明の行がある週は送りません（カイポケの画面で確かめてから、［週ごとに送る（詳しく）］で送ってください）。
                   </p>
                 ) : (
                   <p>
-                    {previewWeeks.length} 週を、週ごとにカイポケを読み直してから送ります （めやす{' '}
+                    {previewWeeks.length} 週を、週ごとにカイポケを読み直してから送ります（めやす{' '}
                     {previewTotal} 件）。今日と過ぎた日は送りません。
                   </p>
                 )}
                 <p>
                   送っている間は、ほかのカイポケの操作は待ってください。画面を閉じても続きます。
                 </p>
+                {confirm === 'tonight' && actualSameNight?.scheduled_at && (
+                  <p
+                    className="rounded-md bg-warning-bg px-3 py-2 text-warning-strong"
+                    data-testid="month-send-actual-same-night"
+                  >
+                    {nightWhen(actualSameNight.scheduled_at)}には、「月の締め：実績を合わせる」（
+                    {shortMonth(actualSameNight.month)}の実績）の予約も入っています。
+                    {new Date(actualSameNight.scheduled_at).getTime() <= night.getTime()
+                      ? '実績を先に送り、終わってから予定を送り始めます。実績が長引いて予約の時刻から 3 時間を過ぎると、予定の予約は取り下げてお知らせします。'
+                      : '予定を先に送り、終わってから実績を送ります。予定が長引いて 3 時間を過ぎると、実績の予約は取り下げてお知らせします。'}
+                  </p>
+                )}
                 {confirm !== 'tonight' && data?.evening_warning && (
                   <p
                     className="rounded-md bg-warning-bg px-3 py-2 text-warning-strong"
@@ -377,7 +455,6 @@ function RunningRun({
   onStop: () => void;
 }) {
   const t = run.totals;
-  const done = t.sent + t.failed + t.unknown;
   return (
     <div
       className="space-y-2 rounded-md border border-brand-primary/40 p-3"
@@ -388,7 +465,7 @@ function RunningRun({
           {run.stop_requested
             ? '止めています（いま送っている 1 件が終わると止まります）'
             : `${shortMonth(run.month)}の予定を送っています`}
-          <span className="tnum ml-2 text-text-secondary">（送った {done} 件）</span>
+          <span className="tnum ml-2 text-text-secondary">（{countsText(t)}）</span>
         </p>
         <span className="text-xs text-text-muted">
           {fmtWhen(run.started_at)} から{run.created_by ? `・${run.created_by} が押しました` : ''}
@@ -451,7 +528,7 @@ const EXCLUDED_TEXT: Record<string, string> = {
   month_boundary: '月をまたいで日付を変えた（カイポケで手で合わせます）',
 };
 
-function excludedText(excluded: Record<string, number>): string {
+export function excludedText(excluded: Record<string, number>): string {
   return Object.entries(excluded)
     .map(([k, n]) => `${EXCLUDED_TEXT[k] ?? 'そのほか'} ${n} 件`)
     .join('・');
@@ -494,7 +571,7 @@ function Failures({ run }: { run: MonthSendRun }) {
             結果不明（要目視） {run.totals.unknown} 件
           </p>
           <p className="text-xs text-text-muted">
-            書けたか分からない予定です。もう一度送ると二重になることがあるので、カイポケの画面で確かめてください。
+            書けたか分からない予定です。もう一度送ると二重になることがあるので、カイポケの画面で確かめてください。カイポケに無かった予定は、［週ごとに送る（詳しく）］でその週を読み直して送ります。
           </p>
           <ul className="divide-y divide-border-default">
             {unknown.map((r, i) => (
@@ -511,8 +588,19 @@ const END_TEXT: Record<string, string> = {
   completed: '送り終えました',
   stopped: '途中で止めました',
   failed: '途中で止まりました',
-  cancelled: '予約を取り消しました',
 };
+
+/** 送り始める前に終わった最後の予約 (取り消した・取り下げた)。「最後に送った」とは分けて出す。 */
+function LastSchedule({ run }: { run: MonthSendRun }) {
+  const when = fmtWhen(run.finished_at);
+  return (
+    <p className="text-xs text-text-muted" data-testid="month-send-last-schedule">
+      {run.state === 'cancelled'
+        ? `最後の予約は取り消しました${when ? `（${when}）` : ''}。`
+        : `最後の予約は取り下げました${when ? `（${when}）` : ''}。${run.error ?? ''}`}
+    </p>
+  );
+}
 
 function LastResult({
   run,
@@ -524,13 +612,6 @@ function LastResult({
   onRetry: () => void;
 }) {
   const t = run.totals;
-  if (run.state === 'cancelled') {
-    return (
-      <p className="text-xs text-text-muted" data-testid="month-send-last">
-        最後の予約は取り消しました（{fmtWhen(run.finished_at)}）。
-      </p>
-    );
-  }
   const clean =
     run.state === 'completed' && t.failed === 0 && t.unknown === 0 && t.week_errors === 0;
   return (
@@ -540,9 +621,8 @@ function LastResult({
       data-testid="month-send-last"
     >
       <summary className="cursor-pointer text-sm text-text-secondary">
-        最後にまとめて送った結果：{fmtWhen(run.finished_at) ?? '—'} に{END_TEXT[run.state] ?? ''}
-        （済み {t.sent} 件{t.failed > 0 ? `・失敗 ${t.failed} 件` : ''}
-        {t.unknown > 0 ? `・結果不明 ${t.unknown} 件` : ''}
+        最後にまとめて送った結果：{fmtWhen(run.finished_at) ?? '—'} に{END_TEXT[run.state] ?? ''}（
+        {countsText(t)}
         {t.week_errors > 0 ? `・送れなかった週 ${t.week_errors}` : ''}）
       </summary>
       <div className="mt-2 space-y-3">

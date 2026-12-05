@@ -10,6 +10,8 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
 
+import type * as MonthSendPanelModule from '../_components/MonthSendPanel';
+
 const state = vi.hoisted(() => ({
   expand: {} as Record<string, { expanded: boolean; jobStatus?: string }>,
   offices: [] as Array<{ id: string; name: string }>,
@@ -18,8 +20,15 @@ const state = vi.hoisted(() => ({
   expandProps: [] as unknown[],
   syncProps: [] as unknown[],
   monthSend: null as null | {
-    active: { month: string; state: string } | null;
-    step: { state: string; last_sent_at: string | null; changed_after: boolean };
+    active: { month: string; state: string; scheduled_at?: string | null } | null;
+    step: {
+      state: string;
+      last_sent_at: string | null;
+      changed_after: boolean;
+      run_state?: string | null;
+      totals?: Record<string, number> | null;
+      excluded?: Record<string, number>;
+    };
   },
 }));
 
@@ -40,7 +49,8 @@ vi.mock('@/lib/queries/monthSend', () => ({
   isMonthSendActive: (run: { state: string } | null | undefined) =>
     run?.state === 'running' || run?.state === 'scheduled',
 }));
-vi.mock('../_components/MonthSendPanel', () => ({
+vi.mock('../_components/MonthSendPanel', async (importOriginal) => ({
+  ...(await importOriginal<typeof MonthSendPanelModule>()),
   MonthSendPanel: (props: { month: string }) => (
     <div data-testid="month-send-panel">{props.month}</div>
   ),
@@ -198,7 +208,76 @@ describe('MonthPrepSection', () => {
     const step2 = screen.getByTestId('prep-step-2');
     expect(step2).toHaveAttribute('data-state', 'now');
     expect(step2).toHaveTextContent('最後にまとめて送ったのは 12/5 10:31 です。');
-    expect(step2).toHaveTextContent('その後に予定を変えている');
+    expect(step2).toHaveTextContent('その後に変えた予定があるので、もう一度送ってください');
+  });
+
+  const TOTALS = {
+    sent: 10,
+    failed: 0,
+    unknown: 0,
+    excluded: 0,
+    planned: 10,
+    processed: 10,
+    week_errors: 0,
+    not_sent_weeks: 0,
+    stopped_weeks: 0,
+  };
+
+  it('済みの札に、担当なしなどで送らなかった件数を添える', () => {
+    state.expand[FIRST] = { expanded: true, jobStatus: 'completed' };
+    state.monthSend = {
+      active: null,
+      step: {
+        state: 'done',
+        last_sent_at: '2026-12-05T10:31:00+09:00',
+        changed_after: false,
+        run_state: 'completed',
+        totals: { ...TOTALS, excluded: 2 },
+        excluded: { unassigned: 2 },
+      },
+    };
+    renderPrep();
+    expect(screen.getByTestId('prep-step-2')).toHaveTextContent(
+      '送らなかった予定があります（担当が決まっていない 2 件）',
+    );
+  });
+
+  it('人が止めた 1 回は「止めました」と言い、失敗や結果不明があるとは言わない', () => {
+    state.expand[FIRST] = { expanded: true, jobStatus: 'completed' };
+    state.monthSend = {
+      active: null,
+      step: {
+        state: 'not_done',
+        last_sent_at: '2026-12-05T10:31:00+09:00',
+        changed_after: false,
+        run_state: 'stopped',
+        totals: { ...TOTALS, not_sent_weeks: 2, stopped_weeks: 1 },
+        excluded: {},
+      },
+    };
+    renderPrep();
+    const note = screen.getByText(/最後にまとめて送ったのは/);
+    expect(note).toHaveTextContent(
+      '最後にまとめて送ったのは 12/5 10:31 です（途中で止めました・送っていない週 2）。下の結果を見てください。',
+    );
+    expect(note).not.toHaveTextContent('失敗');
+    expect(note).not.toHaveTextContent('結果不明');
+  });
+
+  it('予約が入っている間は、週ごとに送れないわけと取り消し方を出す', () => {
+    state.expand[FIRST] = { expanded: true, jobStatus: 'completed' };
+    const at = new Date();
+    at.setHours(22, 0, 0, 0);
+    if (at.getTime() <= Date.now()) at.setDate(at.getDate() + 1);
+    state.monthSend = {
+      active: { month: FIRST, state: 'scheduled', scheduled_at: at.toISOString() },
+      step: { state: 'scheduled', last_sent_at: null, changed_after: false },
+    };
+    renderPrep();
+    const note = screen.getByTestId('prep-send-weekly-blocked');
+    expect(note).toHaveTextContent('22 時に');
+    expect(note).toHaveTextContent('週ごとには送れません');
+    expect(note).toHaveTextContent('［予約を取り消す］');
   });
 
   it('この月をまとめて送っている間は、1 が済んでいなくても 2 を開く', () => {
