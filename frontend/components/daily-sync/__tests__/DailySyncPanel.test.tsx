@@ -1,16 +1,27 @@
 /**
  * 今日の同期の確かめの一覧 (見るだけ・段階 1): まとまり・印・向き・「昨日見送った」・
- * 押すボタンはまだ使えない、と、スケジュールの帯は管理者・旗 ON のときだけ出ること。
+ * 押すボタンはまだ使えない、一覧を読めなかったときの［もう一度読む］、開き直したときの
+ * 読みの使い回し、と、スケジュールの帯は管理者・旗 ON のときだけ出ること。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-import type { DailySyncItem, DailySyncReadView } from '@/lib/queries/dailySync';
+import { QueryClient } from '@tanstack/react-query';
+import type * as ReactQuery from '@tanstack/react-query';
+
+import {
+  clearRecentDailySyncReads,
+  type DailySyncItem,
+  type DailySyncReadView,
+} from '@/lib/queries/dailySync';
+import type * as DailySyncQueries from '@/lib/queries/dailySync';
 
 const { state } = vi.hoisted(() => ({
   state: {
     view: undefined as DailySyncReadView | undefined,
+    viewError: null as Error | null,
+    refetch: vi.fn(),
     startMutate: vi.fn(),
     patchMutate: vi.fn(),
     offices: [] as Array<{ id: string; name: string }>,
@@ -22,11 +33,25 @@ vi.mock('next-auth/react', () => ({
   useSession: () => ({ data: { user: { role: state.role } }, status: 'authenticated' }),
 }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-vi.mock('@/lib/queries/dailySync', () => ({
+vi.mock('@/lib/queries/dailySync', async (importOriginal) => ({
+  // 使い回しの決まり (dailySyncReadSlot など) は本物を使い、問い合わせの口だけ差し替える。
+  ...(await importOriginal<typeof DailySyncQueries>()),
   useStartDailySyncRead: () => ({ mutate: state.startMutate, isPending: false, isError: false }),
-  useDailySyncRead: () => ({ data: state.view }),
+  useDailySyncRead: () => ({
+    data: state.view,
+    isError: state.viewError !== null,
+    error: state.viewError,
+    isFetching: false,
+    refetch: state.refetch,
+  }),
   usePatchDailySyncItem: () => ({ mutate: state.patchMutate, isPending: false }),
   useDailySyncOffices: (enabled: boolean) => (enabled ? state.offices : []),
+}));
+
+const qc = new QueryClient();
+vi.mock('@tanstack/react-query', async (importOriginal) => ({
+  ...(await importOriginal<typeof ReactQuery>()),
+  useQueryClient: () => qc,
 }));
 
 import { DailySyncBar } from '../DailySyncBar';
@@ -81,6 +106,10 @@ function view(items: DailySyncItem[]): DailySyncReadView {
 
 beforeEach(() => {
   state.view = undefined;
+  state.viewError = null;
+  state.refetch.mockReset();
+  qc.clear();
+  clearRecentDailySyncReads();
   state.startMutate.mockReset();
   state.patchMutate.mockReset();
   state.offices = [];
@@ -188,6 +217,37 @@ describe('DailySyncPanel', () => {
     expect(screen.getByRole('button', { name: '⇧ カイポケへ送る' })).toBeDisabled();
     expect(screen.getByText(/先に取り込んでください/)).toBeInTheDocument();
     expect(screen.getByRole('checkbox')).toBeDisabled();
+  });
+
+  it('一覧を読めなかったら回し続けず、理由と［もう一度読む］を出す', async () => {
+    const user = userEvent.setup();
+    state.startMutate.mockImplementation((_vars, opts) =>
+      opts.onSuccess({ job_id: 'job-1', run_id: 'r', kind: 'plan_import', evening_warning: null }),
+    );
+    state.viewError = new Error('Internal Server Error');
+    render(<DailySyncPanel kind="plan_import" officeId="o1" autoRead />);
+    expect(screen.queryByText(/カイポケを読んでいます/)).toBeNull();
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Internal Server Error');
+    await user.click(within(alert).getByRole('button', { name: 'もう一度読む' }));
+    expect(state.refetch).toHaveBeenCalledTimes(1);
+    // 読み直すボタンも押せる (回り続けない)。
+    expect(screen.getByRole('button', { name: 'カイポケを読み直す' })).toBeEnabled();
+  });
+
+  it('開き直したとき、同じ範囲の読みが 60 秒以内なら二度読まない', () => {
+    state.startMutate.mockImplementation((_vars, opts) =>
+      opts.onSuccess({ job_id: 'job-1', run_id: 'r', kind: 'plan_import', evening_warning: null }),
+    );
+    state.view = view([]);
+    const first = render(<DailySyncPanel kind="plan_import" officeId="o1" autoRead />);
+    expect(state.startMutate).toHaveBeenCalledTimes(1);
+    first.unmount();
+    render(<DailySyncPanel kind="plan_import" officeId="o1" autoRead />);
+    expect(state.startMutate).toHaveBeenCalledTimes(1);
+    // 別の拠点は別の読み。
+    render(<DailySyncPanel kind="plan_import" officeId="o2" autoRead />);
+    expect(state.startMutate).toHaveBeenCalledTimes(2);
   });
 
   it('止まった一覧は理由を出す', () => {

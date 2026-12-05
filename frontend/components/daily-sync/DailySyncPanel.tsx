@@ -18,7 +18,12 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
+import { useQueryClient } from '@tanstack/react-query';
+
 import {
+  dailySyncReadSlot,
+  rememberDailySyncRead,
+  reusableDailySyncRead,
   useDailySyncRead,
   usePatchDailySyncItem,
   useStartDailySyncRead,
@@ -219,31 +224,47 @@ export function DailySyncPanel({ kind, officeId, autoRead = false }: DailySyncPa
   const view = useDailySyncRead(kind, jobId);
   const patch = usePatchDailySyncItem(kind, jobId);
 
+  const qc = useQueryClient();
+  const date = kind === 'plan_import' ? undefined : anchor || undefined;
+  const slot = dailySyncReadSlot(kind, officeId, range, date);
+
   const read = React.useCallback(() => {
     start.mutate(
-      { kind, officeId, range, date: kind === 'plan_import' ? undefined : anchor || undefined },
+      { kind, officeId, range, date },
       {
         onSuccess: (res) => {
+          rememberDailySyncRead(slot, res.job_id, res.evening_warning);
           setJobId(res.job_id);
           setEvening(res.evening_warning);
         },
       },
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps -- start は毎回同じ口
-  }, [kind, officeId, range, anchor]);
+  }, [kind, officeId, range, date, slot]);
 
+  // 開いたら読む (設計: ⇧ は開くたびに読み直す)。ただし同じ流れ・拠点・範囲の読みが
+  // まだ動いている・読み終えて 60 秒以内なら、それを使い回す (開き直しで二重に読まない)。
   const autoStarted = React.useRef(false);
   React.useEffect(() => {
-    if (autoRead && !autoStarted.current) {
-      autoStarted.current = true;
-      read();
+    if (!autoRead || autoStarted.current) return;
+    autoStarted.current = true;
+    const recent = reusableDailySyncRead(qc, kind, slot);
+    if (recent) {
+      setJobId(recent.jobId);
+      setEvening(recent.evening);
+      return;
     }
-  }, [autoRead, read]);
+    read();
+  }, [autoRead, read, qc, kind, slot]);
 
   const data = view.data;
+  // 一覧を読めなかった (404・500・つながらない) ときは回し続けず、理由と［もう一度読む］を出す。
+  const viewFailed = !!jobId && view.isError;
   const reading =
     start.isPending ||
-    (!!jobId && (!data || data.run.status === 'reading' || data.job.status === 'running'));
+    (!!jobId &&
+      !viewFailed &&
+      (!data || data.run.status === 'reading' || data.job.status === 'running'));
   const ready = data?.run.status === 'ready';
   const failed = data?.run.status === 'failed';
 
@@ -323,6 +344,21 @@ export function DailySyncPanel({ kind, officeId, autoRead = false }: DailySyncPa
           カイポケを読んでいます
           {data?.job.total ? `（${data.job.done ?? 0} / ${data.job.total}）` : ''}…
         </p>
+      ) : null}
+
+      {viewFailed ? (
+        <div role="alert" className="flex flex-wrap items-center gap-3 text-error">
+          <span>{apiErrorMessage(view.error, '一覧を読めませんでした')}</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={view.isFetching}
+            onClick={() => void view.refetch()}
+          >
+            もう一度読む
+          </Button>
+        </div>
       ) : null}
 
       {failed ? (

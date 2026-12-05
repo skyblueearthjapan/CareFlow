@@ -13,7 +13,7 @@
  */
 'use client';
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useSession } from 'next-auth/react';
 
 import { fetcher } from '@/lib/api/fetcher';
@@ -83,6 +83,8 @@ export interface MonthStateView {
   started: boolean;
   setting: MonthSettingView | null;
   base_rows: number;
+  /** 今の画面の取り込みの後に基準を進められなかった。［もう一度始める］で置き直すと消える。 */
+  needs_reseed?: boolean;
 }
 
 export interface MonthsOverview {
@@ -192,6 +194,28 @@ export function useStartDailySyncRead() {
 }
 
 const RUNNING = new Set(['running', 'pending']);
+export const DAILY_SYNC_POLL_MS = 2000;
+
+interface PollState<T> {
+  status: 'pending' | 'error' | 'success';
+  data: T | undefined;
+}
+
+/** 読むジョブを見直す間隔。読めなかった (404・500・つながらない) ら止める (画面が［もう一度読む］を出す)。 */
+export function readPollMs(state: PollState<DailySyncReadView>): number | false {
+  if (state.status === 'error') return false;
+  const data = state.data;
+  if (!data) return DAILY_SYNC_POLL_MS;
+  return RUNNING.has(data.job.status ?? '') || data.run.status === 'reading'
+    ? DAILY_SYNC_POLL_MS
+    : false;
+}
+
+/** 始めるジョブを見直す間隔。読めなかったら止める (カードがジョブを手放し、ボタンを戻す)。 */
+export function monthJobPollMs(state: PollState<MonthStartJobView>): number | false {
+  if (state.status === 'error') return false;
+  return RUNNING.has(state.data?.job.status ?? 'running') ? DAILY_SYNC_POLL_MS : false;
+}
 
 export const dailySyncReadKey = (kind: DailySyncKind, jobId: string | null) =>
   ['daily-sync-read', kind, jobId] as const;
@@ -208,12 +232,59 @@ export function useDailySyncRead(kind: DailySyncKind, jobId: string | null) {
         accessToken: auth.accessToken,
         refreshToken: auth.refreshToken,
       }),
-    refetchInterval: (q) => {
-      const data = q.state.data;
-      if (!data) return 2000;
-      return RUNNING.has(data.job.status ?? '') || data.run.status === 'reading' ? 2000 : false;
-    },
+    refetchInterval: (q) => readPollMs(q.state),
   });
+}
+
+/** 同じ流れ・拠点・範囲の読みを、開き直したときに使い回す長さ (読み終えてから)。 */
+export const REUSE_READ_MS = 60_000;
+
+interface RecentRead {
+  jobId: string;
+  at: number;
+  evening: string | null;
+}
+
+/** 窓を開いたときに立てた読み (流れ・拠点・範囲・日ごと)。開き直しで二重に読まないため。 */
+const recentReads = new Map<string, RecentRead>();
+
+export function dailySyncReadSlot(
+  kind: DailySyncKind,
+  officeId: string,
+  range: DailySyncRange,
+  date?: string,
+): string {
+  return [kind, officeId, range, date ?? ''].join('|');
+}
+
+export function rememberDailySyncRead(slot: string, jobId: string, evening: string | null) {
+  recentReads.set(slot, { jobId, at: Date.now(), evening });
+}
+
+/** 試験用: 覚えた読みを忘れる。 */
+export function clearRecentDailySyncReads() {
+  recentReads.clear();
+}
+
+/**
+ * 使い回せる読み (まだ読んでいる・読み終えて 60 秒以内)。読めなかった・古いものは null。
+ * 読み終えた時刻は、問い合わせの最後の更新 (読み終えると見直しが止まる) で見る。
+ */
+export function reusableDailySyncRead(
+  qc: QueryClient,
+  kind: DailySyncKind,
+  slot: string,
+  now: number = Date.now(),
+): RecentRead | null {
+  const entry = recentReads.get(slot);
+  if (!entry) return null;
+  const state = qc.getQueryState<DailySyncReadView, Error>(dailySyncReadKey(kind, entry.jobId));
+  if (state?.status === 'error') return null;
+  const data = state?.data;
+  if (!data) return now - entry.at < REUSE_READ_MS ? entry : null;
+  if (data.run.status === 'failed' || data.job.status === 'failed') return null;
+  if (RUNNING.has(data.job.status ?? '') || data.run.status === 'reading') return entry;
+  return now - state.dataUpdatedAt < REUSE_READ_MS ? entry : null;
 }
 
 /** 行の印・向きを残す (今日の同期の表だけに書く)。 */
@@ -290,7 +361,7 @@ export function useDailySyncMonthJob(jobId: string | null) {
         accessToken: auth.accessToken,
         refreshToken: auth.refreshToken,
       }),
-    refetchInterval: (q) => (RUNNING.has(q.state.data?.job.status ?? 'running') ? 2000 : false),
+    refetchInterval: (q) => monthJobPollMs(q.state),
   });
 }
 

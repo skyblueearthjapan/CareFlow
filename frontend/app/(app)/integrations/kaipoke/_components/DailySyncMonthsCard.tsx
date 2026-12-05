@@ -5,7 +5,8 @@
  *
  * 予定: 月ごとに「始めた／まだ」と、結んだ数 (そろった・向き不明) を出す。月の予定を送り終えた
  * 後に押すと、カイポケの予定を読んで、らく助の訪問と結んだ基準を置く (書くのは今日の同期の表だけ)。
- * もう始めた月は［始め直す］で確かめてから置き直す。
+ * もう始めた月は［もう一度始める］で確かめてから置き直す。今の画面の取り込みの後に基準を
+ * 進められなかった月は「この月はもう一度始める必要があります」と出す。
  * 実績: ［実績の同期を始める］を押した日から、実績を送るの一覧に出す。
  *
  * 管理者で、旗 `kaipoke_daily_sync` が ON の拠点があるときだけ出す。
@@ -88,6 +89,16 @@ export function DailySyncMonthsCard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 決着したときだけ
   }, [jobStatus]);
 
+  // 進み具合を読めなかった (404・500・つながらない) ときは、ジョブを手放してボタンを戻す。
+  const jobFailed = !!jobId && job.isError;
+  React.useEffect(() => {
+    if (!jobFailed) return;
+    toast.error(apiErrorMessage(job.error, '進み具合を読めませんでした。もう一度押してください'));
+    setJobId(null);
+    if (current) void qc.invalidateQueries({ queryKey: dailySyncMonthsKey(current) });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 読めなかったときだけ
+  }, [jobFailed]);
+
   if (!isAdmin || !current) return null;
 
   const running = !!jobId || !!overview.data?.running_job_id;
@@ -159,6 +170,11 @@ export function DailySyncMonthsCard() {
                 <span className="text-text-secondary">
                   {fmtDateTime(m.setting.started_at)}・{countsText(m.setting.counts)}
                 </span>
+                {m.needs_reseed ? (
+                  <span role="status" className="font-bold text-warning">
+                    この月はもう一度始める必要があります
+                  </span>
+                ) : null}
               </>
             ) : (
               <Badge variant="secondary">まだです</Badge>
@@ -171,7 +187,7 @@ export function DailySyncMonthsCard() {
               disabled={running || startMonth.isPending}
               onClick={() => onStartMonth(m)}
             >
-              {m.started ? '始め直す…' : 'この月の同期を始める'}
+              {m.started ? 'もう一度始める…' : 'この月の同期を始める'}
             </Button>
           </li>
         ))}
@@ -196,7 +212,7 @@ export function DailySyncMonthsCard() {
           disabled={startActual.isPending}
           onClick={() => onStartActual()}
         >
-          {actual?.started ? '始め直す…' : '実績の同期を始める'}
+          {actual?.started ? 'もう一度始める…' : '実績の同期を始める'}
         </Button>
       </div>
 
@@ -205,13 +221,13 @@ export function DailySyncMonthsCard() {
           <DialogHeader>
             <DialogTitle>
               {confirm?.kind === 'plan'
-                ? `${monthLabel(confirm.month)}の同期を始め直しますか`
-                : '実績の同期を始め直しますか'}
+                ? `${monthLabel(confirm.month)}の同期をもう一度始めますか`
+                : '実績の同期をもう一度始めますか'}
             </DialogTitle>
             <DialogDescription className="text-sm">
               {confirm?.kind === 'plan'
-                ? 'この月はもう始めています。始め直すと、この月の基準を消して、カイポケの予定をもう一度読んで結び直します。らく助の予定とカイポケには書きません。'
-                : '実績はもう始めています。始め直すと、今日を始めた日にします。今日より前の実績は、月の実績のタブで見直してください。'}
+                ? 'この月はもう始めています。もう一度始めると、この月の基準を消して、カイポケの予定をもう一度読んで結び直します。らく助の予定とカイポケには書きません。'
+                : '実績はもう始めています。もう一度始めると、今日を始めた日にします。今日より前の実績は、月の実績のタブで見直してください。'}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -231,7 +247,7 @@ export function DailySyncMonthsCard() {
                 }
               }}
             >
-              始め直す
+              もう一度始める
             </Button>
           </DialogFooter>
         </DialogContent>
