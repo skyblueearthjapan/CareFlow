@@ -104,6 +104,13 @@ from app.schemas.integrations import (
 )
 from app.schemas.v2.feasibility import ImportFeasibilityRead
 from app.services.diff.engine import service_grade
+from app.services.kaipoke.expand_month import (
+    allowed_expand_months,
+    count_users,
+    counts_from_result,
+    merge_followups,
+    trim_expand_result,
+)
 from app.services.kaipoke_client import (
     KaipokeApiError,
     KaipokeBusyError,
@@ -126,6 +133,12 @@ _PLAN_ACTUAL_STALE_MINUTES = 10
 #: 統合プレビュー (smart-preview) のバックグラウンド実行がこの分数を超えて running
 #: なら残骸。月を跨ぐ週でも export 2 本 (~100s) なので、10 分あれば必ず終わっている。
 _SMART_PREVIEW_STALE_MINUTES = 10
+
+#: async の月の展開 (12/5) は expand-status が /api/expand/result で決着させる。
+#: RPA は 1 名 40 秒 × 126 名で 90 分ほどかかるので、ライブモニターはこの分数まで閉じない。
+_EXPAND_ASYNC_HOLD_MINUTES = 180
+#: RPA が no_result / 別の job_id を返したとき、起動からこの分数を過ぎたら「結果が分からない」で閉じる。
+_EXPAND_RESULT_LOST_MINUTES = 2
 
 router = APIRouter()
 
@@ -589,7 +602,10 @@ async def _reconcile_latest_job(
     # 書き換えは 1 件 20〜30 秒 × 数百件で 2 時間を超えうるので 360 分まで閉じない。
     # 取り直し (export 1 本と判定) は取り直し系と同じ 120 分。
     _monthly_ops = ("monthly-actual-refresh", "monthly-actual-apply")
-    if _op in (
+    # async の月の展開 (12/5) は expand-status が /api/expand/result で決着させる。
+    # 古い RPA の展開 (params.async なし) は今までどおりここで閉じる。
+    _async_expand = _op == "expand" and bool((job.params or {}).get("async"))
+    if _async_expand or _op in (
         "events-preview",
         "events-outbound",
         "plan-actual-compare",
@@ -600,7 +616,9 @@ async def _reconcile_latest_job(
         _created = job.created_at
         if _created is not None and _created.tzinfo is None:
             _created = _created.replace(tzinfo=UTC)
-        if _op == "smart-preview":
+        if _async_expand:
+            _hold = _EXPAND_ASYNC_HOLD_MINUTES
+        elif _op == "smart-preview":
             _hold = _SMART_PREVIEW_STALE_MINUTES
         elif _op == "monthly-actual-apply":
             _hold = 360
@@ -1162,38 +1180,163 @@ async def get_week_schedule(
     return WeekScheduleRead(week_start=week_start, week_end=week_end, rows=rows)
 
 
+def _aware(dt: datetime | None) -> datetime | None:
+    if dt is not None and dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt
+
+
+async def _settle_async_expand_jobs(db, kaipoke: KaipokeClient) -> None:
+    """走っている async の月の展開を ``/api/expand/result`` で決着させる (12/5)。
+
+    RPA は 1 枠で、結果のストアも最後の展開の 1 件だけ。``job_id`` が合うものだけを
+    決着させ、合わない (RPA の再起動・別の展開) ものは起動から
+    ``_EXPAND_RESULT_LOST_MINUTES`` 分を過ぎたら「結果が分からない」で閉じる。
+    RPA が古い (404) か届かないときは何もしない (ライブモニターの決着に任せる)。
+    """
+    active = (
+        await db.scalars(
+            select(KaipokeJob)
+            .where(KaipokeJob.status.in_(_ACTIVE_JOB_STATUSES))
+            .order_by(KaipokeJob.created_at.desc())
+            .limit(20)
+        )
+    ).all()
+    jobs = [
+        j
+        for j in active
+        if (j.params or {}).get("op") == "expand" and (j.params or {}).get("async")
+    ]
+    if not jobs:
+        return
+    try:
+        res = await kaipoke.expand_result()
+    except KaipokeApiError:
+        return
+    r_status = res.get("status")
+    r_job_id = str(res.get("job_id") or "")
+    now = datetime.now(UTC)
+    changed = False
+    for job in jobs:
+        summary = dict(job.result_summary or {})
+        if r_job_id == str(job.id):
+            if r_status == "completed":
+                job.status = "completed"
+                summary["result"] = trim_expand_result(res.get("result"))
+            elif r_status == "failed":
+                job.status = "failed"
+                summary["error"] = str(res.get("error") or "展開が失敗しました")
+            else:
+                continue  # running
+        else:
+            started = _aware(job.started_at or job.created_at)
+            if started is None or now - started < timedelta(minutes=_EXPAND_RESULT_LOST_MINUTES):
+                continue
+            job.status = "completed"
+            summary["result_unknown"] = True
+        job.result_summary = summary
+        job.completed_at = now
+        changed = True
+    if changed:
+        await _commit_or_409(db)
+
+
+def _expand_result_of(job: KaipokeJob) -> dict[str, Any] | None:
+    """async の展開ジョブが RPA から受け取った結果。古い展開 (結果を取りに行かない) は None。"""
+    if not (job.params or {}).get("async"):
+        return None
+    result = (job.result_summary or {}).get("result")
+    return result if isinstance(result, dict) else None
+
+
 @router.get(
     "/expand-status",
     response_model=ExpandStatusRead,
-    summary="対象月の展開状況 (展開は月1回・2回目ブロック判定用・admin)",
+    summary="対象月の展開状況と最後の結果 (admin)",
 )
 async def get_expand_status(
     db: DbDep,
     _user: Annotated[User, Depends(require_role("admin"))],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
     month: Annotated[str, Query(pattern=r"^\d{4}-\d{2}$")],
 ) -> ExpandStatusRead:
-    """CareFlow の実行履歴 (KaipokeJob) から、その月が展開済みかを判定する。
+    """CareFlow の実行履歴 (KaipokeJob) から、その月の展開の状況と結果を返す。
 
-    展開は月1回・2回目は既存を上書きするため、UI 側で再展開をブロックする判断に使う。
-    完了済みの expand ジョブ (params.op=expand, params.month=month) があれば展開済み。
+    - ``expanded``：月全体のジョブ (userIds なし) が completed / running / pending なら true
+      (投入直後の pending も「展開済み」= 二重展開を防ぐ安全側)。
+    - 結果：月全体の最後のジョブの ``users[]`` に、その後の 1 名ずつの上書きを重ねる。
+    - 呼ばれるたびに、走っている async の展開を RPA の結果で決着させる。
     """
-    # pending も含める: 展開ジョブは作成直後 pending で flush される。二重展開を
-    # 防ぐため、投入直後でも「展開済み」扱いにする（安全側）。
-    job = await db.scalar(
-        select(KaipokeJob)
-        .where(
-            KaipokeJob.params["op"].astext == "expand",
-            KaipokeJob.params["month"].astext == month,
-            KaipokeJob.status.in_(("completed", "running", "pending")),
+    await _settle_async_expand_jobs(db, kaipoke)
+
+    jobs = (
+        await db.scalars(
+            select(KaipokeJob)
+            .where(
+                KaipokeJob.params["op"].astext == "expand",
+                KaipokeJob.params["month"].astext == month,
+            )
+            .order_by(KaipokeJob.created_at.desc())
+            .limit(50)
         )
-        .order_by(KaipokeJob.created_at.desc())
-        .limit(1)
+    ).all()
+    month_wide = [j for j in jobs if not (j.params or {}).get("user_ids")]
+    expanded_job = next(
+        (j for j in month_wide if j.status in ("completed", "running", "pending")), None
     )
+    main = month_wide[0] if month_wide else None
+    main_created = _aware(main.created_at) if main else None
+    followup_jobs = [
+        j
+        for j in jobs
+        if (j.params or {}).get("user_ids")
+        and (main_created is None or (_aware(j.created_at) or main_created) >= main_created)
+    ]
+
+    running_user_ids: list[str] = []
+    followups: list[list[dict[str, Any]]] = []
+    for j in reversed(followup_jobs):  # 古い順に重ねる
+        if j.status in _ACTIVE_JOB_STATUSES:
+            running_user_ids.extend(str(u) for u in (j.params or {}).get("user_ids") or [])
+            continue
+        fr = _expand_result_of(j)
+        if fr is not None:
+            followups.append([u for u in fr.get("users") or [] if isinstance(u, dict)])
+
+    main_result = _expand_result_of(main) if main else None
+    main_users = [u for u in (main_result or {}).get("users") or [] if isinstance(u, dict)]
+    users = merge_followups(main_users, followups)
+    counts: dict[str, int] | None
+    if users:
+        counts = count_users(users)
+    elif main_result is not None:
+        counts = counts_from_result(main_result)
+    else:
+        counts = None
+    main_params = (main.params or {}) if main else {}
+    main_summary = (main.result_summary or {}) if main else {}
+    main_running = main is not None and main.status in _ACTIVE_JOB_STATUSES
+    res = main_result or {}
+
     return ExpandStatusRead(
         month=month,
-        expanded=job is not None,
-        expanded_at=(job.completed_at or job.started_at) if job else None,
-        job_id=job.id if job else None,
+        expanded=expanded_job is not None,
+        expanded_at=(
+            (expanded_job.completed_at or expanded_job.started_at) if expanded_job else None
+        ),
+        job_id=expanded_job.id if expanded_job else None,
+        job_status=main.status if main else None,
+        running=main_running or bool(running_user_ids),
+        running_user_ids=running_user_ids,
+        engine=res.get("engine"),
+        mode=res.get("mode") or main_params.get("mode"),
+        counts=counts,
+        users=users,
+        error=str(main_summary.get("error")) if main and main.status == "failed" else None,
+        result_unknown=bool(main and main.status == "completed" and main_result is None),
+        stopped=bool(res.get("stopped")),
+        stop_reason=res.get("stop_reason"),
+        not_visited_count=int(res.get("not_visited_count") or 0),
     )
 
 
@@ -1209,22 +1352,47 @@ async def trigger_expand(
     user: Annotated[User, Depends(require_role("admin"))],
     kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
 ) -> JobAccepted:
+    # 展開は最初の POST で書く。試しの段は無い (RPA も断る・12/5)。
+    if payload.dry_run:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="展開に試しの段はありません。押すとすぐカイポケに書きます。",
+        )
+    # 12/5 PO：展開する月は来月〜いまの月＋3 か月だけ (いまの月と過ぎた月は展開しない)。
+    allowed = allowed_expand_months(jst_today())
+    if payload.month not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"展開できる月は {allowed[0]}〜{allowed[-1]} です。"
+                "いまの月と過ぎた月は展開しません。"
+            ),
+        )
     await _raise_if_source_job_running(db)
+    params: dict[str, Any] = {"op": "expand", "month": payload.month, "dry_run": False}
+    if payload.mode is not None:
+        params["mode"] = payload.mode
+    if payload.user_ids is not None:
+        params["user_ids"] = list(payload.user_ids)
     job = KaipokeJob(
         job_type="fetch",
         week_start=_month_to_week_start(payload.month),
-        params={"op": "expand", "month": payload.month, "dry_run": payload.dry_run},
+        params=params,
         status="pending",
         created_by_user_id=user.id,
     )
     db.add(job)
     await db.flush()
 
-    # /api/expand は同期で 15-20 分ブロックし、frontend→backend は Cloudflare の
-    # ~100s 制限もある。短い timeout で投げ、Timeout(504) は「起動した」とみなして
-    # 202 running を返す (kaipoke は走り続け、ライブモニターが完了を reconcile する)。
-    # 旧GAS の「524→status ポーリング」パターンの移植。
-    body: dict[str, Any] = {"month": payload.month, "dryRun": payload.dry_run}
+    # async:true で起動し、結果は expand-status が /api/expand/result で取る (12/5)。
+    # 古い RPA は async を知らず同期で 15-20 分ブロックする。短い timeout で投げ、
+    # Timeout(504) は「起動した」とみなして 202 running を返す (今までどおり、
+    # ライブモニターが完了を reconcile する)。旧GAS の「524→status ポーリング」の移植。
+    body: dict[str, Any] = {"month": payload.month, "async": True, "job_id": str(job.id)}
+    if payload.mode is not None:
+        body["mode"] = payload.mode
+    if payload.user_ids is not None:
+        body["user_ids"] = list(payload.user_ids)
     _attach_credentials(body, await _kaipoke_credentials(db))
     try:
         upstream = await kaipoke.expand(body, timeout=25.0)
@@ -1243,8 +1411,17 @@ async def trigger_expand(
         job.completed_at = datetime.now(UTC)
         job.result_summary = {"error": str(exc), "body": exc.body}
         await _commit_or_409(db)
+        if exc.status_code == 400:
+            # 月・mode などを RPA が書く前に断った。理由をそのまま返す。
+            reason = exc.body.get("error") if isinstance(exc.body, dict) else None
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"カイポケの展開が断りました：{reason or exc}",
+            ) from exc
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
+    if upstream.get("async"):
+        job.params = {**params, "async": True}
     await _persist_job_after_kaipoke_call(db, job=job, kaipoke_response=upstream)
     return JobAccepted(
         job_id=job.id,

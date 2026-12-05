@@ -14,12 +14,14 @@ from typing import Any
 import pytest
 from sqlalchemy import select
 
+from app.api.v1.integrations import jst_today
 from app.core.security import create_access_token, hash_password
 from app.models import User
 from app.models.kaipoke_credential import KaipokeCredential
 from app.models.kaipoke_job import KaipokeJob
 from app.services import kaipoke_client as kc_module
 from app.services.kaipoke.credentials import decrypt_password
+from app.services.kaipoke.expand_month import allowed_expand_months
 
 
 class StubKaipokeClient:
@@ -185,7 +187,8 @@ async def test_expand_and_apply_attach_credentials(client, db, stub_kaipoke) -> 
     res = await client.post(
         "/api/v1/integrations/expand",
         headers=_bearer(admin),
-        json={"month": "2026-07", "dryRun": True},
+        # 展開に試しの段は無い (12/5)。月は来月〜＋3 か月だけ。
+        json={"month": allowed_expand_months(jst_today())[0]},
     )
     assert res.status_code == 202, res.text
     name, payload = stub_kaipoke.calls[-1]
