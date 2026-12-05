@@ -181,13 +181,17 @@ vi.mock('../cockpit/SyncBar', () => ({
     onSelectDiff,
     onUnsentChange,
     extra,
+    officeId,
   }: {
     onSelectDiff: (m: unknown) => void;
     onUnsentChange?: (keys: Set<string>) => void;
     // 職員の表示では帯と同じ行に「職員の道具」が載る (schedule-unit-switch 設計 D3)。
     extra?: React.ReactNode;
+    // 今日の同期の旗は、スケジュールで選んでいる拠点で決める (連携の段階 3 §15-2)。
+    officeId?: string | null;
   }) => (
     <>
+      <span data-testid="stub-sync-bar" data-office={String(officeId)} />
       {extra}
       <button
         type="button"
@@ -1160,6 +1164,17 @@ describe('CourseDayTablePanel — 職員スケジュールタブ (運転席・FE
     expect(screen.queryByTestId('staff-tools')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('course-day-tab-0'));
     expect(screen.getByTestId('stub-report-unsent')).toBeInTheDocument();
+  });
+
+  it('(band) カイポケの帯はどの表示でも 1 つだけで、選んでいる拠点を渡す (連携の段階 3 §15)', () => {
+    setupHooks();
+    renderStaffTab();
+    expect(screen.getAllByTestId('stub-sync-bar')).toHaveLength(1);
+    expect(screen.getByTestId('stub-sync-bar')).toHaveAttribute('data-office', 'null');
+    // 今日の同期の帯 (前の 2 行目) はもう出さない。
+    expect(screen.queryByTestId('daily-sync-bar')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('schedule-unit-course'));
+    expect(screen.getAllByTestId('stub-sync-bar')).toHaveLength(1);
   });
 
   it('(u4) 週・タイムラインの段の中で別の職員・別の時刻へ動かすと move (同じ曜日) → assign を同じ組で呼ぶ', async () => {
