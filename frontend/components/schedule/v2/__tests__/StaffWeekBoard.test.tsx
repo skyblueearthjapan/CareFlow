@@ -1018,7 +1018,7 @@ describe('StaffWeekBoard — 1 日だけの表示 (PO 指摘 2026-10-21)', () =>
 
   it('氏名の列は 200px に固め、残りをその日の列へ (週の 6 列は今のまま)', () => {
     renderDay(0);
-    const table = screen.getByTestId('staff-week-board').querySelector('table')!;
+    const table = screen.getByTestId('staff-week-board').querySelector('table[data-layout]')!;
     expect(table.dataset.layout).toBe('day');
     expect(table.className).toContain('table-fixed');
     expect(table.className).toContain('w-full');
@@ -1026,7 +1026,7 @@ describe('StaffWeekBoard — 1 日だけの表示 (PO 指摘 2026-10-21)', () =>
     cleanup();
 
     renderDay(undefined);
-    const weekTable = screen.getByTestId('staff-week-board').querySelector('table')!;
+    const weekTable = screen.getByTestId('staff-week-board').querySelector('table[data-layout]')!;
     expect(weekTable.dataset.layout).toBe('week');
     expect(screen.queryByTestId('staff-week-col-name')).not.toBeInTheDocument();
   });
@@ -1080,5 +1080,88 @@ describe('StaffWeekBoard — 1 日だけの表示 (PO 指摘 2026-10-21)', () =>
     expect(ev.compareDocumentPosition(cards) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // ドロップ先のセル (testid / droppable) はそのまま。
     expect(cell.tagName).toBe('TD');
+  });
+});
+
+describe('StaffWeekBoard — 日付の見出しを上に残す (2026-12-05)', () => {
+  it('見出しは sticky の箱に出て、本体の表には見出しを持たない', () => {
+    renderBoard();
+    const box = screen.getByTestId('staff-week-board-sticky');
+    expect(box.className).toContain('sticky');
+    const head = screen.getByTestId('staff-week-head');
+    expect(box.contains(head)).toBe(true);
+    expect(within(head).getByText('職員氏名')).toBeInTheDocument();
+    expect(within(head).getByText('7/20（月）')).toBeInTheDocument();
+    expect(within(head).getAllByRole('columnheader')).toHaveLength(7);
+    const body = screen.getByTestId('staff-week-board').querySelector('table[data-layout]')!;
+    expect(body.querySelector('thead')).toBeNull();
+    expect(box.contains(body)).toBe(false);
+    // 列の最小幅は本体のセルで持つ (今と同じ幅)。
+    expect(screen.getByTestId(`staff-week-cell-${STAFF_1}-0`).className).toContain('min-w-[11rem]');
+    expect(
+      screen.getByTestId(`staff-week-row-${STAFF_1}`).querySelector('td')!.className,
+    ).toContain('min-w-[9rem]');
+  });
+
+  it('本体の 1 行目のセルの幅を測って見出しの列と表の幅に当てる', () => {
+    const widths = [150, 180, 190, 176, 176, 176, 200];
+    const spy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.tagName === 'TABLE' && this.dataset.layout) {
+          return { left: 0, right: 1248, width: 1248, top: 0, bottom: 0, height: 0 } as DOMRect;
+        }
+        if (this.tagName === 'TD') {
+          const row = this.parentElement as HTMLTableRowElement;
+          const i = Array.from(row.cells).indexOf(this as HTMLTableCellElement);
+          const left = widths.slice(0, i).reduce((a, b) => a + b, 0);
+          return {
+            left,
+            right: left + widths[i],
+            width: widths[i],
+            top: 0,
+            bottom: 0,
+            height: 0,
+          } as DOMRect;
+        }
+        return { left: 0, right: 0, width: 0, top: 0, bottom: 0, height: 0 } as DOMRect;
+      });
+    try {
+      renderBoard();
+      const head = screen.getByTestId('staff-week-head');
+      expect(head.style.width).toBe('1248px');
+      expect(head.className).toContain('table-fixed');
+      const cols = Array.from(head.querySelectorAll('col')).map((c) => c.style.width);
+      expect(cols).toEqual(widths.map((w) => `${w}px`));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('1 日だけのときも見出し (日付と件数) は上の箱に出て、氏名の列は 200px', () => {
+    render(
+      <StaffWeekBoard
+        templates={templates}
+        officeNameById={new Map([[OFFICE_ID, '稲毛']])}
+        visits={visits}
+        assignedStaffByTemplateWeekday={assigned}
+        staffMap={staffMap}
+        staffEventsByStaff={events}
+        weekStart={WEEK_START}
+        onPatientClick={vi.fn()}
+        onlyWeekday={0}
+        dayCounts={new Map([[`${STAFF_1}:0`, { visits: 2, patients: 2, companions: 0 }]])}
+      />,
+    );
+    const head = screen.getByTestId('staff-week-head');
+    expect(within(head).getAllByRole('columnheader')).toHaveLength(2);
+    expect(head).toContainElement(screen.getByTestId('staff-week-day-summary-0'));
+    // 測れないとき (jsdom) は本体と同じ形 (氏名 200px・残りはその日) で描く。
+    expect(head.className).toContain('w-full');
+    expect(head.querySelector('col')!.style.width).toBe('200px');
+    // 1 日のときは週の最小幅を付けない。
+    expect(screen.getByTestId(`staff-week-cell-${STAFF_1}-0`).className).not.toContain(
+      'min-w-[11rem]',
+    );
   });
 });

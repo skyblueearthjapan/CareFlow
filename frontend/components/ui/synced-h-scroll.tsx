@@ -11,6 +11,10 @@
  * 2026-08-23 (PO 決定・案A): 横スクロールバーは **上の1本に統一**。下のブラウザ既定バーは
  * 非表示にし(横スワイプ/Shift+ホイールは従来どおり効く)、代わりに盤面の空いている部分を
  * 掴んでドラッグすると横に動く(パン)。初回だけ小さなヒントを出す。
+ *
+ * 2026-12-05 (PO 決定): `stickyHeader` を渡すと、上のバーの下に見出しを置き、2 つを 1 つの
+ * sticky の箱にまとめる。見出しは overflow-hidden の箱に入れ、本体の scrollLeft を写して
+ * 表と一緒に横へ動かす (本体の中の th は本体がスクロールの箱になるため縦に固定できない)。
  */
 import * as React from 'react';
 
@@ -33,6 +37,8 @@ export interface SyncedHScrollProps {
   dragToPan?: boolean;
   /** 初回ヒントの localStorage キー。null でヒント無し。 */
   hintKey?: string | null;
+  /** 縦スクロール中も上に残す見出し。上のバーと同じ sticky の箱に入り、本体と一緒に横へ動く。 */
+  stickyHeader?: React.ReactNode;
 }
 
 /** パン対象外 = 操作要素やドラッグ要素(およびその子孫)。 */
@@ -50,8 +56,10 @@ export function SyncedHScroll({
   singleBar = true,
   dragToPan = true,
   hintKey = 'carelink-hscroll-hint-v1',
+  stickyHeader,
 }: SyncedHScrollProps) {
   const topRef = React.useRef<HTMLDivElement>(null);
+  const headRef = React.useRef<HTMLDivElement>(null);
   const bodyRef = React.useRef<HTMLDivElement>(null);
   const [scrollWidth, setScrollWidth] = React.useState(0);
   const [clientWidth, setClientWidth] = React.useState(0);
@@ -87,6 +95,7 @@ export function SyncedHScroll({
   }, []);
 
   const needsScroll = scrollWidth > clientWidth + 1;
+  const hasHeader = stickyHeader != null;
 
   // ─── 初回ヒント ───
   const [hint, setHint] = React.useState(false);
@@ -154,25 +163,51 @@ export function SyncedHScroll({
     }
   };
 
+  const topBar = (
+    <div
+      ref={topRef}
+      aria-hidden="true"
+      data-testid={testId ? `${testId}-top-scrollbar` : undefined}
+      className={cn(
+        'overflow-x-auto overflow-y-hidden bg-bg-base',
+        // 見出しがあるときは外側の箱ごと sticky にする。
+        !hasHeader && sticky && `sticky ${topOffsetClassName} z-[2]`,
+        needsScroll ? 'h-3.5' : 'h-0',
+        topClassName,
+      )}
+      onScroll={() => {
+        sync(topRef.current, bodyRef.current);
+        if (hint) dismissHint();
+      }}
+    >
+      <div style={{ width: scrollWidth, height: 1 }} />
+    </div>
+  );
+
   return (
     <div data-testid={testId}>
-      <div
-        ref={topRef}
-        aria-hidden="true"
-        data-testid={testId ? `${testId}-top-scrollbar` : undefined}
-        className={cn(
-          'overflow-x-auto overflow-y-hidden bg-bg-base',
-          sticky && `sticky ${topOffsetClassName} z-[2]`,
-          needsScroll ? 'h-3.5' : 'h-0',
-          topClassName,
-        )}
-        onScroll={() => {
-          sync(topRef.current, bodyRef.current);
-          if (hint) dismissHint();
-        }}
-      >
-        <div style={{ width: scrollWidth, height: 1 }} />
-      </div>
+      {hasHeader ? (
+        <div
+          data-testid={testId ? `${testId}-sticky` : undefined}
+          className={cn(sticky && `sticky ${topOffsetClassName} z-[3]`)}
+        >
+          {topBar}
+          <div
+            ref={headRef}
+            data-testid={testId ? `${testId}-header` : undefined}
+            className="overflow-hidden"
+            onWheel={(e) => {
+              // 見出しは自分では動かないので、横のホイールは本体へ渡す。
+              const body = bodyRef.current;
+              if (body && e.deltaX !== 0) body.scrollLeft += e.deltaX;
+            }}
+          >
+            {stickyHeader}
+          </div>
+        </div>
+      ) : (
+        topBar
+      )}
       {hint && needsScroll ? (
         <div
           role="status"
@@ -201,7 +236,13 @@ export function SyncedHScroll({
           dragToPan && needsScroll && (panning ? 'cursor-grabbing select-none' : 'cursor-grab'),
           className,
         )}
-        onScroll={() => sync(bodyRef.current, topRef.current)}
+        onScroll={() => {
+          sync(bodyRef.current, topRef.current);
+          // 見出しは上のバーからの同期中も含め、本体の位置へ必ずそろえる。
+          if (headRef.current && bodyRef.current) {
+            headRef.current.scrollLeft = bodyRef.current.scrollLeft;
+          }
+        }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={endPan}

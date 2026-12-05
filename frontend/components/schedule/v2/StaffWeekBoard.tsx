@@ -253,6 +253,8 @@ interface StaffWeekDropCellProps {
   onNativeDragOver?: React.DragEventHandler<HTMLTableCellElement>;
   onNativeDragLeave?: React.DragEventHandler<HTMLTableCellElement>;
   onNativeDrop?: React.DragEventHandler<HTMLTableCellElement>;
+  /** 列の最小幅など (週の 6 列は min-w-[11rem])。 */
+  className?: string;
   children: React.ReactNode;
 }
 
@@ -277,6 +279,7 @@ function StaffWeekDropCell({
   onNativeDragOver,
   onNativeDragLeave,
   onNativeDrop,
+  className,
   children,
 }: StaffWeekDropCellProps) {
   const { isOver, setNodeRef } = useDroppable({
@@ -290,6 +293,7 @@ function StaffWeekDropCell({
       ref={setNodeRef}
       className={[
         'group/cell border-r border-border-subtle px-2 py-1.5 transition-colors',
+        className ?? '',
         off ? 'bg-amber-50' : '',
         // 候補セル (同じ曜日の列) は淡い破線、重なり中は強く光らせる。
         dropHighlight && !highlightStrong
@@ -495,6 +499,49 @@ export function StaffWeekBoard({
     return n;
   };
 
+  // ─── 見出し (上に残す) の列幅を本体の 1 行目に合わせる ───
+  // 見出しは本体の表の外 (SyncedHScroll の sticky の箱) に描くので、列幅は本体の
+  // 1 行目のセルの境目を測って当てる。測れない (幅 0・jsdom など) ときは当てない。
+  const bodyTableRef = React.useRef<HTMLTableElement>(null);
+  const [headLayout, setHeadLayout] = React.useState<{ cols: number[]; width: number } | null>(
+    null,
+  );
+  const measureHead = React.useCallback(() => {
+    const table = bodyTableRef.current;
+    const row = table?.tBodies[0]?.rows[0];
+    if (!table || !row) return;
+    const rects = Array.from(row.cells).map((c) => c.getBoundingClientRect());
+    const width = table.getBoundingClientRect().width;
+    const cols = rects.map((r, i) => (rects[i + 1]?.left ?? r.right) - r.left);
+    const next = width > 0 && cols.every((w) => w > 0) ? { cols, width } : null;
+    setHeadLayout((prev) => {
+      if (prev === next) return prev;
+      if (
+        prev &&
+        next &&
+        prev.width === next.width &&
+        prev.cols.length === next.cols.length &&
+        prev.cols.every((w, i) => w === next.cols[i])
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
+  // 中身が変わると列の配分も変わるので、描画のたびに測る (値が同じなら state は変えない)。
+  React.useLayoutEffect(() => {
+    measureHead();
+  });
+  React.useEffect(() => {
+    const table = bodyTableRef.current;
+    if (!table || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => measureHead());
+    ro.observe(table);
+    const row = table.tBodies[0]?.rows[0];
+    if (row) Array.from(row.cells).forEach((c) => ro.observe(c));
+    return () => ro.disconnect();
+  }, [measureHead, rowKeys, shownWeekdays]);
+
   if (rowKeys.length === 0) {
     return (
       <p className="px-3 py-6 text-center text-sm text-text-muted" data-testid="staff-week-empty">
@@ -503,9 +550,63 @@ export function StaffWeekBoard({
     );
   }
 
+  // 日付・曜日の見出し。縦にスクロールしても上に残す (PO 決定 2026-12-05)。
+  // 本体の表とは別の表なので、列幅は measureHead で測った本体の幅を当てる。
+  const stickyHeader = (
+    <table
+      className={cn(
+        'border-collapse text-xs',
+        headLayout ? 'table-fixed' : isDay ? 'w-full table-fixed' : 'min-w-full',
+      )}
+      style={headLayout ? { width: headLayout.width } : undefined}
+      data-testid="staff-week-head"
+    >
+      {headLayout ? (
+        <colgroup>
+          {headLayout.cols.map((w, i) => (
+            <col key={i} style={{ width: w }} />
+          ))}
+        </colgroup>
+      ) : isDay ? (
+        <colgroup>
+          <col style={{ width: DAY_NAME_COL_PX }} />
+          <col />
+        </colgroup>
+      ) : null}
+      <thead>
+        <tr className="border-b border-border-default bg-bg-muted">
+          <th
+            scope="col"
+            className="sticky left-0 z-[1] border-r border-border-default bg-bg-muted px-3 py-2 text-left font-medium text-text-secondary"
+          >
+            職員氏名
+          </th>
+          {shownWeekdays.map((wd) => (
+            <th
+              key={wd}
+              scope="col"
+              className="border-r border-border-subtle px-2 py-2 text-left font-medium text-text-secondary"
+            >
+              {format(addDays(weekStart, wd), 'M/d')}（{WEEKDAY_LABELS[wd]}）
+              {onlyWeekday != null && dayCounts ? (
+                <span
+                  className="tnum block text-[11px] font-normal text-text-muted"
+                  data-testid={`staff-week-day-summary-${wd}`}
+                >
+                  訪問 {dayTotal(wd)}件 / 出勤 {workingCount(wd)}人
+                </span>
+              ) : null}
+            </th>
+          ))}
+        </tr>
+      </thead>
+    </table>
+  );
+
   return (
-    <SyncedHScroll data-testid="staff-week-board">
+    <SyncedHScroll data-testid="staff-week-board" stickyHeader={stickyHeader}>
       <table
+        ref={bodyTableRef}
         className={
           isDay
             ? 'w-full table-fixed border-collapse text-xs'
@@ -521,37 +622,6 @@ export function StaffWeekBoard({
             <col data-testid="staff-week-col-day" />
           </colgroup>
         ) : null}
-        <thead>
-          <tr className="border-b border-border-default bg-bg-muted">
-            <th
-              className={cn(
-                'sticky left-0 z-[1] border-r border-border-default bg-bg-muted px-3 py-2 text-left font-medium text-text-secondary',
-                !isDay && 'min-w-[9rem]',
-              )}
-            >
-              職員氏名
-            </th>
-            {shownWeekdays.map((wd) => (
-              <th
-                key={wd}
-                className={cn(
-                  'border-r border-border-subtle px-2 py-2 text-left font-medium text-text-secondary',
-                  !isDay && 'min-w-[11rem]',
-                )}
-              >
-                {format(addDays(weekStart, wd), 'M/d')}（{WEEKDAY_LABELS[wd]}）
-                {onlyWeekday != null && dayCounts ? (
-                  <span
-                    className="tnum block text-[11px] font-normal text-text-muted"
-                    data-testid={`staff-week-day-summary-${wd}`}
-                  >
-                    訪問 {dayTotal(wd)}件 / 出勤 {workingCount(wd)}人
-                  </span>
-                ) : null}
-              </th>
-            ))}
-          </tr>
-        </thead>
         <tbody>
           {rowKeys.map((rowKey) => {
             const staff = rowKey === UNASSIGNED_KEY ? null : staffMap.get(rowKey);
@@ -571,7 +641,12 @@ export function StaffWeekBoard({
                 data-highlight={highlightStaffId === rowKey ? 'true' : undefined}
                 data-testid={`staff-week-row-${rowKey}`}
               >
-                <td className="sticky left-0 z-[1] border-r border-border-default bg-bg-base px-3 py-2">
+                <td
+                  className={cn(
+                    'sticky left-0 z-[1] border-r border-border-default bg-bg-base px-3 py-2',
+                    !isDay && 'min-w-[9rem]',
+                  )}
+                >
                   <span className="block font-bold text-text-primary">
                     {staff ? staff.name : '（担当なし）'}
                   </span>
@@ -682,6 +757,8 @@ export function StaffWeekBoard({
                       rowKey={rowKey}
                       weekday={wd}
                       off={!!off}
+                      // 列の最小幅は本体のセルで持つ (見出しを外へ出したため・今と同じ幅)。
+                      className={isDay ? undefined : 'min-w-[11rem]'}
                       dropHighlight={dropHighlight}
                       dragOverHere={dragOverHere}
                       nativeDroppable={droppable}
