@@ -4,7 +4,8 @@
 カイポケの実績を突き合わせ、選んだ行だけ RPA でカイポケの実績の時刻を書き換え、確かめ、
 月の一覧 (Excel) を出す。判定の決まりは ``app.services.monthly_actual.judge``。
 
-POST   /api/v1/monthly-actual/scheduled/run      — 予約の時刻を過ぎた反映を始める (VPS の cron 用)
+POST   /api/v1/monthly-actual/scheduled/run      — 予約の時刻を過ぎた反映を始める (VPS の cron 用・
+                                                 連携の「月をまとめて送る」の予約も始める)
 GET    /api/v1/monthly-actual/{month}            — 判定の一覧と件数 (新しい実績があれば判定し直す)
 POST   /api/v1/monthly-actual/{month}/refresh    — カイポケの実績を取り直して判定し直す (202)
 POST   /api/v1/monthly-actual/{month}/judge      — 保存済みの実績で判定し直す (RPA を呼ばない)
@@ -146,10 +147,28 @@ async def run_scheduled(
     _admin: AdminDep,
     kaipoke: KaipokeDep,
 ) -> dict[str, Any]:
-    tick = await svc.run_due_schedules(db)
-    for started in tick.started:
-        background.add_task(svc.run_apply_job, job_id=uuid.UUID(started["job_id"]), client=kaipoke)
-    return tick.as_dict()
+    from app.services.kaipoke import month_send
+
+    # 月をまとめて送る途中は、週と週の合間にカイポケが空いて見える。そこへ月の実績を
+    # 割り込ませない (予約は残し、次の回に始める)。
+    sending = await month_send.active_run(db)
+    if sending is not None and sending.state == "running":
+        out: dict[str, Any] = {"started": [], "waiting": [], "dropped": [], "held": True}
+    else:
+        tick = await svc.run_due_schedules(db)
+        for started in tick.started:
+            background.add_task(
+                svc.run_apply_job, job_id=uuid.UUID(started["job_id"]), client=kaipoke
+            )
+        out = tick.as_dict()
+    # 連携の画面の「月をまとめて送る」の今夜 22 時の予約も、この cron で始める
+    # (VPS の cron を増やさない・設計 renkei-page-redesign §15-1)。月の実績が始めた直後は
+    # カイポケが塞がっているので、そちらは次の回まで待つ。
+    month_tick = await month_send.run_due(db)
+    for run_id in month_tick.started:
+        background.add_task(month_send.run_month_send_job, run_id=uuid.UUID(run_id), client=kaipoke)
+    out["month_send"] = month_tick.as_dict()
+    return out
 
 
 @router.patch("/rows/{row_id}", summary="月の実績: 反映する／しない (月を付けない形・admin)")

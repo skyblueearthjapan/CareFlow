@@ -1,0 +1,794 @@
+"""月をまとめて送る (連携の画面の段階 2) と 今月のようす の試験.
+
+正典: ``docs/plans/renkei-page-redesign-design-2026-12-05.md`` §15。
+
+守りたい性質:
+  * 週は「選んだ月に重なる月曜」のうち、明日以降で選んだ月の日がある週だけ (月をまたぐ週を含む)。
+  * 週ごとに「読み直して比べる → 選んだ月の日だけ送る」を順に回す。
+  * 409 は 1 回だけ読み直して送る。2 回目の 409 はその週を失敗にして次の週へ進む。
+  * ［止める］: 予約は取り消し、送っている途中は今の週を止めて残りを送らない。
+  * 行ごとの結果 (成功・失敗・結果不明・送らなかった) を数える。結果不明の週は送り直さない。
+  * 一度に 1 本。今夜 22 時の予約・3 時間の取り下げ・見張りが止まった 1 回の後始末。
+  * ``month-status`` はカイポケを呼ばず、シートも知らせも作らない。
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy import func, select
+
+from app.core.security import create_access_token, hash_password
+from app.models import User
+from app.models.correction_sheet import CorrectionSheet
+from app.models.kaipoke_job import KaipokeJob
+from app.models.kaipoke_month_send import KaipokeMonthSend
+from app.models.notification import Notification
+from app.models.office import Office
+from app.models.patient import Patient
+from app.models.staff import Staff
+from app.models.visit import Visit
+from app.services import kaipoke_client as kc_module
+from app.services.kaipoke import month_send as ms
+from app.services.kaipoke import month_status as mst
+from app.services.kaipoke.csv_builder import HEADER
+from app.services.kaipoke.csv_snapshot import save_snapshot
+from app.services.kaipoke.sync_report_items import write_job_items
+
+JST = ZoneInfo("Asia/Tokyo")
+BASE = "/api/v1/integrations"
+
+
+def _today() -> date:
+    return datetime.now(JST).date()
+
+
+def _next_month(today: date | None = None) -> str:
+    t = today or _today()
+    y, m = (t.year + 1, 1) if t.month == 12 else (t.year, t.month + 1)
+    return f"{y:04d}-{m:02d}"
+
+
+# --- 共通 -------------------------------------------------------------------------------
+
+
+class StubKaipoke:
+    """呼ばれたら記録するだけ (month-status・始めるときに呼ばれないことを確かめる)。"""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def aclose(self) -> None:  # pragma: no cover
+        pass
+
+    def __getattr__(self, name: str):
+        async def _call(*_a: Any, **_k: Any) -> dict[str, Any]:
+            self.calls.append(name)
+            return {}
+
+        return _call
+
+
+@pytest.fixture
+def stub_kaipoke():
+    stub = StubKaipoke()
+    kc_module.set_test_client(stub)  # type: ignore[arg-type]
+    try:
+        yield stub
+    finally:
+        kc_module.set_test_client(None)
+
+
+@pytest.fixture
+def fast(monkeypatch):
+    monkeypatch.setattr(ms, "POLL_SECONDS", 0.0)
+    monkeypatch.setattr(ms, "IDLE_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(ms, "CONFLICT_WAIT_SECONDS", 0.0)
+
+
+@pytest.fixture
+def no_background(monkeypatch) -> list[uuid.UUID]:
+    """API が背景で送り始めるのを止める (始めた 1 回の id だけを控える)。"""
+    started: list[uuid.UUID] = []
+
+    async def _fake(*, run_id: uuid.UUID, client: Any, steps: Any = None) -> None:
+        started.append(run_id)
+
+    monkeypatch.setattr(ms, "run_month_send_job", _fake)
+    return started
+
+
+async def _admin(db, email: str = "ms-admin@example.com") -> User:
+    user = User(email=email, password_hash=hash_password("x-x-x-x-x-x"), role="admin")
+    user.name = "事務A"
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    return user
+
+
+def _bearer(user: User) -> dict[str, str]:
+    token = create_access_token(subject=user.id, role=user.role, staff_id=user.staff_id)
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _row(date_iso: str, outcome: str, reason: str | None = None, name: str = "山田 花子"):
+    return {
+        "kind": "row",
+        "direction": "outbound",
+        "date": date_iso,
+        "start": "10:00",
+        "end": "10:35",
+        "user_name": name,
+        "action": "add",
+        "before": None,
+        "after": {"staff1": "田中 看護師"},
+        "outcome": outcome,
+        "reason": reason,
+    }
+
+
+class FakeSteps:
+    """カイポケを呼ばない週ごとの 1 歩。週ごとの行の結果 (outcome) を決めておける。"""
+
+    def __init__(self, db, outcomes: dict[str, list[tuple[str, str | None]]] | None = None):
+        self.db = db
+        self.outcomes = outcomes or {}
+        self.calls: list[tuple[str, str]] = []
+        self.diff_conflicts: dict[str, int] = {}
+        self.apply_conflicts: dict[str, int] = {}
+        self.apply_nothing: dict[str, ms.StepNothingError] = {}
+        self.on_poll = None
+        self.job_status = "completed"
+        self.stopped: list[uuid.UUID] = []
+        self._week_of_sheet: dict[uuid.UUID, str] = {}
+
+    async def busy(self, _db) -> str | None:
+        return None
+
+    async def diff(self, _db, _user, monday: date) -> uuid.UUID:
+        key = monday.isoformat()
+        self.calls.append(("diff", key))
+        if self.diff_conflicts.get(key, 0) > 0:
+            self.diff_conflicts[key] -= 1
+            raise ms.StepConflictError("kaipoke busy")
+        sheet_id = uuid.uuid4()
+        self._week_of_sheet[sheet_id] = key
+        return sheet_id
+
+    async def apply(self, db, _user, sheet_id: uuid.UUID, month: str) -> uuid.UUID:
+        key = self._week_of_sheet[sheet_id]
+        self.calls.append(("apply", f"{key}:{month}"))
+        if self.apply_conflicts.get(key, 0) > 0:
+            self.apply_conflicts[key] -= 1
+            raise ms.StepConflictError("kaipoke busy")
+        if key in self.apply_nothing:
+            raise self.apply_nothing[key]
+        job = KaipokeJob(
+            job_type="push",
+            status="running",
+            week_start=date.fromisoformat(key),
+            params={"op": "apply", "week_start": key, "month": month},
+        )
+        db.add(job)
+        await db.flush()
+        rows = self.outcomes.get(key, [("success", None)])
+        await write_job_items(db, job.id, [_row(key, o, r) for (o, r) in rows])
+        await db.commit()
+        return job.id
+
+    async def poll(self, db, _user, job_id: uuid.UUID):
+        if self.on_poll is not None:
+            await self.on_poll(db, job_id)
+        job = await db.get(KaipokeJob, job_id, populate_existing=True)
+        if job.status == "running" and self.job_status != "running":
+            job.status = self.job_status
+        await db.commit()
+        return job.status not in ("pending", "running"), None, None
+
+    async def stop_job(self, db, _user, job_id: uuid.UUID) -> None:
+        self.stopped.append(job_id)
+        job = await db.get(KaipokeJob, job_id, populate_existing=True)
+        job.status = "cancelled"
+        await db.commit()
+
+    def steps(self) -> ms.Steps:
+        return ms.Steps(
+            busy=self.busy, diff=self.diff, apply=self.apply, poll=self.poll, stop_job=self.stop_job
+        )
+
+
+async def _start_now(db, user: User, month: str | None = None) -> KaipokeMonthSend:
+    return await ms.start(db, month=month or _next_month(), mode="now", user_id=user.id)
+
+
+# --- 週の並び ------------------------------------------------------------------------
+
+
+def test_weeks_of_month_includes_crossing_weeks_and_skips_past_days() -> None:
+    # 2027 年 1 月: 1/1 は金曜。12/28 の週 (1/1〜1/3) と 1/25 の週 (1/25〜1/31) を含む。
+    weeks = ms.weeks_of_month("2027-01", date(2026, 12, 5))
+    assert [w["week_start"] for w in weeks] == [
+        "2026-12-28",
+        "2027-01-04",
+        "2027-01-11",
+        "2027-01-18",
+        "2027-01-25",
+    ]
+    assert weeks[0]["date_from"] == "2027-01-01"
+    assert weeks[0]["date_to"] == "2027-01-03"
+    assert weeks[0]["crosses_month"] is True
+    assert weeks[-1]["date_to"] == "2027-01-31"
+
+    # いまの月: 今日と過ぎた日は送らない (明日から)。週の途中なら明日から。
+    cur = ms.weeks_of_month("2026-12", date(2026, 12, 9))  # 水曜
+    assert cur[0]["week_start"] == "2026-12-07"
+    assert cur[0]["date_from"] == "2026-12-10"
+    # 12/28 の週は 12 月の日 (12/28〜12/31) だけ。
+    assert cur[-1]["week_start"] == "2026-12-28"
+    assert cur[-1]["date_to"] == "2026-12-31"
+
+    # 月末の日: 明日が次の月なら送る週は無い。
+    assert ms.weeks_of_month("2026-12", date(2026, 12, 31)) == []
+
+
+# --- 順に送る・数える ------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_sends_week_by_week_and_counts_rows(db, fast) -> None:
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    weeks = [w["week_start"] for w in run.weeks]
+    month = run.month
+    fake = FakeSteps(
+        db,
+        {
+            weeks[0]: [("success", None), ("excluded", "past"), ("excluded", "unassigned")],
+            weeks[1]: [
+                ("success", None),
+                ("failed", "user_not_found"),
+                ("unknown", "register_failed"),
+            ],
+        },
+    )
+    done = await ms.run_month_send(db, run.id, fake.steps())
+
+    assert done is not None and done.state == "completed"
+    # 週ごとに 読み直す → 送る の順。送る月は選んだ月。
+    expected = []
+    for w in weeks:
+        expected += [("diff", w), ("apply", f"{w}:{month}")]
+    assert fake.calls == expected
+    w0, w1 = done.weeks[0], done.weeks[1]
+    assert w0["state"] == "done"
+    assert w0["counts"] == {"sent": 1, "failed": 0, "unknown": 0, "excluded": 1, "past": 1}
+    assert w0["excluded"] == {"unassigned": 1}
+    assert w0["attention"] is True
+    assert w1["state"] == "failed"
+    assert w1["counts"]["failed"] == 1 and w1["counts"]["unknown"] == 1
+    reasons = {f["outcome"]: f["reason"] for f in w1["failures"]}
+    assert "利用者様が見つかりません" in reasons["failed"]
+    assert "カイポケの画面で確かめて" in reasons["unknown"]
+    t = ms.totals(done.weeks)
+    assert t["sent"] == len(weeks)  # どの週も成功は 1 件ずつ
+    assert t["failed"] == 1 and t["unknown"] == 1
+    # 結果不明の行がある週は送り直さない (二重の行を防ぐ)。
+    assert ms.retry_weeks(done) == []
+
+
+@pytest.mark.asyncio
+async def test_conflict_is_retried_once_then_week_fails_and_next_week_continues(db, fast) -> None:
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    weeks = [w["week_start"] for w in run.weeks]
+    fake = FakeSteps(db)
+    fake.diff_conflicts[weeks[0]] = 1  # 1 回目の読み直しで 409 → もう 1 回で通る
+    fake.apply_conflicts[weeks[1]] = 2  # 送るのが 2 回とも 409 → その週は失敗
+    done = await ms.run_month_send(db, run.id, fake.steps())
+
+    assert done.state == "completed"
+    assert done.weeks[0]["state"] == "done" and done.weeks[0]["retried"] is True
+    assert [c for c in fake.calls if c[1].startswith(weeks[0])].count(("diff", weeks[0])) == 2
+    assert done.weeks[1]["state"] == "failed"
+    assert done.weeks[1]["error"] == ms.MSG_BUSY
+    # 409 の後は読み直してから送る (2 回とも diff → apply)。
+    w1_calls = [c[0] for c in fake.calls if c[1].startswith(weeks[1])]
+    assert w1_calls == ["diff", "apply", "diff", "apply"]
+    # 次の週へ進んでいる。
+    assert done.weeks[2]["state"] == "done"
+    # 失敗した週だけもう一度送る: 送れなかった週だけ。
+    assert ms.retry_weeks(done) == [weeks[1]]
+
+
+@pytest.mark.asyncio
+async def test_nothing_to_send_is_done_with_a_plain_note(db, fast) -> None:
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    weeks = [w["week_start"] for w in run.weeks]
+    fake = FakeSteps(db)
+    fake.apply_nothing[weeks[0]] = ms._nothing_from_detail(
+        "2027 年 1 月分の送っていない行はありません（送信済みか、差分がありません）"
+    )
+    fake.apply_nothing[weeks[1]] = ms._nothing_from_detail(
+        "選択された修正はすべて送信対象外です（担当なし…）"
+    )
+    done = await ms.run_month_send(db, run.id, fake.steps())
+    assert done.weeks[0]["state"] == "done"
+    assert done.weeks[0]["note"] == "送る予定はありませんでした"
+    assert done.weeks[0]["attention"] is False
+    assert done.weeks[1]["attention"] is True
+    assert "修正" not in done.weeks[1]["note"]
+
+
+@pytest.mark.asyncio
+async def test_stop_while_sending_stops_the_week_and_skips_the_rest(db, fast) -> None:
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    weeks = [w["week_start"] for w in run.weeks]
+    fake = FakeSteps(db, {weeks[0]: [("success", None), ("pending", None)]})
+    fake.job_status = "running"
+
+    async def press_stop(db_, _job_id):
+        await ms.request_stop(db_, run_id=run.id)
+
+    fake.on_poll = press_stop
+    done = await ms.run_month_send(db, run.id, fake.steps())
+
+    assert done.state == "stopped"
+    assert len(fake.stopped) == 1
+    assert done.weeks[0]["state"] == "stopped"
+    # 止めたときにまだ結果の無かった行は「結果不明」。送った分は残る。
+    assert done.weeks[0]["counts"]["sent"] == 1
+    assert done.weeks[0]["counts"]["unknown"] == 1
+    assert "止めたときに送っていました" in done.weeks[0]["failures"][0]["reason"]
+    assert all(w["state"] == "not_sent" for w in done.weeks[1:])
+    assert ("diff", weeks[1]) not in fake.calls
+    # ［止める］で止めた 1 回の「送っていない週」は、失敗した週の送り直しに入れない。
+    assert ms.retry_weeks(done) == []
+
+
+@pytest.mark.asyncio
+async def test_job_stopped_elsewhere_stops_the_month_send(db, fast) -> None:
+    """上の 1 行の［止める］で週の送信が止められたら、月の送信も止める。"""
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    fake = FakeSteps(db)
+    fake.job_status = "cancelled"
+    done = await ms.run_month_send(db, run.id, fake.steps())
+    assert done.state == "stopped"
+    assert done.weeks[0]["state"] == "stopped"
+    assert done.weeks[1]["state"] == "not_sent"
+
+
+@pytest.mark.asyncio
+async def test_stop_before_start_of_week_sends_nothing(db, fast) -> None:
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    await ms.request_stop(db, run_id=run.id)
+    fake = FakeSteps(db)
+    done = await ms.run_month_send(db, run.id, fake.steps())
+    assert done.state == "stopped"
+    assert fake.calls == []
+
+
+# --- 一度に 1 本・予約・後始末 -------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_only_one_month_send_at_a_time(db) -> None:
+    user = await _admin(db)
+    await _start_now(db, user)
+    with pytest.raises(ms.MonthSendError) as e:
+        await ms.start(db, month=_next_month(), mode="tonight", user_id=user.id)
+    assert e.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_month_outside_the_window_is_refused(db) -> None:
+    user = await _admin(db)
+    with pytest.raises(ms.MonthSendError) as e:
+        await ms.start(db, month="2020-01", mode="now", user_id=user.id)
+    assert e.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_now_is_refused_while_another_kaipoke_job_runs(db) -> None:
+    user = await _admin(db)
+    db.add(
+        KaipokeJob(job_type="push", status="running", week_start=_today(), params={"op": "apply"})
+    )
+    await db.commit()
+    with pytest.raises(ms.MonthSendError) as e:
+        await _start_now(db, user)
+    assert e.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_tonight_schedule_runs_when_due_and_drops_after_three_hours(db) -> None:
+    user = await _admin(db)
+    run = await ms.start(db, month=_next_month(), mode="tonight", user_id=user.id)
+    assert run.state == "scheduled"
+    at = run.scheduled_at if run.scheduled_at.tzinfo else run.scheduled_at.replace(tzinfo=UTC)
+    assert at.astimezone(JST).time() == time(22, 0)
+    assert run.weeks == []
+
+    # まだ時刻の前: 始めない。
+    tick = await ms.run_due(db, now=at - timedelta(minutes=1))
+    assert tick.started == []
+    # 時刻を過ぎた: 週を決めて始める。
+    tick = await ms.run_due(db, now=at + timedelta(minutes=5))
+    assert tick.started == [str(run.id)]
+    got = await db.get(KaipokeMonthSend, run.id, populate_existing=True)
+    assert got.state == "running" and len(got.weeks) >= 4
+
+    # 別の予約: 3 時間を過ぎても始められなければ取り下げて知らせる。
+    got.state = "completed"
+    await db.commit()
+    late = await ms.start(db, month=_next_month(), mode="tonight", user_id=user.id)
+    late_at = (
+        late.scheduled_at if late.scheduled_at.tzinfo else late.scheduled_at.replace(tzinfo=UTC)
+    )
+    tick = await ms.run_due(db, now=late_at + timedelta(hours=3, minutes=1))
+    assert tick.dropped == [str(late.id)]
+    late = await db.get(KaipokeMonthSend, late.id, populate_existing=True)
+    assert late.state == "failed" and "3 時間" in late.error
+    n = await db.scalar(
+        select(func.count()).select_from(Notification).where(Notification.reference_id == late.id)
+    )
+    assert n == 1
+
+
+@pytest.mark.asyncio
+async def test_schedule_waits_while_kaipoke_is_busy(db) -> None:
+    user = await _admin(db)
+    run = await ms.start(db, month=_next_month(), mode="tonight", user_id=user.id)
+    db.add(
+        KaipokeJob(job_type="push", status="running", week_start=_today(), params={"op": "apply"})
+    )
+    await db.commit()
+    at = run.scheduled_at if run.scheduled_at.tzinfo else run.scheduled_at.replace(tzinfo=UTC)
+    tick = await ms.run_due(db, now=at + timedelta(minutes=1))
+    assert tick.waiting == [str(run.id)]
+    got = await db.get(KaipokeMonthSend, run.id, populate_existing=True)
+    assert got.state == "scheduled"
+
+
+@pytest.mark.asyncio
+async def test_stale_run_is_closed_and_interrupted_weeks_can_be_resent(db) -> None:
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    weeks = [dict(w) for w in run.weeks]
+    weeks[0]["state"] = "done"
+    weeks[0]["counts"] = {"sent": 3, "failed": 0, "unknown": 0, "excluded": 0, "past": 0}
+    weeks[1]["state"] = "sending"
+    run.weeks = weeks
+    run.heartbeat_at = datetime.now(UTC) - timedelta(minutes=ms.STALE_MINUTES + 1)
+    await db.commit()
+
+    view = await ms.overview(db, run.month)
+    assert view["active"] is None
+    latest = view["latest"]
+    assert latest["state"] == "failed"
+    assert latest["weeks"][1]["state"] == "failed"
+    # 送っている途中で止まった週は結果が分からないので送り直さない。送っていない週は送り直す。
+    assert weeks[1]["week_start"] not in latest["retry_weeks"]
+    assert latest["retry_weeks"] == [w["week_start"] for w in weeks[2:]]
+
+
+@pytest.mark.asyncio
+async def test_step_state_done_only_when_clean_and_unchanged(db, fast) -> None:
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    done = await ms.run_month_send(db, run.id, FakeSteps(db).steps())
+    step = await ms.step_state(db, done, _today())
+    assert step["state"] == "done"
+
+    # 送った後に、その月の明日以降の訪問を変えた → 済みにしない。
+    # (試験の SQLite の更新時刻は秒までなので、送り始めを 1 分前にしておく)
+    done.started_at = datetime.now(UTC) - timedelta(minutes=1)
+    await db.commit()
+    office = Office(name="稲毛", code="INAGE")
+    db.add(office)
+    await db.flush()
+    patient = Patient(
+        code="PT-MS-1",
+        name="山田　花子",
+        status="active",
+        insurance="medical",
+        primary_office_id=office.id,
+    )
+    db.add(patient)
+    await db.flush()
+    first = date.fromisoformat(f"{done.month}-01")
+    db.add(
+        Visit(
+            patient_id=patient.id,
+            visit_date=first + timedelta(days=9),
+            start_time=time(10, 0),
+            end_time=time(10, 35),
+            type="regular",
+            status="planned",
+            source="auto",
+            required_staff_count=1,
+        )
+    )
+    await db.commit()
+    step = await ms.step_state(db, done, _today())
+    assert step["state"] == "not_done" and step["changed_after"] is True
+    assert step["last_sent_at"] is not None
+
+
+# --- API ----------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_api_start_get_stop_and_retry(client, db, stub_kaipoke, no_background) -> None:
+    user = await _admin(db)
+    month = _next_month()
+    res = await client.post(
+        f"{BASE}/month-send/start", json={"month": month, "mode": "now"}, headers=_bearer(user)
+    )
+    assert res.status_code == 202, res.text
+    body = res.json()
+    run_id = body["active"]["id"]
+    assert body["active"]["state"] == "running"
+    assert len(no_background) == 1
+    # 始めるときにカイポケは呼ばない (背景で順に呼ぶ)。
+    assert stub_kaipoke.calls == []
+
+    # 2 本目は 409。
+    res = await client.post(
+        f"{BASE}/month-send/start", json={"month": month, "mode": "tonight"}, headers=_bearer(user)
+    )
+    assert res.status_code == 409
+
+    # 開き直しても同じ姿。
+    res = await client.get(f"{BASE}/month-send", params={"month": month}, headers=_bearer(user))
+    assert res.status_code == 200
+    assert res.json()["active"]["id"] == run_id
+    assert res.json()["step"]["state"] == "running"
+
+    # 止める (送っている途中は印だけ)。
+    res = await client.post(f"{BASE}/month-send/{run_id}/stop", headers=_bearer(user))
+    assert res.status_code == 200
+    assert res.json()["active"]["stop_requested"] is True
+
+    # 送り直しは、終わるまで 409。
+    res = await client.post(
+        f"{BASE}/month-send/{run_id}/retry", json={"mode": "now"}, headers=_bearer(user)
+    )
+    assert res.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_api_tonight_and_cancel_schedule(client, db, stub_kaipoke, no_background) -> None:
+    user = await _admin(db)
+    month = _next_month()
+    res = await client.post(
+        f"{BASE}/month-send/start", json={"month": month, "mode": "tonight"}, headers=_bearer(user)
+    )
+    assert res.status_code == 202, res.text
+    active = res.json()["active"]
+    assert active["state"] == "scheduled" and active["scheduled_at"]
+    assert no_background == []  # 予約は背景で始めない (cron が始める)
+
+    res = await client.delete(f"{BASE}/month-send/{active['id']}/schedule", headers=_bearer(user))
+    assert res.status_code == 200
+    assert res.json()["active"] is None
+    assert res.json()["latest"]["state"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_api_retry_creates_a_run_with_failed_weeks_only(
+    client, db, stub_kaipoke, no_background, fast
+) -> None:
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    weeks = [w["week_start"] for w in run.weeks]
+    fake = FakeSteps(db, {weeks[1]: [("failed", "entry_not_found")]})
+    await ms.run_month_send(db, run.id, fake.steps())
+
+    res = await client.post(
+        f"{BASE}/month-send/{run.id}/retry", json={"mode": "now"}, headers=_bearer(user)
+    )
+    assert res.status_code == 202, res.text
+    active = res.json()["active"]
+    assert active["retry_of"] == str(run.id)
+    assert [w["week_start"] for w in active["weeks"]] == [weeks[1]]
+
+
+@pytest.mark.asyncio
+async def test_api_requires_admin(client, db) -> None:
+    staff_user = User(
+        email="ms-staff@example.com", password_hash=hash_password("x-x-x-x"), role="staff"
+    )
+    db.add(staff_user)
+    await db.commit()
+    await db.refresh(staff_user)
+    res = await client.get(
+        f"{BASE}/month-send", params={"month": _next_month()}, headers=_bearer(staff_user)
+    )
+    assert res.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_scheduled_cron_starts_month_send(client, db, stub_kaipoke, no_background) -> None:
+    """今ある月の実績の cron (``/monthly-actual/scheduled/run``) が予約も始める。"""
+    user = await _admin(db)
+    run = await ms.start(db, month=_next_month(), mode="tonight", user_id=user.id)
+    run.scheduled_at = datetime.now(UTC) - timedelta(minutes=1)
+    await db.commit()
+    res = await client.post("/api/v1/monthly-actual/scheduled/run", headers=_bearer(user))
+    assert res.status_code == 200, res.text
+    assert res.json()["month_send"]["started"] == [str(run.id)]
+    assert no_background == [run.id]
+
+
+# --- 今月のようす -----------------------------------------------------------------------
+
+
+async def _seed_visit(db, d: date) -> None:
+    office = Office(name="稲毛", code=f"IN-{d.isoformat()}")
+    db.add(office)
+    await db.flush()
+    staff = Staff(name="田中　看護師", role="staff", primary_office_id=office.id)
+    staff.qualification = "看護師"
+    db.add(staff)
+    await db.flush()
+    patient = Patient(
+        code=f"PT-{d.isoformat()}",
+        name="山田　花子",
+        status="active",
+        insurance="medical",
+        primary_office_id=office.id,
+    )
+    db.add(patient)
+    await db.flush()
+    db.add(
+        Visit(
+            patient_id=patient.id,
+            visit_date=d,
+            start_time=time(10, 0),
+            end_time=time(10, 35),
+            type="regular",
+            status="planned",
+            source="auto",
+            required_staff_count=1,
+            primary_staff_id=staff.id,
+        )
+    )
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_month_status_counts_without_kaipoke_sheets_or_notifications(
+    client, db, stub_kaipoke
+) -> None:
+    mst.clear_cache()
+    user = await _admin(db)
+    month = _next_month()
+    first = date.fromisoformat(f"{month}-01")
+    # 月をまたがない週の水曜に 1 件 (カイポケの写しは空 = 未送信 1)。
+    monday = first + timedelta(days=(7 - first.weekday()) % 7)
+    await _seed_visit(db, monday + timedelta(days=2))
+    await save_snapshot(
+        db,
+        office_id=None,
+        month=month,
+        week_start=None,
+        csv_text=",".join(HEADER) + "\r\n",
+        source_op="test",
+    )
+    await db.commit()
+
+    res = await client.get(f"{BASE}/month-status", params=[("month", month)], headers=_bearer(user))
+    assert res.status_code == 200, res.text
+    m = res.json()["months"][0]
+    assert m["month"] == month
+    assert m["unsent"] == 1
+    assert m["past_diff"] == 0
+    assert m["read_at"] is not None
+    week = next(w for w in m["weeks"] if w["week_start"] == monday.isoformat())
+    assert week["unsent"] == 1
+    # 月をまたぐ週は、その週の写しが無ければ数えない (偽の違いを出さない)。
+    crossing = [w for w in m["weeks"] if w["crosses_month"]]
+    assert all(w["unsent"] is None for w in crossing)
+
+    # 副作用が無い: カイポケを呼ばない・シートも知らせも作らない。
+    assert stub_kaipoke.calls == []
+    assert await db.scalar(select(func.count()).select_from(CorrectionSheet)) == 0
+    assert await db.scalar(select(func.count()).select_from(Notification)) == 0
+
+
+@pytest.mark.asyncio
+async def test_month_status_rejects_bad_month(client, db, stub_kaipoke) -> None:
+    user = await _admin(db)
+    res = await client.get(
+        f"{BASE}/month-status", params=[("month", "2026-13")], headers=_bearer(user)
+    )
+    assert res.status_code == 422
+
+
+# --- 既定の 1 歩 (今の口の関数をそのまま呼ぶ) ---------------------------------------------
+
+
+class FlowKaipoke:
+    """diff-local の export・apply・空いた後の結果を返すだけのカイポケ (書いた行は覚える)。"""
+
+    def __init__(self, day: int) -> None:
+        self.day = day
+        self.calls: list[str] = []
+        self.applied: list[dict[str, Any]] = []
+
+    async def aclose(self) -> None:  # pragma: no cover
+        pass
+
+    async def status(self) -> dict[str, Any]:
+        self.calls.append("status")
+        return {"current_task": {"running": False}}
+
+    async def export(self, payload: dict[str, Any], *, timeout: float | None = None):
+        self.calls.append("export")
+        return {"result": {"success": True, "csv_content": ",".join(HEADER) + "\r\n"}}
+
+    async def apply(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append("apply")
+        self.applied.append(payload)
+        return {"jobId": "rpa-1"}
+
+    async def apply_result(self) -> dict[str, Any]:
+        self.calls.append("apply_result")
+        return {
+            "status": "completed",
+            "result": {
+                "success": 1,
+                "failed": 0,
+                "details": [
+                    {
+                        "date": str(self.day),
+                        "user": "山田　花子",
+                        "action": "add",
+                        "status": "success",
+                    }
+                ],
+            },
+        }
+
+    async def export_result(self) -> dict[str, Any]:
+        return {}
+
+    async def stop(self) -> dict[str, Any]:  # pragma: no cover
+        return {}
+
+
+@pytest.mark.asyncio
+async def test_default_steps_use_the_existing_diff_and_apply(db, fast) -> None:
+    mst.clear_cache()
+    user = await _admin(db)
+    month = _next_month()
+    first = date.fromisoformat(f"{month}-01")
+    monday = first + timedelta(days=(7 - first.weekday()) % 7)
+    visit_day = monday + timedelta(days=2)
+    await _seed_visit(db, visit_day)
+    run = await ms.start(
+        db, month=month, mode="now", user_id=user.id, only_weeks=[monday.isoformat()]
+    )
+    kp = FlowKaipoke(visit_day.day)
+    done = await ms.run_month_send(db, run.id, ms.default_steps(kp))  # type: ignore[arg-type]
+
+    assert done.state == "completed", done.error
+    week = done.weeks[0]
+    assert week["state"] == "done", week
+    assert week["counts"]["sent"] == 1
+    # 送ったのは選んだ月の画面 (apply の month)・本番 (dry_run=False)。
+    assert len(kp.applied) == 1
+    assert kp.applied[0]["month"] == month
+    assert kp.applied[0]["dry_run"] is False
+    job = await db.get(KaipokeJob, uuid.UUID(week["apply_job_id"]), populate_existing=True)
+    assert job.status == "completed"
+    assert job.params["partial"] is True
