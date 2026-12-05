@@ -58,9 +58,12 @@ OP_LEAVE_OUTBOUND: Final = "leave-outbound"
 #: 月の実績: カイポケの実績を取り直して判定し直す／実績の時刻を書き換える (monthly_actual)。
 OP_MONTHLY_ACTUAL_REFRESH: Final = "monthly-actual-refresh"
 OP_MONTHLY_ACTUAL_APPLY: Final = "monthly-actual-apply"
-#: 今日の同期 (kaipoke-daily-sync-design-2026-12-05 §6-1・§7-2): ［同期する］の親のジョブと、
-#: 画面を開いたときに読んで一覧を作る短いジョブ。流れ (plan_import など) は params に置く。
-OP_DAILY_SYNC: Final = "daily-sync"
+#: 今日の同期 (kaipoke-daily-sync-design-2026-12-05 §6-1): ボタンの種類 (kind) ごとに 1 本のジョブ。
+#: 取り込む (plan_import)・送る (plan_send)・実績を送る (actual_send) と、
+#: 画面を開いたときに読んで一覧を作る短いジョブ。
+OP_DAILY_PLAN_IMPORT: Final = "daily-plan-import"
+OP_DAILY_PLAN_SEND: Final = "daily-plan-send"
+OP_DAILY_ACTUAL_SEND: Final = "daily-actual-send"
 OP_DAILY_SYNC_READ: Final = "daily-sync-read"
 SOURCE_OPS: Final = (
     OP_ACCEPTANCE_REFRESH,
@@ -68,7 +71,9 @@ SOURCE_OPS: Final = (
     OP_LEAVE_OUTBOUND,
     OP_MONTHLY_ACTUAL_REFRESH,
     OP_MONTHLY_ACTUAL_APPLY,
-    OP_DAILY_SYNC,
+    OP_DAILY_PLAN_IMPORT,
+    OP_DAILY_PLAN_SEND,
+    OP_DAILY_ACTUAL_SEND,
     OP_DAILY_SYNC_READ,
 )
 #: op → ``KaipokeJob.job_type``。取り直しは "fetch"、送信は今のイベント送信
@@ -79,7 +84,10 @@ _JOB_TYPES: Final = {
     OP_LEAVE_OUTBOUND: "push",
     OP_MONTHLY_ACTUAL_REFRESH: "fetch",
     OP_MONTHLY_ACTUAL_APPLY: "push",
-    OP_DAILY_SYNC: "push",
+    # 取り込み (カイポケ → らく助) は送信ではないので "fetch" (sync_report では inbound)。
+    OP_DAILY_PLAN_IMPORT: "fetch",
+    OP_DAILY_PLAN_SEND: "push",
+    OP_DAILY_ACTUAL_SEND: "push",
     OP_DAILY_SYNC_READ: "fetch",
 }
 
@@ -721,7 +729,9 @@ __all__ = [
     "KIND_TASKS",
     "MAX_RETRIES",
     "OP_ACCEPTANCE_REFRESH",
-    "OP_DAILY_SYNC",
+    "OP_DAILY_ACTUAL_SEND",
+    "OP_DAILY_PLAN_IMPORT",
+    "OP_DAILY_PLAN_SEND",
     "OP_DAILY_SYNC_READ",
     "OP_LEAVE_COMPARE",
     "OP_LEAVE_OUTBOUND",

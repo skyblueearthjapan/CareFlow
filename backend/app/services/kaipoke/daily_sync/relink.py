@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Hashable, Mapping
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, TypeGuard
 
 from app.services.kaipoke.daily_sync.fingerprint import ABSENT_FINGERPRINT
 
@@ -29,7 +29,7 @@ class ExactMatch[L: Hashable, R: Hashable]:
     right_unmatched: dict[R, UnmatchedReason] = field(default_factory=dict)
 
 
-def _usable(fp: str | None) -> bool:
+def _usable(fp: str | None) -> TypeGuard[str]:
     return bool(fp) and fp != ABSENT_FINGERPRINT
 
 
@@ -40,31 +40,31 @@ def match_exact[L: Hashable, R: Hashable](
     left_by_fp: dict[str, list[L]] = defaultdict(list)
     right_by_fp: dict[str, list[R]] = defaultdict(list)
     result: ExactMatch[L, R] = ExactMatch()
-    for key, fp in left.items():
-        if _usable(fp):
-            left_by_fp[fp].append(key)  # type: ignore[index]
+    for left_key, left_fp in left.items():
+        if _usable(left_fp):
+            left_by_fp[left_fp].append(left_key)
         else:
-            result.left_unmatched[key] = "no_fingerprint"
-    for key, fp in right.items():
-        if _usable(fp):
-            right_by_fp[fp].append(key)  # type: ignore[index]
+            result.left_unmatched[left_key] = "no_fingerprint"
+    for right_key, right_fp in right.items():
+        if _usable(right_fp):
+            right_by_fp[right_fp].append(right_key)
         else:
-            result.right_unmatched[key] = "no_fingerprint"
+            result.right_unmatched[right_key] = "no_fingerprint"
     for fp, lkeys in left_by_fp.items():
         rkeys = right_by_fp.get(fp, [])
         if len(lkeys) == 1 and len(rkeys) == 1:
             result.pairs[lkeys[0]] = rkeys[0]
             continue
         reason: UnmatchedReason = "no_match" if not rkeys else "ambiguous"
-        for k in lkeys:
-            result.left_unmatched[k] = reason if len(lkeys) == 1 else "ambiguous"
+        for lk in lkeys:
+            result.left_unmatched[lk] = reason if len(lkeys) == 1 else "ambiguous"
     matched_right = set(result.pairs.values())
     for fp, rkeys in right_by_fp.items():
-        lkeys = left_by_fp.get(fp, [])
-        for k in rkeys:
-            if k in matched_right:
+        has_left = fp in left_by_fp
+        for rk in rkeys:
+            if rk in matched_right:
                 continue
-            result.right_unmatched[k] = "no_match" if not lkeys else "ambiguous"
+            result.right_unmatched[rk] = "ambiguous" if has_left else "no_match"
     return result
 
 

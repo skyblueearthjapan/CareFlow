@@ -122,6 +122,10 @@ def test_daily_sync_flags_and_ops_registered() -> None:
         "kaipoke_daily_sync_events_import",
         "kaipoke_daily_sync_events_send",
     } <= keys
-    assert "daily-sync" in sources.SOURCE_OPS
-    assert "daily-sync-read" in sources.SOURCE_OPS
+    # §6-1: kind ごとに 1 本のジョブ。取り込みは "fetch" (sync_report では inbound)。
+    assert sources._JOB_TYPES["daily-plan-import"] == "fetch"
+    assert sources._JOB_TYPES["daily-plan-send"] == "push"
+    assert sources._JOB_TYPES["daily-actual-send"] == "push"
+    assert sources._JOB_TYPES["daily-sync-read"] == "fetch"
+    assert "daily-sync" not in sources.SOURCE_OPS
     assert set(sources.SOURCE_OPS) == set(sources._JOB_TYPES)

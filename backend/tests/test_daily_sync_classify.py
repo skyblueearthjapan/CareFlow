@@ -32,6 +32,22 @@ def test_classify_three_way(local_now: str, kaipoke_now: str, outcome: str) -> N
     assert c.unknown_reason is None
 
 
+@pytest.mark.parametrize(
+    ("local_now", "kaipoke_now"),
+    [
+        (B_K, B_K),  # らく助だけ動いたが、カイポケの今の姿と同じになった
+        (B_L, B_L),  # カイポケだけ動いたが、らく助の今の姿と同じになった
+        (ABSENT_FINGERPRINT, ABSENT_FINGERPRINT),  # 両方で消えた
+    ],
+)
+def test_classify_equal_now_is_in_sync_before_one_side_changed(
+    local_now: str, kaipoke_now: str
+) -> None:
+    """今の 2 つが同じなら、片方だけ基準から動いていても in_sync (送る・取り込むを出さない)。"""
+    c = classify(base_local=B_L, base_kaipoke=B_K, local_now=local_now, kaipoke_now=kaipoke_now)
+    assert c.outcome == "in_sync"
+
+
 def test_classify_unknown_cases() -> None:
     no_base = classify(base_local=None, base_kaipoke=None, local_now="x", kaipoke_now="y")
     assert (no_base.outcome, no_base.unknown_reason) == ("unknown", "no_base")

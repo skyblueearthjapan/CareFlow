@@ -73,11 +73,12 @@ def classify(
         return Classification("unknown", "kaipoke_ambiguous")
     if local_now is None:
         return Classification("unknown", local_missing_reason)
+    # 今の 2 つが同じなら、基準からどちらが動いていても、もうそろっている (基準を進める)。
+    if local_now == kaipoke_now:
+        return Classification("in_sync")
     kaipoke_changed = kaipoke_now != base_kaipoke
     local_changed = local_now != base_local
     if kaipoke_changed and local_changed:
-        if local_now == kaipoke_now:
-            return Classification("in_sync")
         return Classification("both_changed")
     if kaipoke_changed:
         return Classification("kaipoke_changed")

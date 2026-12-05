@@ -109,6 +109,21 @@ def test_companion_is_not_the_same_as_second_staff() -> None:
     assert plan_fingerprint(second) != plan_fingerprint(companion)
 
 
+def test_companion_mark_real_csv_values() -> None:
+    """カイポケの CSV (2026-12) の同行２・同行３ は '' か '○' だけ。'○' だけを同行として見る。"""
+    row = _row({"職員名２": "佐藤", "同行２": "○", "職員名３": "鈴木", "同行３": ""})
+    facts = plan_facts_from_csv_row(row, MONTH)
+    assert facts.staff == ("田中看護師", "鈴木")
+    assert facts.companions == ("佐藤",)
+
+
+@pytest.mark.parametrize("mark", ["-", "×", "0", " "])
+def test_non_circle_mark_is_not_companion(mark: str) -> None:
+    facts = plan_facts_from_csv_row(_row({"職員名２": "佐藤", "同行２": mark}), MONTH)
+    assert facts.staff == ("田中看護師", "佐藤")
+    assert facts.companions == ()
+
+
 def test_companions_order_does_not_matter() -> None:
     a = _row({"職員名２": "佐藤", "同行２": "○", "職員名３": "鈴木", "同行３": "○"})
     b = _row({"職員名２": "鈴木", "同行２": "○", "職員名３": "佐藤", "同行３": "○"})

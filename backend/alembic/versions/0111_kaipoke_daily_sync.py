@@ -14,10 +14,11 @@ Create Date: 2026-12-05
 2. ``kaipoke_sync_event_base``: イベントの基準 (``external_id``・``staff_event_id``・指紋)。
 3. ``kaipoke_sync_settings``: 月ごとの同期の始まり (``plan_month``) と、
    実績の同期を始めた日 (``actual_start``)。
-4. ``kaipoke_daily_sync_runs``: 日ごとの記録 (読んだ・押した・段・結果・RPA の job_id)。
+4. ``kaipoke_daily_sync_runs``: 読んだ・押した回ごとの記録 (読んだ・押した・段・結果・RPA の job_id)。
    ``kind`` = 流れ (``plan_import``: カイポケの予定・イベントをらく助へ／``plan_send``:
    らく助の予定をカイポケへ／``actual_send``: QR の実績をカイポケへ)。12/5 の PO の決定で
-   画面を流れごとに分けたため、1 日 1 回・鍵は流れごとに数える。
+   画面を流れごとに分けたため、鍵は流れごとに数える。行は読む・押すたびに 1 つ作るので、
+   同じ日・同じ流れに何行あってもよい (UNIQUE は張らない・引くのは拠点・流れ・日の索引)。
 5. ``kaipoke_daily_sync_items``: 行ごと (流れ・一覧・向き・印・前と後・戻すための行の中身・結果)。
 6. ``kaipoke_actual_sent``: 実績の送った値の控え (前のカイポケの値・送った値・決まり・結果)。
 
@@ -256,8 +257,10 @@ def upgrade() -> None:
         sa.CheckConstraint(_ITEM_RESULTS, name=op.f("ck_kaipoke_daily_sync_items_result")),
         sa.CheckConstraint(_ITEM_STATES, name=op.f("ck_kaipoke_daily_sync_items_state")),
     )
-    op.create_index("ix_kaipoke_daily_sync_items_run_id", "kaipoke_daily_sync_items", ["run_id"])
-    op.create_index("ix_kaipoke_daily_sync_items_kind", "kaipoke_daily_sync_items", ["kind"])
+    # 回ごとに流れの行を引く。run_id だけで引くときもこの索引の先頭を使う。
+    op.create_index(
+        "ix_kaipoke_daily_sync_items_run_kind", "kaipoke_daily_sync_items", ["run_id", "kind"]
+    )
     op.create_index(
         "ix_kaipoke_daily_sync_items_visit_id", "kaipoke_daily_sync_items", ["visit_id"]
     )
@@ -308,8 +311,7 @@ def downgrade() -> None:
     for name in (
         "ix_kaipoke_daily_sync_items_office_date",
         "ix_kaipoke_daily_sync_items_visit_id",
-        "ix_kaipoke_daily_sync_items_kind",
-        "ix_kaipoke_daily_sync_items_run_id",
+        "ix_kaipoke_daily_sync_items_run_kind",
     ):
         op.drop_index(name, table_name="kaipoke_daily_sync_items")
     op.drop_table("kaipoke_daily_sync_items")

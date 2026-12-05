@@ -5,7 +5,7 @@
 * ``kaipoke_sync_base_rows``: 予定の基準 (訪問ごとに、らく助の指紋と結んだカイポケの行)。
 * ``kaipoke_sync_event_base``: イベントの基準 (``external_id``・``staff_event_id``・指紋)。
 * ``kaipoke_sync_settings``: 月ごとの同期の始まりと、実績の同期を始めた日。
-* ``kaipoke_daily_sync_runs``: 日ごとの記録。``kind`` = 流れ (12/5 PO: 画面を流れごとに分けた)。
+* ``kaipoke_daily_sync_runs``: 読んだ・押した回ごとの記録。``kind`` = 流れ (12/5 PO: 画面を流れごとに分けた)。
 * ``kaipoke_daily_sync_items``: 行ごとの一覧・向き・印・結果・戻すための行の中身。
 * ``kaipoke_actual_sent``: 実績の送った値の控え (月の実績の画面が「今日の同期で送った」と出す)。
 
@@ -193,7 +193,10 @@ class KaipokeSyncSetting(Base, TimestampMixin):
 
 
 class KaipokeDailySyncRun(Base, TimestampMixin):
-    """日ごとの記録 (kaipoke_daily_sync_runs)。流れ (``kind``) ごとに数える。"""
+    """読んだ・押した回ごとの記録 (kaipoke_daily_sync_runs)。流れ (``kind``) ごとに数える。
+
+    読む・押すたびに 1 行作る (同じ日・同じ流れに何行あってもよい・UNIQUE なし)。
+    """
 
     __tablename__ = "kaipoke_daily_sync_runs"
 
@@ -285,8 +288,7 @@ class KaipokeDailySyncItem(Base, TimestampMixin):
         CheckConstraint(f"direction IS NULL OR direction IN ({_in(DIRECTIONS)})", name="direction"),
         CheckConstraint(f"result IS NULL OR result IN ({_in(ITEM_RESULTS)})", name="result"),
         CheckConstraint(f"state IN ({_in(ITEM_STATES)})", name="state"),
-        Index("ix_kaipoke_daily_sync_items_run_id", "run_id"),
-        Index("ix_kaipoke_daily_sync_items_kind", "kind"),
+        Index("ix_kaipoke_daily_sync_items_run_kind", "run_id", "kind"),
         Index("ix_kaipoke_daily_sync_items_visit_id", "visit_id"),
         Index("ix_kaipoke_daily_sync_items_office_date", "office_id", "target_date"),
     )

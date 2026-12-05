@@ -9,7 +9,11 @@
 * 名前は照合キー (``normalize_name_key``: 全角半角・空白・異体字) にそろえ、時刻は
   ``HH:MM`` にそろえる。表記の揺れで違いに見えないようにするため。
 * 指紋は sha256 の 16 進 64 文字 (表の列 ``String(64)`` に入る)。
-* ``ABSENT_FINGERPRINT`` は「予定として無い」(らく助で取消・カイポケで消えた) を表す。
+* ``ABSENT_FINGERPRINT`` は「予定として無い」を表す。らく助の側で使うのは、訪問が残っていて
+  取消 (``status = cancelled``) になったときだけ。プールへ移した (論理削除)・作り直された
+  などで訪問が見つからないときは ``None`` (分からない) で、向き不明にする (§4-4)。
+  カイポケの側では、結んだ行が消えたときに使う。
+* 同行の印は ``○`` (``csv_builder.COMPANION_MARK``) だけを同行として見る。
 
 DB は見ない。
 """
@@ -24,6 +28,7 @@ from dataclasses import dataclass
 from datetime import date, time
 from typing import Final
 
+from app.services.kaipoke.csv_builder import COMPANION_MARK
 from app.services.kaipoke.name_match import normalize_name_key
 
 #: カイポケ CSV の列 (``csv_builder.HEADER`` と同じ表記)。
@@ -38,7 +43,8 @@ STAFF_COLUMNS: Final = (("職員名１", None), ("職員名２", "同行２"), (
 #: CSV で「担当なし」を表す値。
 NO_STAFF: Final = "-"
 
-#: 「予定として無い」の指紋 (らく助で取消・論理削除／カイポケの行が消えた)。
+#: 「予定として無い」の指紋 (らく助で取消 ``status = cancelled``／カイポケの行が消えた)。
+#: プールへ移した (論理削除)・作り直された訪問は ``None`` (分からない) で、これを使わない (§4-4)。
 ABSENT_FINGERPRINT: Final = "absent"
 
 
@@ -118,7 +124,9 @@ def plan_facts_from_csv_row(row: Mapping[str, object], month_start: date) -> Pla
         key = _staff_key(row.get(name_col))
         if not key:
             continue
-        is_companion = companion_col is not None and normalize_text(row.get(companion_col)) != ""
+        is_companion = (
+            companion_col is not None and normalize_text(row.get(companion_col)) == COMPANION_MARK
+        )
         (companions if is_companion else staff).append(key)
     return PlanFacts(
         visit_date=visit_date,
