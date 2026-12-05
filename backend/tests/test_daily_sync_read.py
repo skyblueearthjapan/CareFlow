@@ -764,7 +764,9 @@ async def test_read_failure_makes_no_list(client, db) -> None:
     assert view["run"]["status"] == "failed"
     assert "カイポケを読めませんでした" in view["run"]["stop_reason"]
     assert view["items"] == []
-    assert view["job"]["status"] == "completed"  # ジョブは決着している (failed[] に理由)
+    # ジョブも失敗で決着する (理由は error と failed[] に)。
+    assert view["job"]["status"] == "failed"
+    assert "カイポケを読めませんでした" in view["job"]["error"]
 
 
 async def test_read_actual_flow(client, db) -> None:
@@ -785,7 +787,12 @@ async def test_read_actual_flow(client, db) -> None:
     assert view["run"]["status"] == "ready", view["run"]["stop_reason"]
     kinds = sorted(i["list_kind"] for i in view["items"])
     assert kinds == ["actual_out", "actual_out", "exit_wait", "review", "review", "review"]
-    assert fake.exports == [{"month": "2026-12", "division": "actual", "async": False}]
+    # 送り済みの見直しで、範囲の前の 7 日 (11/30・月をまたぐ) も読む。
+    assert view["run"]["range"]["lookback_start"] == "2026-11-30"
+    assert fake.exports == [
+        {"month": "2026-11", "division": "actual", "async": False},
+        {"month": "2026-12", "division": "actual", "async": False},
+    ]
 
 
 async def test_read_actual_not_started(client, db) -> None:
@@ -805,3 +812,505 @@ async def test_read_actual_not_started(client, db) -> None:
     assert view["run"]["notes"]["actual_not_started"] is True
     assert view["items"] == []
     assert fake.exports == []
+
+
+# --- レビューの指摘 (678ca7ed の後) ---------------------------------------------------
+
+JAN = date(2027, 1, 1)
+
+
+async def test_office_name_is_normalized_like_csv(db) -> None:
+    """拠点のカイポケの名前も CSV の事業所名と同じくそろえる (全角の空白・かっこ)。"""
+    office, v, kp_rows = await _plan_scenario(db)
+    office.kaipoke_name = "稲毛　ステーション（本店）"
+    await db.commit()
+    for row in kp_rows:
+        if row["事業所名"] == KP_OFFICE:
+            row["事業所名"] = "稲毛 ステーション(本店)"
+    built = await lists.build_plan_list(
+        db,
+        kind="plan_import",
+        office=office,
+        rows_by_month={DEC: kp_rows},
+        start=TODAY,
+        end=date(2026, 12, 13),
+        now=NOW,
+    )
+    assert len(built.items) == 7
+    assert _by_visit(built.items)[v["kp_changed"].id].list_kind == "plan_in"
+
+
+async def test_office_name_mismatch_stops_plan_list(db) -> None:
+    office, _v, kp_rows = await _plan_scenario(db)
+    for row in kp_rows:
+        if row["事業所名"] == KP_OFFICE:
+            row["事業所名"] = "稲毛ステーション本店"
+    with pytest.raises(lists.OfficeNameMismatchError) as caught:
+        await lists.build_plan_list(
+            db,
+            kind="plan_import",
+            office=office,
+            rows_by_month={DEC: kp_rows},
+            start=TODAY,
+            end=date(2026, 12, 13),
+            now=NOW,
+        )
+    assert caught.value.expected == KP_OFFICE
+    assert "稲毛ステーション本店" in caught.value.found
+
+
+async def test_office_name_mismatch_stops_actual_list(db) -> None:
+    office, _v, kp_rows = await _actual_scenario(db)
+    for row in kp_rows:
+        row["事業所名"] = "別の名前"
+    with pytest.raises(lists.OfficeNameMismatchError):
+        await lists.build_actual_list(
+            db,
+            office=office,
+            rows_by_month={DEC: kp_rows},
+            start=DEC,
+            end=date(2026, 12, 6),
+            now=NOW,
+        )
+
+
+async def test_read_office_name_mismatch_fails_run(client, db) -> None:
+    office, _v, kp_rows = await _plan_scenario(db)
+    for row in kp_rows:
+        row["事業所名"] = "違う事業所"
+    kaipoke_client.set_test_client(FakeKaipoke({"plan": _csv_text(kp_rows)}))  # type: ignore[arg-type]
+    headers = await _admin(db)
+    res = await client.post(
+        f"{URL}/plan_import/read",
+        json={"office_id": str(office.id), "range": "this_week"},
+        headers=headers,
+    )
+    view = (
+        await client.get(f"{URL}/plan_import/read/{res.json()['job_id']}", headers=headers)
+    ).json()
+    assert view["run"]["status"] == "failed"
+    assert view["run"]["stop_reason"] == "office_name_mismatch"
+    assert view["run"]["stop_reason_label"].startswith("カイポケの事業所名が合いません")
+    assert view["run"]["notes"]["office_names_in_csv"] == ["違う事業所"]
+    assert view["items"] == []
+    assert view["job"]["status"] == "failed"
+
+
+async def _xy_scenario(db) -> tuple[Office, dict[str, Visit], list[dict[str, str]]]:
+    """12/10 の利用者 X: 基準の訪問 X (10:00) と、基準の無い訪問。"""
+    office = await _office(db, "kaipoke_daily_sync")
+    await _start_month(db, office)
+    nurse = await _nurse(db)
+    px = await _patient(db, office, "利用者X")
+    day = date(2026, 12, 10)
+    x = await _visit(db, px, nurse, day, "10:00")
+    local = await _local_rows(db, office)
+    await _base(db, office, x.id, local[x.id])
+    return office, {"x": x, "nurse": nurse, "patient": px}, [local[x.id]]  # type: ignore[dict-item]
+
+
+async def test_both_added_pairs_before_day_patient(db) -> None:
+    """カイポケで X を消し、Y を両方で同じ中身で足した: X は消えた、Y はそろっている。"""
+    office, v, _rows = await _xy_scenario(db)
+    y = await _visit(db, v["patient"], v["nurse"], date(2026, 12, 10), "14:00")  # type: ignore[arg-type]
+    local = await _local_rows(db, office)
+    kp_rows = [local[y.id]]  # X の行は消え、Y の行だけ
+    for kind in ("plan_import", "plan_send"):
+        built = await lists.build_plan_list(
+            db,
+            kind=kind,
+            office=office,
+            rows_by_month={DEC: kp_rows},
+            start=TODAY,
+            end=date(2026, 12, 13),
+            now=NOW,
+        )
+        items = _by_visit(built.items)
+        assert y.id not in items, kind
+        assert built.notes["added_on_both_sides"] == 1
+        if kind == "plan_import":
+            gone = items[v["x"].id]
+            assert (gone.list_kind, gone.direction) == ("plan_in", "in")
+            assert gone.kaipoke_fingerprint == "absent"  # Y の行と取り違えない
+        else:
+            assert built.items == []
+
+
+async def test_free_visit_on_same_day_patient_makes_unknown(db) -> None:
+    """X をカイポケで 11:00 に、らく助では Z (15:00) を足した: どれと結ぶか決めない。"""
+    office, v, rows = await _xy_scenario(db)
+    z = await _visit(db, v["patient"], v["nurse"], date(2026, 12, 10), "15:00")  # type: ignore[arg-type]
+    kp_rows = [_with(rows[0], start="11:00", end="12:00")]
+    built = await lists.build_plan_list(
+        db,
+        kind="plan_import",
+        office=office,
+        rows_by_month={DEC: kp_rows},
+        start=TODAY,
+        end=date(2026, 12, 13),
+        now=NOW,
+    )
+    got = sorted((i.list_kind, i.direction, i.checked, i.reason) for i in built.items)
+    assert got == [("unknown", None, False, "kaipoke_ambiguous")] * 3
+    assert {i.visit_id for i in built.items} == {v["x"].id, z.id, None}
+    send = await lists.build_plan_list(
+        db,
+        kind="plan_send",
+        office=office,
+        rows_by_month={DEC: kp_rows},
+        start=TODAY,
+        end=date(2026, 12, 13),
+        now=NOW,
+    )
+    assert send.items == []  # Z を「らく助で足した」として送らない
+
+
+def test_boundary_months() -> None:
+    assert lists.boundary_months(date(2026, 12, 31), date(2026, 12, 31)) == [JAN]
+    assert lists.boundary_months(date(2027, 1, 2), date(2027, 1, 2)) == [DEC]
+    assert lists.boundary_months(date(2026, 12, 15), date(2026, 12, 20)) == []
+    assert lists.boundary_months(date(2026, 12, 7), date(2026, 12, 13)) == [date(2026, 11, 1)]
+    assert lists.boundary_months(date(2026, 12, 8), date(2026, 12, 25)) == [JAN]
+    assert lists.boundary_months(date(2026, 12, 8), date(2026, 12, 24)) == []
+
+
+async def _boundary_scenario(
+    db,
+) -> tuple[Office, Visit, list[dict[str, str]], list[dict[str, str]]]:
+    """12/31 10:00 の訪問を、カイポケで 1/2 10:00 へ移した (12 月の行を消して 1 月に足した)。"""
+    office = await _office(db, "kaipoke_daily_sync")
+    await _start_month(db, office)
+    nurse = await _nurse(db)
+    patient = await _patient(db, office, "利用者境")
+    other = await _patient(db, office, "利用者他")
+    visit = await _visit(db, patient, nurse, date(2026, 12, 31), "10:00")
+    keep = await _visit(db, other, nurse, date(2026, 12, 20), "10:00")
+    local = await _local_rows(db, office)
+    await _base(db, office, visit.id, local[visit.id])
+    await _base(db, office, keep.id, local[keep.id])
+    dec_rows = [local[keep.id]]
+    jan_rows = [_with(local[visit.id], day="2")]
+    return office, visit, dec_rows, jan_rows
+
+
+async def test_boundary_pair_across_months_is_seen(db) -> None:
+    office, visit, dec_rows, jan_rows = await _boundary_scenario(db)
+    await _start_month(db, office, JAN)
+    # 1/1 (12/31 は過ぎた日) に 1/2 を見る: 12 月の「消した」と組になり、組ごと人が見る。
+    now = datetime(2027, 1, 1, 9, 0, tzinfo=JST)
+    built = await lists.build_plan_list(
+        db,
+        kind="plan_import",
+        office=office,
+        rows_by_month={DEC: dec_rows, JAN: jan_rows},
+        start=date(2027, 1, 2),
+        end=date(2027, 1, 2),
+        now=now,
+    )
+    added = _by_visit(built.items)[None]
+    assert (added.list_kind, added.reason) == ("review", "pair_untouchable")
+    # 12 月を読まないと、1/2 の行は「足した」に見えてしまう (隣の月を読む理由)。
+    alone = await lists.build_plan_list(
+        db,
+        kind="plan_import",
+        office=office,
+        rows_by_month={JAN: jan_rows},
+        start=date(2027, 1, 2),
+        end=date(2027, 1, 2),
+        now=now,
+    )
+    assert _by_visit(alone.items)[None].list_kind == "plan_in"
+    # 読めなかった隣の月があれば、境の近くの行は人が見る。
+    unseen = await lists.build_plan_list(
+        db,
+        kind="plan_import",
+        office=office,
+        rows_by_month={JAN: jan_rows},
+        start=date(2027, 1, 2),
+        end=date(2027, 1, 2),
+        now=now,
+        unseen_months=[DEC],
+    )
+    item = _by_visit(unseen.items)[None]
+    assert (item.list_kind, item.reason) == ("review", "month_boundary_unseen")
+
+
+async def test_boundary_month_not_started_marks_review(client, db) -> None:
+    """12/31 を送る・取り込む: 1 月を始めていなければ、12/31 の消えた行は人が見る。"""
+    office, visit, dec_rows, _jan = await _boundary_scenario(db)
+    fake = FakeKaipoke({"plan": _csv_text(dec_rows)})
+    kaipoke_client.set_test_client(fake)  # type: ignore[arg-type]
+    headers = await _admin(db)
+    res = await client.post(
+        f"{URL}/plan_send/read",
+        json={"office_id": str(office.id), "range": "day", "date": "2026-12-31"},
+        headers=headers,
+    )
+    assert res.status_code == 202, res.text
+    view = (
+        await client.get(f"{URL}/plan_send/read/{res.json()['job_id']}", headers=headers)
+    ).json()
+    assert view["run"]["status"] == "ready", view["run"]["stop_reason"]
+    assert view["run"]["notes"]["boundary_unseen_months"] == ["2027-01"]
+    assert fake.exports == [{"month": "2026-12", "division": "plan", "async": False}]
+    # 送るの一覧には出ない。取り込むの数 (人が見る) にも入らない。
+    assert view["items"] == []
+    built = await lists.build_plan_list(
+        db,
+        kind="plan_import",
+        office=office,
+        rows_by_month={DEC: dec_rows},
+        start=date(2026, 12, 31),
+        end=date(2026, 12, 31),
+        now=NOW,
+        unseen_months=[JAN],
+    )
+    gone = _by_visit(built.items)[visit.id]
+    assert (gone.list_kind, gone.checked, gone.reason) == ("review", False, "month_boundary_unseen")
+
+
+async def test_boundary_month_started_is_read(client, db) -> None:
+    office, visit, dec_rows, jan_rows = await _boundary_scenario(db)
+    await _start_month(db, office, JAN)
+
+    class PerMonth(FakeKaipoke):
+        async def export(self, payload: dict[str, Any], *, timeout: float | None = None) -> dict:
+            self.exports.append(dict(payload))
+            rows = dec_rows if payload["month"] == "2026-12" else jan_rows
+            return {"result": {"success": True, "csv_content": _csv_text(rows), "division": "plan"}}
+
+    fake = PerMonth()
+    kaipoke_client.set_test_client(fake)  # type: ignore[arg-type]
+    headers = await _admin(db)
+    res = await client.post(
+        f"{URL}/plan_import/read",
+        json={"office_id": str(office.id), "range": "this_week"},
+        headers=headers,
+    )
+    assert res.status_code == 202, res.text
+    # 今週 (12/7〜12/13) は 11 月の境から 7 日以内だが、11 月は始めていない。
+    view = (
+        await client.get(f"{URL}/plan_import/read/{res.json()['job_id']}", headers=headers)
+    ).json()
+    assert view["run"]["notes"]["boundary_unseen_months"] == ["2026-11"]
+    assert [e["month"] for e in fake.exports] == ["2026-12"]
+    # 12/31 を送る: 1 月を始めていれば、1 月も読む。
+    fake.exports.clear()
+    res = await client.post(
+        f"{URL}/plan_send/read",
+        json={"office_id": str(office.id), "range": "day", "date": "2026-12-31"},
+        headers=headers,
+    )
+    view = (
+        await client.get(f"{URL}/plan_send/read/{res.json()['job_id']}", headers=headers)
+    ).json()
+    assert view["run"]["status"] == "ready", view["run"]["stop_reason"]
+    assert [e["month"] for e in fake.exports] == ["2026-12", "2027-01"]
+    assert view["run"]["notes"]["boundary_unseen_months"] == []
+    assert view["run"]["notes"]["pending_import_count"] == 1  # 12/31 の消えた行 (組の片方)
+    del visit
+
+
+async def test_build_and_store_marks_unseen_boundary(db) -> None:
+    """読めなかった隣の月 (1 月) を渡すと、12/31 の消えた行は人が見る (回の notes にも残す)。"""
+    office, visit, dec_rows, _jan = await _boundary_scenario(db)
+    run = KaipokeDailySyncRun(
+        office_id=office.id,
+        kind="plan_import",
+        sync_date=TODAY,
+        status="reading",
+        stage_results={"range": {"start": "2026-12-31", "end": "2026-12-31"}, "notes": {}},
+    )
+    db.add(run)
+    await db.commit()
+    await read.build_and_store(db, run, {DEC: dec_rows}, now=NOW, unseen_months=[JAN])
+    stored = (
+        await db.scalars(select(KaipokeDailySyncItem).where(KaipokeDailySyncItem.run_id == run.id))
+    ).all()
+    assert [(i.visit_id, i.list_kind, i.checked, i.reason) for i in stored] == [
+        (visit.id, "review", False, "month_boundary_unseen")
+    ]
+    assert run.stage_results is not None
+    assert run.stage_results["notes"]["boundary_unseen_months"] == ["2027-01"]
+
+
+async def test_read_failure_of_adjacent_month_keeps_run(client, db) -> None:
+    """隣の月 (1 月) が読めなくても、12/31 の一覧は作り、境の近くの行を人が見る。"""
+    office, visit, dec_rows, _jan = await _boundary_scenario(db)
+    await _start_month(db, office, JAN)
+
+    class JanFails(FakeKaipoke):
+        async def export(self, payload: dict[str, Any], *, timeout: float | None = None) -> dict:
+            self.exports.append(dict(payload))
+            if payload["month"] == "2027-01":
+                return {"result": {"success": False, "error": "ログインできませんでした"}}
+            return {
+                "result": {"success": True, "csv_content": _csv_text(dec_rows), "division": "plan"}
+            }
+
+    fake = JanFails()
+    kaipoke_client.set_test_client(fake)  # type: ignore[arg-type]
+    headers = await _admin(db)
+    # 送るの一覧で 12/31 を読む (送るは今日より後の日を範囲にできる)。
+    res = await client.post(
+        f"{URL}/plan_send/read",
+        json={"office_id": str(office.id), "range": "day", "date": "2026-12-31"},
+        headers=headers,
+    )
+    view = (
+        await client.get(f"{URL}/plan_send/read/{res.json()['job_id']}", headers=headers)
+    ).json()
+    assert view["run"]["status"] == "ready", view["run"]["stop_reason"]
+    assert [e["month"] for e in fake.exports] == ["2026-12", "2027-01"]
+    assert view["run"]["notes"]["boundary_unseen_months"] == ["2027-01"]
+    # 12/31 の消えた行は人が見る (取り込む行としては数えない)。
+    assert view["run"]["notes"]["pending_import_count"] == 0
+    del visit
+
+
+async def test_get_read_needs_view_flag(client, db) -> None:
+    office, _v, kp_rows = await _plan_scenario(db)
+    kaipoke_client.set_test_client(FakeKaipoke({"plan": _csv_text(kp_rows)}))  # type: ignore[arg-type]
+    headers = await _admin(db)
+    res = await client.post(
+        f"{URL}/plan_import/read",
+        json={"office_id": str(office.id), "range": "today"},
+        headers=headers,
+    )
+    job_id = res.json()["job_id"]
+    assert (
+        await client.get(f"{URL}/plan_import/read/{job_id}", headers=headers)
+    ).status_code == 200
+    flag = await db.scalar(
+        select(OfficeFeatureFlag).where(
+            OfficeFeatureFlag.office_id == office.id,
+            OfficeFeatureFlag.feature_key == "kaipoke_daily_sync",
+        )
+    )
+    assert flag is not None
+    flag.enabled_at = None
+    await db.commit()
+    assert (
+        await client.get(f"{URL}/plan_import/read/{job_id}", headers=headers)
+    ).status_code == 404
+
+
+async def test_skipped_yesterday_only_rows_a_person_unchecked(db) -> None:
+    """前の日に灰色 (送れない) だった行は、人が外した行ではないので印を戻さない。"""
+    office, v, kp_rows = await _plan_scenario(db)
+    yesterday = KaipokeDailySyncRun(
+        office_id=office.id,
+        kind="plan_send",
+        sync_date=date(2026, 12, 6),
+        status="done",
+        run_at=NOW - timedelta(days=1),
+    )
+    db.add(yesterday)
+    await db.flush()
+    for visit_id, reason in ((v["local_changed"].id, None), (v["local_added"].id, "not_sendable")):
+        db.add(
+            KaipokeDailySyncItem(
+                run_id=yesterday.id,
+                office_id=office.id,
+                kind="plan_send",
+                list_kind="plan_out",
+                target_type="visit",
+                visit_id=visit_id,
+                direction="out",
+                checked=False,
+                reason=reason,
+            )
+        )
+    run = KaipokeDailySyncRun(
+        office_id=office.id,
+        kind="plan_send",
+        sync_date=TODAY,
+        status="reading",
+        stage_results={"range": {"start": TODAY.isoformat(), "end": "2026-12-13"}},
+    )
+    db.add(run)
+    await db.commit()
+    await read.build_and_store(db, run, {DEC: kp_rows}, now=NOW)
+    stored = {
+        i.visit_id: i
+        for i in (
+            await db.scalars(
+                select(KaipokeDailySyncItem).where(KaipokeDailySyncItem.run_id == run.id)
+            )
+        ).all()
+    }
+    assert stored[v["local_changed"].id].skipped_yesterday is True
+    assert stored[v["local_added"].id].skipped_yesterday is False
+
+
+async def test_run_row_failure_settles_job(client, db, monkeypatch: pytest.MonkeyPatch) -> None:
+    office = await _office(db, "kaipoke_daily_sync")
+    await _start_month(db, office)
+
+    def broken(**_kwargs: Any) -> KaipokeDailySyncRun:
+        raise RuntimeError("回を置けない")
+
+    monkeypatch.setattr(read, "KaipokeDailySyncRun", broken)
+    with pytest.raises(RuntimeError):
+        await read.start_read(
+            db,
+            kind="plan_send",
+            office_id=office.id,
+            range_name="day",
+            anchor=date(2026, 12, 10),
+            user_id=None,
+        )
+    jobs = (await db.scalars(select(KaipokeJob).execution_options(populate_existing=True))).all()
+    assert [j.status for j in jobs] == ["failed"]
+    # 決着したので、次のジョブは 409 にならない。
+    assert await sources.active_rpa_jobs(db) == []
+
+
+async def test_actual_lookback_rechecks_sent_rows_before_range(db) -> None:
+    """毎日「前の日」で押しても、範囲の前の 7 日の送り済みでカイポケの手直しを拾う。"""
+    office, v, kp_rows = await _actual_scenario(db)
+    # 12/2 の青木様を送り済みにし、事務所がカイポケで手直しした (10:50 → 11:00 のまま)。
+    db.add(
+        KaipokeActualSent(
+            office_id=office.id,
+            visit_id=v["apply"].id,
+            visit_date=date(2026, 12, 2),
+            sent_values={"new_start": "10:00", "new_end": "10:50"},
+            result="done",
+            sent_at=NOW - timedelta(days=4),
+        )
+    )
+    await db.commit()
+    lookback = lists.actual_lookback_start(
+        date(2026, 12, 6), actual_start=date(2026, 11, 25), today=TODAY
+    )
+    assert lookback == date(2026, 11, 30)
+    built = await lists.build_actual_list(
+        db,
+        office=office,
+        rows_by_month={DEC: kp_rows},
+        start=date(2026, 12, 6),
+        end=date(2026, 12, 6),
+        now=NOW,
+        lookback_start=lookback,
+    )
+    items = _by_visit(built.items)
+    apply_item = items[v["apply"].id]
+    assert (apply_item.list_kind, apply_item.reason) == ("actual_out", "kaipoke_edited")
+    # 範囲の前の日でまだ送っていない訪問は出さない (前の日に出ている)。
+    for key in ("exit_wait", "two_person", "care", "missing"):
+        assert v[key].id not in items, key
+    assert v["edited"].id in items  # 12/6 は範囲の中
+
+
+def test_actual_lookback_start() -> None:
+    f = lists.actual_lookback_start
+    # 前の日だけ → 今日から 7 日前まで (月をまたぐ)。
+    assert f(date(2026, 12, 1), actual_start=date(2026, 11, 1), today=date(2026, 12, 2)) == date(
+        2026, 11, 25
+    )
+    # 始めた日より前には戻らない。
+    assert f(date(2026, 12, 6), actual_start=date(2026, 12, 4), today=TODAY) == date(2026, 12, 4)
+    assert f(date(2026, 12, 6), actual_start=date(2026, 12, 6), today=TODAY) is None
+    # 今日から 7 日より前の送り済みは見直さないので、古い範囲にはさかのぼりが無い。
+    assert f(date(2026, 11, 1), actual_start=date(2026, 10, 1), today=TODAY) is None

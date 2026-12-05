@@ -12,13 +12,21 @@
       月をまたぐ動きを取りこぼさないため)。
     * らく助の側は ``visit_id`` で直接見る。カイポケの側は、基準の指紋とぴったり同じ行を
       先に結び、残りは (日・利用者) に基準とカイポケの行が 1 つずつのときだけ結ぶ
-      (それ以外は結べない = 向き不明)。カイポケの行は拠点の名前で絞る。
+      (それ以外は結べない = 向き不明)。カイポケの行は拠点の名前で絞る (どちらも
+      ``normalize_text`` でそろえる。絞って 0 行なのに基準・訪問があれば一覧を作らない)。
     * 基準の訪問が消えたときは、基準の無い訪問から指紋がぴったり同じものを探して結び直す。
-    * 基準の無い訪問とカイポケの行は「足した」として見る (同じ中身どうしはそろっている)。
+    * 基準の無い訪問とカイポケの行は、(日・利用者) で結ぶ前に、指紋がぴったり同じものを
+      結ぶ (そろっている)。残った基準の無い訪問がその (日・利用者) にあれば、(日・利用者) では
+      結ばず向き不明にする。残りは「足した」として見る。
+    * 範囲が月の境から 7 日以内なら隣の月も読む (月をまたぐ「消して足す」を見るため・
+      ``read.start_read``)。隣の月を読めない・始めていないときは、境の近くで消えた・足した
+      行を「人が見る」にする (``month_boundary_unseen``)。
 実績 (``actual_send``)
     * 実績の同期を始めた日 (``actual_start``) より前は扱わない。前の日 (JST) まで。
     * 判定は月の実績と同じ ``judge`` (らく助の QR が正・30 分未満と退出なしは到着＋35 分)。
     * 退出の QR が無い訪問は 7 日待つ (``exit_wait``)。送り済みの訪問は 7 日より前を見直さない。
+    * 選んだ範囲の前の 7 日 (``lookback_start``〜範囲の前の日・月をまたいでも読む) は、
+      送り済みの訪問だけを見直す (毎日「前の日」で押しても、カイポケの手直しを拾うため)。
     * 介護保険・2 名訪問・精神の 30 分・判定の「人が見る」・カイポケに無い訪問は「人が見る」。
 """
 
@@ -103,6 +111,46 @@ _THIRTY_MARK: Final = "30分"
 _COL_OFFICE: Final = "事業所名"
 _COL_PATIENT: Final = "利用者"
 
+#: 範囲が月の境からこの日数以内なら、隣の月も読む (月をまたぐ「消して足す」)。
+BOUNDARY_DAYS: Final = 7
+#: 予定で「人が見る」にする理由 (``guards.REVIEW_LABELS`` の外)。
+PLAN_REVIEW_LABELS: Final[Mapping[str, str]] = {
+    "month_boundary_unseen": "隣の月のカイポケを読めず、月をまたぐ「消して足す」か分かりません",
+}
+#: 一覧を作らずに止める理由。
+STOP_OFFICE_NAME_MISMATCH: Final = "office_name_mismatch"
+STOP_LABELS: Final[Mapping[str, str]] = {
+    STOP_OFFICE_NAME_MISMATCH: "カイポケの事業所名が合いません",
+}
+
+
+class OfficeNameMismatchError(ValueError):
+    """CSV を拠点の名前で絞ると 0 行なのに、らく助の基準・訪問がある (名前が合っていない)。
+
+    そのまま一覧を作ると「カイポケで全部消えた」と読み違えるので、一覧を作らずに止める。
+    """
+
+    def __init__(self, expected: str, found: Sequence[str]) -> None:
+        super().__init__(STOP_LABELS[STOP_OFFICE_NAME_MISMATCH])
+        self.expected = expected
+        self.found = list(found)
+
+
+def _office_name(office: Office) -> str:
+    """拠点のカイポケの事業所名 (CSV の「事業所名」と同じく ``normalize_text`` でそろえる)。"""
+    return normalize_text(office.kaipoke_name or office.name or "")
+
+
+def _csv_office_names(rows: Iterable[Mapping[str, Any]], limit: int = 5) -> list[str]:
+    names: list[str] = []
+    for row in rows:
+        name = normalize_text(row.get(_COL_OFFICE))
+        if name and name not in names:
+            names.append(name)
+            if len(names) >= limit:
+                break
+    return names
+
 
 # --- 範囲 -------------------------------------------------------------------------
 
@@ -155,6 +203,40 @@ def months_between(start: date, end: date) -> list[date]:
 
 def month_label(first: date) -> str:
     return f"{first.year:04d}-{first.month:02d}"
+
+
+def _next_month(first: date) -> date:
+    return (first.replace(day=28) + timedelta(days=4)).replace(day=1)
+
+
+def _prev_month(first: date) -> date:
+    return (first - timedelta(days=1)).replace(day=1)
+
+
+def boundary_months(start: date, end: date) -> list[date]:
+    """範囲の外で、境から ``BOUNDARY_DAYS`` 日以内にある隣の月 (月の 1 日)。
+
+    例: 12/31 だけ → 1 月、1/2 だけ → 12 月 (月をまたぐ「消して足す」を見るため)。
+    """
+    if start > end:
+        return []
+    out: list[date] = []
+    first = start.replace(day=1)
+    if (start - first).days < BOUNDARY_DAYS:
+        out.append(_prev_month(first))
+    following = _next_month(end.replace(day=1))
+    if (following - end).days <= BOUNDARY_DAYS:
+        out.append(following)
+    return out
+
+
+def _near_unseen_month(day: date, unseen: set[date]) -> bool:
+    """``day`` が、読めていない隣の月の境から ``BOUNDARY_DAYS`` 日以内か。"""
+    first = day.replace(day=1)
+    if (day - first).days < BOUNDARY_DAYS and _prev_month(first) in unseen:
+        return True
+    following = _next_month(first)
+    return (following - day).days <= BOUNDARY_DAYS and following in unseen
 
 
 # --- 一覧の行 ---------------------------------------------------------------------
@@ -335,15 +417,21 @@ async def build_plan_list(
     start: date,
     end: date,
     now: datetime,
+    unseen_months: Iterable[date] = (),
 ) -> ListResult:
-    """予定の一覧 (``plan_import``・``plan_send``)。``rows_by_month`` はその月のカイポケの CSV の行。"""
+    """予定の一覧 (``plan_import``・``plan_send``)。``rows_by_month`` はその月のカイポケの CSV の行。
+
+    ``unseen_months`` は、境の近くなのに読めなかった・始めていない隣の月 (``boundary_months``)。
+    拠点の名前で絞って 0 行なのに基準・訪問があれば ``OfficeNameMismatchError``。
+    """
     if kind not in (KIND_PLAN_IMPORT, KIND_PLAN_SEND):
         raise ValueError(f"not a plan kind: {kind}")
     result = ListResult()
     months = sorted(rows_by_month)
     started = await started_months(db, office.id, months)
+    unseen = set(unseen_months)
     # 始めていない月は読む前に外している (``read.start_read``)。ここでも念のため見ない。
-    office_name = (office.kaipoke_name or office.name or "").strip()
+    office_name = _office_name(office)
 
     entries: list[_Entry] = []
     local_by_visit: dict[uuid.UUID, _Local] = {}
@@ -391,6 +479,10 @@ async def build_plan_list(
             ).all()
         )
     result.notes["unreadable_rows"] = bad_rows
+    if not kp_all and not bad_rows and (bases or local_by_visit):
+        raise OfficeNameMismatchError(
+            office_name, _csv_office_names(r for m in sorted(started) for r in rows_by_month[m])
+        )
 
     # らく助の側: visit_id で直接見る (取消は「予定として無い」・消えた訪問は結び直す)。
     base_visit_ids = {b.visit_id for b in bases if b.visit_id is not None}
@@ -461,7 +553,8 @@ async def build_plan_list(
         )
         base_entries[base_id].unknown_reason = guards.missing_visit_reason(evidence)
 
-    # カイポケの側: 基準の指紋とぴったり同じ行 → (日・利用者) に 1 つずつ → 結べない。
+    # カイポケの側: 基準の指紋とぴったり同じ行 → 基準の無い訪問と同じ中身の行 →
+    # (日・利用者) に 1 つずつ → 結べない。
     exact = match_exact(
         {b.id: b.kaipoke_fingerprint for b in bases}, {kp.idx: kp.fp for kp in kp_all}
     )
@@ -470,6 +563,17 @@ async def build_plan_list(
         entry = base_entries[base_id]
         entry.kp, entry.kp_fp = kp_all[kp_idx], kp_all[kp_idx].fp
         used_kp.add(kp_idx)
+    # 基準の無い訪問とカイポケの行: 同じ中身どうしはそろっている (両方で足した)。
+    # (日・利用者) で結ぶより先に結ぶ (足した行を、基準の変わった行と取り違えないため)。
+    both_added = match_exact(free, {kp.idx: kp.fp for kp in kp_all if kp.idx not in used_kp})
+    used_kp.update(both_added.pairs.values())
+    result.notes["added_on_both_sides"] = len(both_added.pairs)
+    free_by_key: dict[tuple[date, str], list[uuid.UUID]] = defaultdict(list)
+    for vid in free:
+        if vid not in both_added.pairs:
+            facts = local_by_visit[vid].facts
+            free_by_key[(facts.visit_date, facts.patient)].append(vid)
+    ambiguous_free: set[uuid.UUID] = set()
     groups_base: dict[tuple[date, str], list[_Entry]] = defaultdict(list)
     for base in bases:
         entry = base_entries[base.id]
@@ -487,30 +591,35 @@ async def build_plan_list(
     ambiguous_kp: list[_Kp] = []
     for key, group in groups_base.items():
         kps = groups_kp.pop(key, [])
-        if len(group) == 1 and len(kps) == 1:
+        free_here = free_by_key.get(key, [])
+        if len(group) == 1 and len(kps) == 1 and not free_here:
             group[0].kp, group[0].kp_fp = kps[0], kps[0].fp
         elif not kps:
             for entry in group:
                 entry.kp_fp = ABSENT_FINGERPRINT
         else:
+            # 1 つずつでない・基準の無い訪問も同じ (日・利用者) にある → どれと結ぶか
+            # 決められない (向き不明)。基準の無い訪問も「らく助で足した」と決めない。
             for entry in group:
                 entry.kp_fp = None
             ambiguous_kp.extend(kps)
+            ambiguous_free.update(free_here)
     added_kp = [kp for kps in groups_kp.values() for kp in kps]
 
-    # 基準の無い訪問とカイポケの行: 同じ中身どうしはそろっている。残りは「足した」。
-    both_added = match_exact(free, {kp.idx: kp.fp for kp in added_kp})
-    paired_kp = set(both_added.pairs.values())
-    result.notes["added_on_both_sides"] = len(both_added.pairs)
+    # 残りは「足した」。
     for vid in free:
         if vid in both_added.pairs:
             continue
         entries.append(
-            _Entry(visit_id=vid, local=local_by_visit[vid], local_fp=local_by_visit[vid].fp)
+            _Entry(
+                visit_id=vid,
+                local=local_by_visit[vid],
+                local_fp=local_by_visit[vid].fp,
+                unknown_reason="kaipoke_ambiguous" if vid in ambiguous_free else None,
+            )
         )
     for kp in added_kp:
-        if kp.idx not in paired_kp:
-            entries.append(_Entry(kp=kp, kp_fp=kp.fp))
+        entries.append(_Entry(kp=kp, kp_fp=kp.fp))
     for kp in ambiguous_kp:
         entries.append(_Entry(kp=kp, kp_fp=kp.fp, unknown_reason="kaipoke_ambiguous"))
 
@@ -618,6 +727,16 @@ async def build_plan_list(
     for pair_key in guards.pairs_to_review(pairs, untouchable):
         if isinstance(pair_key, int) and pair_key not in untouchable:
             review[pair_key] = "pair_untouchable"
+    if unseen:
+        # 隣の月を読めていない: 境の近くで消えた・足した行は、月をまたぐ組の片方かもしれない。
+        for change in changes:
+            if (
+                isinstance(change.key, int)
+                and change.key not in untouchable
+                and change.key not in review
+                and _near_unseen_month(change.visit_date, unseen)
+            ):
+                review[change.key] = "month_boundary_unseen"
 
     # 一覧の行へ。日付が範囲に入る行だけ。種類で分ける。
     import_side = ("kaipoke_changed", "both_changed", "unknown")
@@ -721,6 +840,21 @@ def clip_actual_range(
     return (lo, hi) if lo <= hi else None
 
 
+def actual_lookback_start(start: date, *, actual_start: date, today: date) -> date | None:
+    """範囲の前に読む、送り済みを見直す日の始め (無ければ None)。
+
+    範囲の始めの ``LOOKBACK_DAYS`` 日前から (月をまたいでも)。ただし今日から
+    ``LOOKBACK_DAYS`` 日より前の送り済みは見直さないので、そこより前には戻らない。
+    始めた日より前にも戻らない (Q8)。
+    """
+    lookback = max(
+        start - timedelta(days=LOOKBACK_DAYS),
+        today - timedelta(days=LOOKBACK_DAYS),
+        actual_start,
+    )
+    return lookback if lookback < start else None
+
+
 def _is_psychiatric_30(service: str) -> bool:
     text = normalize_text(service).replace(" ", "")
     return _PSY_MARK in text and _THIRTY_MARK in text
@@ -734,20 +868,28 @@ async def build_actual_list(
     start: date,
     end: date,
     now: datetime,
+    lookback_start: date | None = None,
 ) -> ListResult:
-    """実績の一覧 (``actual_send``)。``start``〜``end`` は ``clip_actual_range`` で絞った後の範囲。"""
+    """実績の一覧 (``actual_send``)。``start``〜``end`` は ``clip_actual_range`` で絞った後の範囲。
+
+    ``lookback_start``〜``start`` の前の日 (``actual_lookback_start``) は、送り済みの訪問だけを
+    見直す (違えば出す)。拠点の名前で絞って 0 行なのに訪問があれば ``OfficeNameMismatchError``。
+    """
     result = ListResult()
     today = guards.jst_today(now)
-    office_name = (office.kaipoke_name or office.name or "").strip()
+    office_name = _office_name(office)
+    lo = min(start, lookback_start) if lookback_start is not None else start
     rk_all: list[rules.RkVisit] = []
     kp_all: list[rules.KpRow] = []
+    office_rows = 0
     for first in sorted(rows_by_month):
         month = month_label(first)
         kp_dicts = [
             r for r in rows_by_month[first] if normalize_text(r.get(_COL_OFFICE)) == office_name
         ]
-        kp_all.extend(r for r in kp_rows_from_dicts(kp_dicts, month) if start <= r.date <= end)
-        rk_all.extend(v for v in await load_rk_visits(db, month) if start <= v.date <= end)
+        office_rows += len(kp_dicts)
+        kp_all.extend(r for r in kp_rows_from_dicts(kp_dicts, month) if lo <= r.date <= end)
+        rk_all.extend(v for v in await load_rk_visits(db, month) if lo <= v.date <= end)
 
     # 拠点で絞る (月の実績は拠点を見ないので、ここで利用者の主の拠点で絞る)。
     visit_ids = [uuid.UUID(v.visit_id) for v in rk_all]
@@ -764,6 +906,11 @@ async def build_actual_list(
             visits[v.id] = v
             office_of[v.id] = office_id
     rk_all = [v for v in rk_all if office_of.get(uuid.UUID(v.visit_id)) == office.id]
+    if office_rows == 0 and rk_all:
+        raise OfficeNameMismatchError(
+            office_name,
+            _csv_office_names(r for m in sorted(rows_by_month) for r in rows_by_month[m]),
+        )
 
     sent: dict[uuid.UUID, KaipokeActualSent] = {}
     if rk_all:
@@ -814,6 +961,9 @@ async def build_actual_list(
         previous = sent.get(vid)
         if previous is not None and j.date < today - timedelta(days=LOOKBACK_DAYS):
             counts["sent_before_lookback"] += 1
+            continue
+        if j.date < start and previous is None:
+            # 範囲の前の日 (さかのぼり) は、送り済みの見直しだけ。
             continue
         if j.status == rules.STATUS_MATCH:
             counts["match"] += 1
@@ -871,6 +1021,7 @@ async def build_actual_list(
 
 __all__ = [
     "ACTUAL_REVIEW_LABELS",
+    "BOUNDARY_DAYS",
     "EXIT_WAIT_DAYS",
     "IMPORT_RANGES",
     "KINDS",
@@ -879,9 +1030,15 @@ __all__ = [
     "KIND_PLAN_SEND",
     "LOOKBACK_DAYS",
     "PERIOD_RANGES",
+    "PLAN_REVIEW_LABELS",
+    "STOP_LABELS",
+    "STOP_OFFICE_NAME_MISMATCH",
     "ItemDraft",
     "ListResult",
+    "OfficeNameMismatchError",
+    "actual_lookback_start",
     "actual_start_date",
+    "boundary_months",
     "build_actual_list",
     "build_plan_list",
     "clip_actual_range",

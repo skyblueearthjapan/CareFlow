@@ -3,6 +3,10 @@
 * ジョブは ``daily-sync-read`` (``start_source_job``・他のジョブが動いていれば 409)。
 * 読むのは、範囲にかかる月ごとのカイポケの CSV (予定＝``plan_csv``・実績＝``actual_csv``)。
   1 本でも読めない・空だったら一覧を作らない (空の CSV を「全部消えた」と読み違えない)。
+  拠点の事業所名で絞って 0 行なのに基準・訪問があるときも作らない (``office_name_mismatch``)。
+* 予定は、範囲が月の境から 7 日以内なら隣の月 (始めた月だけ) も読む (``adjacent_months``)。
+  隣の月が読めない・始めていないときは止めずに、境の近くの消えた・足した行を「人が見る」に。
+* 実績は、範囲の前の 7 日 (``lookback_start``・月をまたいでも) も読み、送り済みを見直す。
 * 一覧は ``kaipoke_daily_sync_runs`` 1 行と ``kaipoke_daily_sync_items`` に置く。らく助の
   訪問・イベント・実績とカイポケには書かない。
 * 前の日までに押した回で、人が印を外した行は「昨日見送った」を付けて印ありで出す (Q2)。
@@ -17,7 +21,7 @@ import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 from app.db.session import get_session_factory
 from app.models.kaipoke_job import KaipokeJob
@@ -102,6 +106,8 @@ async def start_read(
     except ValueError as exc:
         raise DailySyncError(422, str(exc)) from exc
     notes: dict[str, Any] = {}
+    adjacent: list[date] = []
+    lookback_start: date | None = None
     if kind == lists.KIND_ACTUAL_SEND:
         actual_start = await lists.actual_start_date(db, office_id)
         clipped = lists.clip_actual_range(start, end, actual_start=actual_start, today=today)
@@ -109,15 +115,29 @@ async def start_read(
         if actual_start is None:
             notes["actual_not_started"] = True
         list_start, list_end = clipped if clipped else (start, start - timedelta(days=1))
+        if clipped and actual_start is not None:
+            # 送り済みの見直しは範囲の前の 7 日も (月をまたいでも読む)。
+            lookback_start = lists.actual_lookback_start(
+                list_start, actual_start=actual_start, today=today
+            )
+        months = lists.months_between(lookback_start or list_start, list_end)
     else:
         # 予定は過去の日を出さない (§5-1)。
         list_start, list_end = max(start, today), end
-    months = lists.months_between(list_start, list_end)
-    if kind != lists.KIND_ACTUAL_SEND:
+        months = lists.months_between(list_start, list_end)
         # 基準を始めていない月は読まない・一覧に出さない (§4-5)。
         started = await lists.started_months(db, office_id, months)
         notes["not_started_months"] = [lists.month_label(m) for m in months if m not in started]
         months = [m for m in months if m in started]
+        if months:
+            # 境から 7 日以内なら隣の月も読む (月をまたぐ「消して足す」)。始めていない隣の月は
+            # 読めないものとして、境の近くの消えた・足した行を人が見る。
+            near = lists.boundary_months(list_start, list_end)
+            near_started = await lists.started_months(db, office_id, near)
+            adjacent = [m for m in near if m in near_started]
+            notes["boundary_unseen_months"] = [
+                lists.month_label(m) for m in near if m not in near_started
+            ]
     params = {
         "kind": kind,
         "office_id": str(office_id),
@@ -125,7 +145,17 @@ async def start_read(
         "start": list_start.isoformat(),
         "end": list_end.isoformat(),
         "months": [m.isoformat() for m in months],
+        "adjacent_months": [m.isoformat() for m in adjacent],
     }
+    range_info: dict[str, Any] = {
+        "name": range_name,
+        "selected_start": start.isoformat(),
+        "selected_end": end.isoformat(),
+        "start": list_start.isoformat(),
+        "end": list_end.isoformat(),
+    }
+    if lookback_start is not None:
+        range_info["lookback_start"] = lookback_start.isoformat()
     await db.commit()
     job = await sources.start_source_job(
         db,
@@ -133,29 +163,29 @@ async def start_read(
         week_start=start - timedelta(days=start.weekday()),
         user_id=user_id,
         params=params,
-        total=len(months),
+        total=len(months) + len(adjacent),
     )
-    run = KaipokeDailySyncRun(
-        office_id=office_id,
-        kind=kind,
-        sync_date=today,
-        status="reading",
-        read_job_id=job.id,
-        read_by_user_id=user_id,
-        stage="read",
-        stage_results={
-            "range": {
-                "name": range_name,
-                "selected_start": start.isoformat(),
-                "selected_end": end.isoformat(),
-                "start": list_start.isoformat(),
-                "end": list_end.isoformat(),
-            },
-            "notes": notes,
-        },
-    )
-    db.add(run)
-    await db.commit()
+    job_id = job.id
+    try:
+        run = KaipokeDailySyncRun(
+            office_id=office_id,
+            kind=kind,
+            sync_date=today,
+            status="reading",
+            read_job_id=job_id,
+            read_by_user_id=user_id,
+            stage="read",
+            stage_results={"range": range_info, "notes": notes},
+        )
+        db.add(run)
+        await db.commit()
+    except BaseException:
+        # 回を置けなかった: ジョブを決着させる (running のまま残すと他のジョブが 409 になる)。
+        await db.rollback()
+        await asyncio.shield(
+            sources.finish_source_job(db, job_id, [], error="一覧の回を置けませんでした")
+        )
+        raise
     return job, run
 
 
@@ -183,6 +213,11 @@ async def _skipped_keys(
                 KaipokeDailySyncItem.checked.is_(False),
                 KaipokeDailySyncItem.direction.is_not(None),
                 KaipokeDailySyncItem.list_kind.in_(_SKIPPABLE),
+                # 人が印を外した行だけ (送れない・灰色の行は、はじめから印なし)。
+                or_(
+                    KaipokeDailySyncItem.reason.is_(None),
+                    KaipokeDailySyncItem.reason == "kaipoke_edited",
+                ),
             )
         )
     ).all()
@@ -213,8 +248,12 @@ async def build_and_store(
     rows_by_month: dict[date, list[dict[str, str]]],
     *,
     now: datetime,
+    unseen_months: list[date] | None = None,
 ) -> KaipokeDailySyncRun:
-    """読んだ行から一覧を作り、回と行を置いて commit する (``ready``)。"""
+    """読んだ行から一覧を作り、回と行を置いて commit する (``ready``)。
+
+    ``unseen_months`` は、読めなかった隣の月 (始めていない隣の月は回の notes から足す)。
+    """
     office = await db.get(Office, run.office_id)
     if office is None:
         raise DailySyncError(404, "拠点が見つかりません")
@@ -222,10 +261,23 @@ async def build_and_store(
     start = date.fromisoformat(rng["start"])
     end = date.fromisoformat(rng["end"])
     if run.kind == lists.KIND_ACTUAL_SEND:
+        lookback = rng.get("lookback_start")
         built = await lists.build_actual_list(
-            db, office=office, rows_by_month=rows_by_month, start=start, end=end, now=now
+            db,
+            office=office,
+            rows_by_month=rows_by_month,
+            start=start,
+            end=end,
+            now=now,
+            lookback_start=date.fromisoformat(lookback) if lookback else None,
         )
     else:
+        notes_before = (run.stage_results or {}).get("notes") or {}
+        unseen = {
+            date.fromisoformat(f"{label}-01")
+            for label in notes_before.get("boundary_unseen_months") or []
+        }
+        unseen.update(unseen_months or [])
         built = await lists.build_plan_list(
             db,
             kind=run.kind,
@@ -234,7 +286,9 @@ async def build_and_store(
             start=start,
             end=end,
             now=now,
+            unseen_months=unseen,
         )
+        built.notes["boundary_unseen_months"] = [lists.month_label(m) for m in sorted(unseen)]
     skipped = await _skipped_keys(db, office_id=run.office_id, kind=run.kind, today=run.sync_date)
     counts: dict[str, int] = {}
     for draft in built.items:
@@ -276,11 +330,23 @@ async def build_and_store(
     return run
 
 
-async def _fail_run(db: AsyncSession, run_id: uuid.UUID, reason: str) -> None:
+async def _fail_run(
+    db: AsyncSession, run_id: uuid.UUID, reason: str, *, notes: dict[str, Any] | None = None
+) -> None:
+    values: dict[str, Any] = {
+        "status": "failed",
+        "stop_reason": reason[:300],
+        "finished_at": utcnow(),
+    }
+    if notes:
+        run = await db.get(KaipokeDailySyncRun, run_id)
+        stage = dict(run.stage_results or {}) if run is not None else {}
+        stage["notes"] = {**(stage.get("notes") or {}), **notes}
+        values["stage_results"] = stage
     await db.execute(
         update(KaipokeDailySyncRun)
         .where(KaipokeDailySyncRun.id == run_id, KaipokeDailySyncRun.status == "reading")
-        .values(status="failed", stop_reason=reason[:300], finished_at=utcnow())
+        .values(**values)
         .execution_options(synchronize_session=False)
     )
     await db.commit()
@@ -301,28 +367,45 @@ async def run_read(
     params = job.params or {}
     kind = str(params["kind"])
     months = [date.fromisoformat(m) for m in params.get("months") or []]
+    adjacent = [date.fromisoformat(m) for m in params.get("adjacent_months") or []]
     results: list[SourceFetchResult] = []
     error: str | None = None
     try:
-        for first in months:
+        for first in [*months, *adjacent]:
             results.append(
                 await sources.fetch_month_csv(
                     db, client, _csv_kind(kind), lists.month_label(first), job_id=job_id
                 )
             )
-        bad = [r for r in results if r.status != STATUS_OK]
+        core = results[: len(months)]
+        bad = [r for r in core if r.status != STATUS_OK]
         if bad:
             detail = "・".join(
                 f"{lists.month_label(r.period_start)}"
                 f"（{'空でした' if r.status == sources.STATUS_EMPTY else r.error or '失敗'}）"
                 for r in bad
             )
-            await _fail_run(db, run_id, f"カイポケを読めませんでした: {detail}")
+            error = f"カイポケを読めませんでした: {detail}"
+            await _fail_run(db, run_id, error)
         else:
-            rows_by_month = await _snapshot_rows(db, results)
+            # 隣の月は読めなくても止めない (境の近くの行を人が見る)。
+            side = results[len(months) :]
+            unseen = [r.period_start for r in side if r.status != STATUS_OK]
+            rows_by_month = await _snapshot_rows(
+                db, core + [r for r in side if r.status == STATUS_OK]
+            )
             run = await db.get(KaipokeDailySyncRun, run_id, populate_existing=True)
             assert run is not None
-            await build_and_store(db, run, rows_by_month, now=utcnow())
+            await build_and_store(db, run, rows_by_month, now=utcnow(), unseen_months=unseen)
+    except lists.OfficeNameMismatchError as exc:
+        await db.rollback()
+        error = lists.STOP_LABELS[lists.STOP_OFFICE_NAME_MISMATCH]
+        await _fail_run(
+            db,
+            run_id,
+            lists.STOP_OFFICE_NAME_MISMATCH,
+            notes={"office_name_expected": exc.expected, "office_names_in_csv": exc.found},
+        )
     except SourceJobCancelledError:
         await db.rollback()
         await _fail_run(db, run_id, "読むのが止められました")
@@ -349,6 +432,9 @@ _OTHER_LABELS: Final = {
     "not_sendable": "今日と過去の日・月をまたぐ日の変更は送れません（カイポケで手で合わせてください）",
     "exit_wait": "退出の QR を待っています（7 日たったら到着＋35 分で送ります）",
     "kaipoke_edited": "カイポケで手直しあり（らく助の値で上書きします）",
+    lists.STOP_OFFICE_NAME_MISMATCH: (
+        "カイポケの事業所名が合いません（拠点のカイポケの名前と、CSV の事業所名を合わせてください）"
+    ),
 }
 
 
@@ -360,6 +446,7 @@ def _reason_label(reason: str | None) -> str | None:
         guards.REVIEW_LABELS,
         guards.UNKNOWN_LABELS,
         lists.ACTUAL_REVIEW_LABELS,
+        lists.PLAN_REVIEW_LABELS,
         _OTHER_LABELS,
     ):
         if reason in table:
@@ -397,7 +484,7 @@ async def read_view(db: AsyncSession, *, kind: str, job_id: uuid.UUID) -> dict[s
         .where(KaipokeDailySyncRun.read_job_id == job_id, KaipokeDailySyncRun.kind == kind)
         .execution_options(populate_existing=True)
     )
-    if run is None:
+    if run is None or not await flag_on(db, run.office_id, FLAG_VIEW):
         raise DailySyncError(404, "その読み取りはありません")
     job = await db.get(KaipokeJob, job_id, populate_existing=True)
     items: list[KaipokeDailySyncItem] = []
@@ -435,6 +522,7 @@ async def read_view(db: AsyncSession, *, kind: str, job_id: uuid.UUID) -> dict[s
             "notes": stage.get("notes") or {},
             "counts": run.list_counts or {},
             "stop_reason": run.stop_reason,
+            "stop_reason_label": _reason_label(run.stop_reason),
             "can_run": await flag_on(db, run.office_id, RUN_FLAGS[run.kind]),
         },
         "items": [item_view(i) for i in items],
