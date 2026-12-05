@@ -1138,6 +1138,61 @@ describe('StaffWeekBoard — 日付の見出しを上に残す (2026-12-05)', ()
     }
   });
 
+  it('測った幅は小数のまま (丸めずに) 見出しの列と表の幅に当て、2 つの表は同じ線の引き方', () => {
+    // 75% 表示などでは幅が小数になる。丸めると縦線が 1px 未満ずれる。
+    const widths = [144.5, 176.25, 176.25, 176.333, 176.25, 176.25, 176.25];
+    const total = widths.reduce((a, b) => a + b, 0);
+    const spy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.tagName === 'TABLE' && this.dataset.layout) {
+          return { left: 0, right: total, width: total, top: 0, bottom: 0, height: 0 } as DOMRect;
+        }
+        if (this.tagName === 'TD') {
+          const row = this.parentElement as HTMLTableRowElement;
+          const i = Array.from(row.cells).indexOf(this as HTMLTableCellElement);
+          const left = widths.slice(0, i).reduce((a, b) => a + b, 0);
+          return {
+            left,
+            right: left + widths[i],
+            width: widths[i],
+            top: 0,
+            bottom: 0,
+            height: 0,
+          } as DOMRect;
+        }
+        return { left: 0, right: 0, width: 0, top: 0, bottom: 0, height: 0 } as DOMRect;
+      });
+    try {
+      renderBoard();
+      const head = screen.getByTestId('staff-week-head');
+      expect(parseFloat(head.style.width)).toBeCloseTo(total, 6);
+      const cols = Array.from(head.querySelectorAll('col')).map((c) => parseFloat(c.style.width));
+      expect(cols).toHaveLength(widths.length);
+      cols.forEach((w, i) => expect(w).toBeCloseTo(widths[i], 6));
+      // 見出しの列の合計 = 本体の表の幅 (右端もそろう)。
+      expect(cols.reduce((a, b) => a + b, 0)).toBeCloseTo(total, 6);
+      // 線の引き方をそろえる: どちらも border-separate (間 0)・線はセルの右と下だけ。
+      const body = screen.getByTestId('staff-week-board').querySelector('table[data-layout]')!;
+      for (const t of [head, body]) {
+        expect(t.className).toContain('border-separate');
+        expect(t.className).toContain('border-spacing-0');
+        expect(t.className).not.toContain('border-collapse');
+      }
+      const headCells = Array.from(head.querySelectorAll('th'));
+      const bodyCells = Array.from(
+        screen.getByTestId(`staff-week-row-${STAFF_1}`).querySelectorAll('td'),
+      );
+      for (const c of [...headCells, ...bodyCells]) {
+        expect(c.className).toMatch(/(^|\s)border-r(\s|$)/);
+        expect(c.className).toMatch(/(^|\s)border-b(\s|$)/);
+        expect(c.className).not.toMatch(/(^|\s)border-l(\s|$)/);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('1 日だけのときも見出し (日付と件数) は上の箱に出て、氏名の列は 200px', () => {
     render(
       <StaffWeekBoard

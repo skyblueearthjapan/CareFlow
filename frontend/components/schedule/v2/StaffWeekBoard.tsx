@@ -292,7 +292,7 @@ function StaffWeekDropCell({
     <td
       ref={setNodeRef}
       className={[
-        'group/cell border-r border-border-subtle px-2 py-1.5 transition-colors',
+        'group/cell border-b border-r border-border-subtle px-2 py-1.5 transition-colors',
         className ?? '',
         off ? 'bg-amber-50' : '',
         // 候補セル (同じ曜日の列) は淡い破線、重なり中は強く光らせる。
@@ -502,6 +502,9 @@ export function StaffWeekBoard({
   // ─── 見出し (上に残す) の列幅を本体の 1 行目に合わせる ───
   // 見出しは本体の表の外 (SyncedHScroll の sticky の箱) に描くので、列幅は本体の
   // 1 行目のセルの境目を測って当てる。測れない (幅 0・jsdom など) ときは当てない。
+  // 縦線が 1px 未満もずれないよう、2 つの表はどちらも border-separate (間 0) にし、
+  // 線はセルの右と下にだけ引く (border-collapse は線を隣のセルと分け合うため、
+  // 表ごとに幅の配分が変わる)。幅は小数のまま当てる (丸めない)。
   const bodyTableRef = React.useRef<HTMLTableElement>(null);
   const [headLayout, setHeadLayout] = React.useState<{ cols: number[]; width: number } | null>(
     null,
@@ -555,7 +558,7 @@ export function StaffWeekBoard({
   const stickyHeader = (
     <table
       className={cn(
-        'border-collapse text-xs',
+        'border-separate border-spacing-0 text-xs',
         headLayout ? 'table-fixed' : isDay ? 'w-full table-fixed' : 'min-w-full',
       )}
       style={headLayout ? { width: headLayout.width } : undefined}
@@ -574,10 +577,10 @@ export function StaffWeekBoard({
         </colgroup>
       ) : null}
       <thead>
-        <tr className="border-b border-border-default bg-bg-muted">
+        <tr className="bg-bg-muted">
           <th
             scope="col"
-            className="sticky left-0 z-[1] border-r border-border-default bg-bg-muted px-3 py-2 text-left font-medium text-text-secondary"
+            className="sticky left-0 z-[1] border-b border-r border-border-default bg-bg-muted px-3 py-2 text-left font-medium text-text-secondary"
           >
             職員氏名
           </th>
@@ -585,7 +588,7 @@ export function StaffWeekBoard({
             <th
               key={wd}
               scope="col"
-              className="border-r border-border-subtle px-2 py-2 text-left font-medium text-text-secondary"
+              className="border-b border-r border-border-subtle border-b-border-default px-2 py-2 text-left font-medium text-text-secondary"
             >
               {format(addDays(weekStart, wd), 'M/d')}（{WEEKDAY_LABELS[wd]}）
               {onlyWeekday != null && dayCounts ? (
@@ -609,8 +612,8 @@ export function StaffWeekBoard({
         ref={bodyTableRef}
         className={
           isDay
-            ? 'w-full table-fixed border-collapse text-xs'
-            : 'min-w-full border-collapse text-xs'
+            ? 'w-full table-fixed border-separate border-spacing-0 text-xs'
+            : 'min-w-full border-separate border-spacing-0 text-xs'
         }
         data-layout={isDay ? 'day' : 'week'}
       >
@@ -632,7 +635,7 @@ export function StaffWeekBoard({
               <tr
                 key={rowKey}
                 className={[
-                  'border-b border-border-subtle align-top',
+                  'align-top',
                   // 2-D: 提案の候補を hover 中 = その人の行を薄くブランド色に。
                   highlightStaffId === rowKey ? 'bg-brand-primary/10' : '',
                 ]
@@ -643,7 +646,7 @@ export function StaffWeekBoard({
               >
                 <td
                   className={cn(
-                    'sticky left-0 z-[1] border-r border-border-default bg-bg-base px-3 py-2',
+                    'sticky left-0 z-[1] border-b border-r border-border-default border-b-border-subtle bg-bg-base px-3 py-2',
                     !isDay && 'min-w-[9rem]',
                   )}
                 >
