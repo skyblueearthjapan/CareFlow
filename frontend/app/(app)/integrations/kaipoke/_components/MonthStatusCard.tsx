@@ -6,9 +6,11 @@
  * 段階 1 は、ページを開いたときに軽く読めるものだけを出す (遅い読み込みは足さない)：
  *   - 展開：expand-status (いまの月・次の月)
  *   - この月の同期：今日の同期の月の状態 (旗が ON の拠点があるときだけ・3 の札と同じ問い合わせ)
- *   - 最近送った・取り込んだ：連携の記録 (「仕組みのようす」と同じ問い合わせ)
+ *   - 最近送った・取り込んだ：連携の記録の最近 20 件 (「仕組みのようす」と同じ問い合わせ)。
+ *     20 件の中に無いときは「まだ」と言わず、「最近 20 件の記録の中にはありません」と書く。
  * 未送信の件数 (unsent-summary) は、知らせを作る副作用があるため、ここでは読まない。
- * 書く操作のボタンは置かず、スケジュールの帯へのリンクだけを付ける。
+ * 未送信・カイポケとの違い・今日の取り込み・今日の実績の送信 (§3-3) は段階 2 で足す。
+ * 書く操作のボタンは置かず、スケジュールの帯のその週を開くリンクだけを付ける。
  */
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
@@ -39,6 +41,17 @@ function fmtWhen(iso: string | null | undefined): string | null {
   ).padStart(2, '0')}`;
 }
 
+/** 「スケジュールで見る」で開く週の日 ("YYYY-MM-DD")：いまの月は今日、ほかの月はその月の 1 日。 */
+export function scheduleWeekDate(month: string, now: Date = new Date()): string {
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate(),
+  ).padStart(2, '0')}`;
+  return today.startsWith(month) ? today : `${month}-01`;
+}
+
+/** 記録の数 (「最近 N 件の記録の中にはありません」の N)。 */
+const RECENT_LIMIT = 20;
+
 const SEND_OPS = new Set(['apply', 'events-outbound']);
 const INBOUND_OPS = new Set(['smart-apply', 'apply-inbound', 'replace-inbound', 'apply-events']);
 
@@ -56,7 +69,8 @@ export function MonthStatusCard() {
   const office = offices[0] ?? null;
   const overview = useDailySyncMonths(office?.id ?? null);
   // 「仕組みのようす」の記録と同じ問い合わせ (同じキー) なので、二度は読まない。
-  const jobs = useKaipokeJobs({ limit: 20 }).data?.items ?? [];
+  const jobs = useKaipokeJobs({ limit: RECENT_LIMIT }).data?.items ?? [];
+  const none = `最近 ${RECENT_LIMIT} 件の記録の中にはありません`;
   const lastSent = lastDone(jobs, SEND_OPS);
   const lastIn = lastDone(jobs, INBOUND_OPS);
 
@@ -82,8 +96,8 @@ export function MonthStatusCard() {
         ))}
       </ul>
       <p className="text-sm text-text-secondary" data-testid="month-status-recent">
-        最近カイポケへ送った：{lastSent ?? 'まだ記録がありません'}　／　最近カイポケから取り込んだ：
-        {lastIn ?? 'まだ記録がありません'}
+        最近カイポケへ送った：{lastSent ?? none}　／　最近カイポケから取り込んだ：
+        {lastIn ?? none}
       </p>
       {office && offices.length > 1 && (
         <p className="text-xs text-text-muted">同期の状態は {office.name} のものです。</p>
@@ -122,7 +136,7 @@ function MonthRow({
         </span>
       )}
       <Link
-        href="/schedule"
+        href={`/schedule?week=${scheduleWeekDate(month)}`}
         className="ml-auto text-sm font-medium text-brand-primary underline underline-offset-2"
       >
         スケジュールで見る →

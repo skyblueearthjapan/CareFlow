@@ -16,12 +16,15 @@ import { RakusukeTitle } from '@/components/brand/Rakusuke';
 import { VoiceUsageCard } from '@/components/records/VoiceUsageCard';
 import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
+import { useScrollToHash } from '@/lib/hooks/useScrollToHash';
 
 import { GeocodingCacheList } from './_components/GeocodingCacheList';
 
 function IntegrationsPageInner() {
   const { data: session } = useSession();
   const isAdmin = session?.user?.role === 'admin';
+  // ［設定］の「使った量」(#voice-usage) から開いたとき、読み込みが落ち着いてからその場所へ移る。
+  useScrollToHash(isAdmin);
 
   if (!isAdmin) {
     return (

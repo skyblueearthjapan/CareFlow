@@ -164,12 +164,10 @@ export function MonthlyActualTab() {
   };
 
   return (
-    <div
-      className="flex flex-col gap-3 overflow-hidden rounded-lg border border-border-default bg-bg-base p-4 shadow-outer-card"
-      data-testid="monthly-actual-tab"
-    >
+    // 連携の画面の「月の締め」の札の中に置く (札の枠と見出しは連携の画面が持つ。枠と見出しを重ねない)。
+    <div className="flex flex-col gap-3" data-testid="monthly-actual-tab">
       <div className="flex flex-wrap items-center gap-2.5">
-        <h3 className="text-base font-bold">終わった月の実績をカイポケへ</h3>
+        <span className="text-sm font-medium text-text-primary">終わった月</span>
         <select
           aria-label="対象の月"
           value={month}

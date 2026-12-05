@@ -3,36 +3,44 @@
 /**
  * MonthPrepSection — 連携の画面の「月末の準備」(設計 renkei-page-redesign-design-2026-12-05.md §3-2)。
  *
- * 一番上で月を選び (来月〜いまの月＋3 か月)、手順の札を 1・2・3 と並べる。
- *   1 展開する          … ExpandMonthPanel (variant="step")
+ * 一番上で月を選び、手順の札を 1・2・3 と並べる。月はページが持つ (上の 1 行の札の決め方と合わせるため)。
+ *   1 展開する          … ExpandMonthPanel (variant="step")。来月〜いまの月＋3 か月だけ
  *   2 月の予定を送る    … 段階 1 は週ごとの行 (WeeklyApplyControls)。段階 2 で「まとめて送る」に替わる
  *   3 この月の同期を始める … DailySyncMonthsCard (旗 kaipoke_daily_sync が ON の拠点があるときだけ)
- * 札の状態は「済み」「いま」「まだ」の 3 つ。2 は 1 が済むまで畳む (カイポケで先に展開したときは開ける)。
+ * 月の欄ではいまの月も選べる (PO 12/5)。いまの月は 2 で送るだけで、1 は「対象外」にする
+ * (月をまたぐ週のいまの月の分や、いまの月の週をここから送れるように)。
+ *
+ * 札の状態は、分かることだけを出す：
+ *   - 1：展開の記録が済んでいれば「済み」
+ *   - 2：送り終えたかは安く分からないので「済み」にはしない。1 が済むまで畳む (カイポケで先に展開したときは開ける)
+ *   - 3：この月の同期を始めていれば「済み」。1 が済むまでは中身 (ボタン) を出さない
  * 動いている操作の進み具合と［止める］は、その操作の札の中に出す。
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import { useSession } from 'next-auth/react';
 
-import { usePublishScreenContext } from '@/components/agent/screenContext';
-import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { isoWeekFromLocalDate } from '@/lib/format/isoWeek';
 import { isAdminRole } from '@/lib/rbac';
-import { useDailySyncOffices } from '@/lib/queries/dailySync';
+import { useDailySyncMonths, useDailySyncOffices } from '@/lib/queries/dailySync';
 import { useExpandStatus } from '@/lib/queries/integrations';
 import type { LiveSnapshot } from '@/lib/schemas/integration';
 
 import { DailySyncMonthsCard } from './DailySyncMonthsCard';
 import { ExpandMonthPanel } from './ExpandMonthPanel';
-import { expandableMonths, monthLabel } from './expandMonth';
+import { currentMonth, monthLabel, prepMonths } from './expandMonth';
 import { RunningProgress, runningTarget } from './RunningProgress';
 import { WeeklyApplyCalendar } from './WeeklyApplyCalendar';
 import { WeeklyApplyControls } from './WeeklyApplyControls';
 import { useWeeklyApply } from './useWeeklyApply';
 
-export type StepState = 'done' | 'now' | 'todo';
+export type StepState = 'done' | 'now' | 'todo' | 'skip';
 
-const STATE_TEXT: Record<StepState, string> = { done: '済み', now: 'いま', todo: 'まだ' };
+const STATE_TEXT: Record<StepState, string> = {
+  done: '済み',
+  now: 'いまここ',
+  todo: 'まだ',
+  skip: '対象外',
+};
 
 interface RunningProps {
   live: LiveSnapshot | undefined;
@@ -41,35 +49,61 @@ interface RunningProps {
 }
 
 export function MonthPrepSection({
+  month,
+  onMonthChange,
+  onSendOpenChange,
+  onSendWeekChange,
   running,
   credentialsConfigured,
   live,
   stopPending,
   onStop,
-}: { running: boolean; credentialsConfigured: boolean } & RunningProps) {
+}: {
+  /** 選んでいる月 ("YYYY-MM")。 */
+  month: string;
+  onMonthChange: (month: string) => void;
+  /** 2 の札が開いているか (上の 1 行の［そこへ行く］の行き先を決めるため)。 */
+  onSendOpenChange?: (open: boolean) => void;
+  /** 2 の札で選んでいる週の月曜 (らく助エージェントへの画面の文脈)。閉じているときは null。 */
+  onSendWeekChange?: (weekStart: Date | null) => void;
+  running: boolean;
+  credentialsConfigured: boolean;
+} & RunningProps) {
   const { data: session, status } = useSession();
   const isAdmin = status === 'authenticated' && isAdminRole(session?.user?.role);
-  const months = expandableMonths();
-  const [month, setMonth] = useState<string>(months[0] as string);
+  const months = prepMonths();
+  const isCurrent = month === currentMonth();
   // 1 が「済み」でなくても、カイポケで先に展開したときに 2 を開ける (月を変えたら閉じ直す)。
   const [forceSend, setForceSend] = useState(false);
   useEffect(() => setForceSend(false), [month]);
 
-  const expand = useExpandStatus(month);
+  const expand = useExpandStatus(isCurrent ? null : month);
   const expandRunning =
     expand.data?.jobStatus === 'running' || expand.data?.jobStatus === 'pending';
   const expandDone = Boolean(expand.data?.expanded) && !expandRunning;
-  const dailySyncOn = useDailySyncOffices(isAdmin).length > 0;
+  const offices = useDailySyncOffices(isAdmin);
+  const dailySyncOn = offices.length > 0;
+  const syncOffice = offices[0] ?? null;
+  const syncMonths = useDailySyncMonths(dailySyncOn ? (syncOffice?.id ?? null) : null);
+  const syncStarted = Boolean(syncMonths.data?.months.find((x) => x.month === month)?.started);
 
-  const target = runningTarget(live);
+  const step1: StepState = isCurrent ? 'skip' : expandDone ? 'done' : 'now';
+  const sendOpen = isCurrent || expandDone || forceSend;
+  const step2: StepState = sendOpen ? 'now' : 'todo';
+  const step3: StepState = syncStarted ? 'done' : sendOpen ? 'now' : 'todo';
+
+  useEffect(() => {
+    onSendOpenChange?.(sendOpen);
+  }, [sendOpen, onSendOpenChange]);
+  useEffect(() => {
+    if (!sendOpen) onSendWeekChange?.(null);
+  }, [sendOpen, onSendWeekChange]);
+
+  const target = runningTarget(live, { prepMonth: month, prepSendOpen: sendOpen });
   const runningBlock = (t: typeof target) =>
     live && target === t ? (
       <RunningProgress live={live} stopPending={stopPending} onStop={onStop} />
     ) : null;
-
-  const step1: StepState = expandDone ? 'done' : 'now';
-  const step2: StepState = expandDone || forceSend ? 'now' : 'todo';
-  const step3: StepState = expandDone ? 'now' : 'todo';
 
   return (
     <Card className="space-y-4 p-5" id="month-prep" data-testid="month-prep">
@@ -84,18 +118,18 @@ export function MonthPrepSection({
         <select
           id="prep-month"
           value={month}
-          onChange={(e) => setMonth(e.target.value)}
+          onChange={(e) => onMonthChange(e.target.value)}
           className="h-9 rounded-md border border-border-default bg-bg-base px-2 text-sm font-medium"
         >
-          {months.map((m) => (
+          {months.map((m, i) => (
             <option key={m} value={m}>
-              {monthLabel(m)}
+              {i === 0 ? `${monthLabel(m)}（いまの月・送るだけ）` : monthLabel(m)}
             </option>
           ))}
         </select>
       </div>
       <p className="text-xs text-text-muted">
-        選べるのは来月から 3 か月先までです。いまの月と過ぎた月は、ここでは扱いません。
+        展開できるのは来月から 3 か月先までです。いまの月は、2 で送るときだけ選びます。
       </p>
 
       <StepCard
@@ -104,7 +138,9 @@ export function MonthPrepSection({
         title="展開する"
         state={step1}
         note={
-          expandDone ? (
+          isCurrent ? (
+            <>いまの月は、ここでは展開しません。展開は来月から 3 か月先までの月で行います。</>
+          ) : expandDone ? (
             <>{monthLabel(month)}は展開しました。1 名だけもう一度展開するときは「困ったとき」へ。</>
           ) : (
             <>
@@ -113,13 +149,17 @@ export function MonthPrepSection({
           )
         }
       >
-        {runningBlock('prep-expand')}
-        <ExpandMonthPanel
-          busy={running}
-          credentialsConfigured={credentialsConfigured}
-          month={month}
-          variant="step"
-        />
+        {!isCurrent && (
+          <>
+            {runningBlock('prep-expand')}
+            <ExpandMonthPanel
+              busy={running}
+              credentialsConfigured={credentialsConfigured}
+              month={month}
+              variant="step"
+            />
+          </>
+        )}
       </StepCard>
 
       <StepCard
@@ -130,29 +170,32 @@ export function MonthPrepSection({
         note={
           step2 === 'todo' ? (
             <span className="inline-flex flex-wrap items-center gap-2">
-              1 が済むと押せます。
-              <Button
+              1 が済むと開きます。
+              <button
                 type="button"
-                variant="ghost"
-                size="sm"
-                className="h-7 px-2 text-xs"
+                className="text-xs text-text-secondary underline underline-offset-2 hover:text-text-primary"
                 onClick={() => setForceSend(true)}
               >
                 カイポケで先に展開したときは、ここを開く
-              </Button>
+              </button>
             </span>
+          ) : isCurrent ? (
+            <>
+              いまの月の週を、週ごとに送ります。今日と過ぎた日は送れないので、カイポケで手で合わせてください。
+            </>
           ) : (
             <>いまは週ごとに送ります。週を選び、カイポケを読んで確かめてから送ります。</>
           )
         }
       >
-        {step2 !== 'todo' && (
+        {sendOpen && (
           <>
             {runningBlock('prep-send')}
             <SendStep
               month={month}
               running={running}
               credentialsConfigured={credentialsConfigured}
+              onWeekChange={onSendWeekChange}
             />
           </>
         )}
@@ -165,13 +208,22 @@ export function MonthPrepSection({
           title="この月の同期を始める"
           state={step3}
           note={
-            <>
-              2
-              で送り終えてから押します。カイポケの予定を読んで、らく助の訪問と結ぶだけで、どちらの予定にも書きません。
-            </>
+            step3 === 'done' ? (
+              <>
+                {monthLabel(month)}の同期は始めています
+                {offices.length > 1 && syncOffice ? `（${syncOffice.name}）` : ''}。
+              </>
+            ) : step3 === 'todo' ? (
+              <>1 の展開が済むと押せます。</>
+            ) : (
+              <>
+                2
+                で送り終えてから押します。カイポケの予定を読んで、らく助の訪問と結ぶだけで、どちらの予定にも書きません。
+              </>
+            )
           }
         >
-          <DailySyncMonthsCard month={month} />
+          {step3 !== 'todo' && <DailySyncMonthsCard month={month} />}
         </StepCard>
       )}
       <details
@@ -188,6 +240,10 @@ export function MonthPrepSection({
               <li>らく助で次の月の予定を作り終える（スケジュールの画面）</li>
               <li>上で月を選び、1［この月を展開する］（15〜20 分・ほかの操作は待つ）</li>
               <li>2 週ごとに、カイポケを読んで確かめてから［⇧ 送る］</li>
+              <li>
+                月をまたぐ週のいまの月の分や、いまの月の週を送るときは、月の欄でいまの月を選んで 2
+                で送る
+              </li>
               <li>3［この月の同期を始める］（今日の同期を使う拠点だけ）</li>
             </ul>
           </div>
@@ -224,20 +280,19 @@ function SendStep({
   month,
   running,
   credentialsConfigured,
+  onWeekChange,
 }: {
   month: string;
   running: boolean;
   credentialsConfigured: boolean;
+  onWeekChange?: (weekStart: Date | null) => void;
 }) {
   const weekly = useWeeklyApply({ busy: running, credentialsConfigured, targetMonth: month });
-  // らく助エージェントへの画面の文脈 (送る向きと、選んでいる週)
-  const ctxWeek = isoWeekFromLocalDate(weekly.weekStart);
-  usePublishScreenContext({
-    screen: 'integrations',
-    direction: 'send',
-    iso_year: ctxWeek.isoYear,
-    iso_week: ctxWeek.isoWeek,
-  });
+  // らく助エージェントへの画面の文脈 (選んでいる週) はページがまとめて出す。
+  const weekKey = weekly.weekStart.getTime();
+  useEffect(() => {
+    onWeekChange?.(new Date(weekKey));
+  }, [weekKey, onWeekChange]);
   return (
     <div className="space-y-3">
       <WeeklyApplyControls vm={weekly} />
@@ -268,6 +323,7 @@ function StepCard({
   note: ReactNode;
   children: ReactNode;
 }) {
+  const muted = state === 'todo' || state === 'skip';
   const badge =
     state === 'done'
       ? 'bg-success-bg text-success'
@@ -280,29 +336,29 @@ function StepCard({
       className={[
         'scroll-mt-4 rounded-lg border p-4',
         state === 'now' ? 'border-brand-primary/50' : 'border-border-default',
-        state === 'todo' ? 'bg-bg-muted/40' : 'bg-bg-base',
+        muted ? 'bg-bg-muted/40' : 'bg-bg-base',
       ].join(' ')}
       data-testid={id}
       data-state={state}
     >
       <div className="mb-2 flex flex-wrap items-center gap-3">
+        {/* 番号は丸の中だけに出す (見出しには付けない・見本どおり)。読み上げには番号を残す。 */}
         <span
           className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm font-bold ${badge}`}
           aria-hidden
         >
           {state === 'done' ? '✓' : no}
         </span>
-        <h3
-          className={`text-base font-bold ${state === 'todo' ? 'text-text-muted' : 'text-text-primary'}`}
-        >
-          {no} {title}
+        <h3 className={`text-base font-bold ${muted ? 'text-text-muted' : 'text-text-primary'}`}>
+          <span className="sr-only">{no} </span>
+          {title}
         </h3>
         <span className={`rounded px-2 py-0.5 text-xs font-medium ${badge}`}>
           {STATE_TEXT[state]}
         </span>
       </div>
       <p className="mb-3 text-sm text-text-secondary">{note}</p>
-      <div className="space-y-3">{children}</div>
+      {children && <div className="space-y-3">{children}</div>}
     </div>
   );
 }

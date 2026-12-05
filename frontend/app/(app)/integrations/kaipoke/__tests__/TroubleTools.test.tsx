@@ -80,7 +80,6 @@ describe('TroubleTools', () => {
           {
             reachable: true,
             running: true,
-            logs: [],
             processed: 3,
             total: 10,
             latestJob: { params: { op: 'smart-apply' } },
@@ -94,6 +93,6 @@ describe('TroubleTools', () => {
     expect(state.expandProps.at(-1)).toMatchObject({ busy: true });
     expect(
       within(screen.getByTestId('trouble-replace')).getByTestId('running-progress'),
-    ).toHaveTextContent('カイポケから取り込むをしています（3 / 10）');
+    ).toHaveTextContent('カイポケから取り込んでいます（3 / 10）');
   });
 });

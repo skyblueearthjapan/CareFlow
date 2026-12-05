@@ -233,6 +233,10 @@ export function PlanActualReportCard({ credentialsConfigured = true }: PlanActua
         <h3 className="text-base font-bold text-text-primary">予定と実績を見比べる</h3>
         <span className="text-sm text-text-secondary">読むだけ（どちらにも書きません）</span>
       </div>
+      {/* 何が起きるかをボタンの前に書く (困ったときのほかの札と同じ並び) */}
+      <p className="mb-3 text-sm text-text-secondary">
+        カイポケの月の実績を読み、らく助の予定と並べた A4 を出します。
+      </p>
 
       <div className="flex flex-wrap items-center gap-2">
         <label htmlFor="plan-actual-month" className="text-sm text-text-secondary">

@@ -5,68 +5,105 @@
  *
  * - RunningProgress：その操作の札 (月末の準備の 1・2、困ったときの入れ替え) の中に出す。
  * - RunningBanner：ページの一番上の 1 行。札が画面の外にあっても気づけるようにする。
- *   出す札が分からない操作 (スケジュールの帯から押した取り込みなど) は、この 1 行に［止める］を出す。
+ *   ［止める］はいつもこの 1 行に出す (札が進み具合を出していないときでも止められるように)。
+ *   その操作の札が分かるときだけ、横に［そこへ行く］を出す。
  *
  * 値は /integrations/live の読み取り (useKaipokeLive) をそのまま使う。映像の URL とログは使わない。
  */
 import type { LiveSnapshot } from '@/lib/schemas/integration';
-import { jobOp } from '@/lib/kaipokeOps';
+import { jobMonth, jobOp } from '@/lib/kaipokeOps';
 
 import { EmergencyStopButton } from './EmergencyStopButton';
 
-const COMMAND_LABELS: Record<string, string> = {
-  expand: '月の展開',
-  export: 'カイポケの予定を読む',
-  apply: 'カイポケへ送る',
-  diff: 'カイポケを読んで確かめる',
-  individual_tasks: 'イベントを読む',
+/** 動いている操作の言い方 (「〜しています」の形)。 */
+const OP_RUNNING_TEXT: Record<string, string> = {
+  expand: '月を展開しています',
+  apply: 'カイポケへ送っています',
+  'diff-local': 'カイポケを読んで確かめています',
+  diff: 'カイポケを読んで確かめています',
+  'events-outbound': 'イベントをカイポケへ送っています',
+  'smart-preview': 'カイポケを読んで確かめています（取り込む前）',
+  'events-preview': 'イベントを読んで確かめています',
+  'diff-inbound': 'カイポケを読んで確かめています（取り込む前）',
+  'smart-apply': 'カイポケから取り込んでいます',
+  'replace-inbound': '入れ替えて取り込んでいます',
+  'apply-inbound': 'カイポケから取り込んでいます',
+  'apply-events': 'イベントを取り込んでいます',
+  'plan-actual-compare': '予定と実績を見比べています',
+  export: 'カイポケの予定を読んでいます',
+  'login-test': '接続を確かめています',
 };
 
-const OP_LABELS: Record<string, string> = {
-  expand: '月の展開',
-  apply: 'カイポケへ送る',
-  'diff-local': 'カイポケを読んで確かめる',
-  diff: 'カイポケを読んで確かめる',
-  'events-outbound': 'イベントをカイポケへ送る',
-  'smart-preview': 'カイポケを読んで確かめる（取り込む前）',
-  'events-preview': 'イベントを読んで確かめる',
-  'diff-inbound': 'カイポケを読んで確かめる（取り込む前）',
-  'smart-apply': 'カイポケから取り込む',
-  'replace-inbound': '入れ替えて取り込む',
-  'apply-inbound': 'カイポケから取り込む',
-  'apply-events': 'イベントを取り込む',
-  'plan-actual-compare': '予定と実績を見比べる',
+const COMMAND_RUNNING_TEXT: Record<string, string> = {
+  expand: '月を展開しています',
+  export: 'カイポケの予定を読んでいます',
+  apply: 'カイポケへ送っています',
+  diff: 'カイポケを読んで確かめています',
+  individual_tasks: 'イベントを読んでいます',
 };
 
-/** 動いている操作の名前 (ふつうの言葉)。分からなければ「カイポケとのやり取り」。 */
-export function runningLabel(live: LiveSnapshot | undefined): string {
+/** 動いている操作を「〜しています」の形で言う。分からなければ「カイポケとやり取りしています」。 */
+export function runningText(live: LiveSnapshot | undefined): string {
   const op = jobOp(live?.latestJob);
-  if (op && OP_LABELS[op]) return OP_LABELS[op] as string;
-  if (live?.command && COMMAND_LABELS[live.command]) return COMMAND_LABELS[live.command] as string;
-  return 'カイポケとのやり取り';
+  if (op && OP_RUNNING_TEXT[op]) return OP_RUNNING_TEXT[op] as string;
+  if (live?.command && COMMAND_RUNNING_TEXT[live.command]) {
+    return COMMAND_RUNNING_TEXT[live.command] as string;
+  }
+  return 'カイポケとやり取りしています';
 }
 
 /** 動いている操作を出す札。 */
 export type RunningTarget = 'prep-expand' | 'prep-send' | 'trouble-replace' | null;
 
-const SEND_OPS = new Set(['apply', 'diff-local', 'diff', 'events-outbound']);
-const INBOUND_OPS = new Set([
-  'smart-preview',
-  'events-preview',
-  'diff-inbound',
-  'smart-apply',
-  'replace-inbound',
-  'apply-inbound',
-  'apply-events',
-]);
+/** 札を決めるための、いまの画面のようす。 */
+export interface RunningTargetContext {
+  /** 「月末の準備」で選んでいる月 ("YYYY-MM")。 */
+  prepMonth: string | null;
+  /** 2「月の予定を送る」の札が開いていて、進み具合を出せるか。 */
+  prepSendOpen: boolean;
+}
 
-export function runningTarget(live: LiveSnapshot | undefined): RunningTarget {
+/** 2 の札が出す操作 (週ごとに読んで確かめる → 送る)。 */
+const PREP_SEND_OPS = new Set(['apply', 'diff-local']);
+/** 困ったときの［入れ替えて取り込む］だけが出す操作 (帯の取り込みは別の op)。 */
+const TROUBLE_REPLACE_OPS = new Set(['smart-apply', 'replace-inbound']);
+
+function monthOf(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/** ジョブが扱う月 ("YYYY-MM")。月が書いてあればそれ、無ければ週の 7 日に重なる月。 */
+export function jobMonths(job: LiveSnapshot['latestJob']): string[] {
+  const m = jobMonth(job);
+  if (m) return [m];
+  const raw = (job?.params?.week_start as unknown) ?? job?.week_start;
+  if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return [];
+  const [y, mo, d] = raw.split('-').map(Number);
+  const start = new Date(y as number, (mo as number) - 1, d as number);
+  const end = new Date(start);
+  end.setDate(end.getDate() + 6);
+  return Array.from(new Set([monthOf(start), monthOf(end)]));
+}
+
+/**
+ * 動いている操作を、どの札に出すか。分からないとき・その札が進み具合を出せないときは null
+ * (ページの上の 1 行だけに出す)。スケジュールの帯から押した送る・取り込むは、選んでいる月の
+ * 札へは寄せない。
+ */
+export function runningTarget(
+  live: LiveSnapshot | undefined,
+  ctx: RunningTargetContext,
+): RunningTarget {
   if (!live?.running) return null;
-  const op = jobOp(live.latestJob);
-  if (op === 'expand' || (!op && live.command === 'expand')) return 'prep-expand';
-  if ((op && SEND_OPS.has(op)) || (!op && (live.command === 'apply' || live.command === 'diff')))
-    return 'prep-send';
-  if (op && INBOUND_OPS.has(op)) return 'trouble-replace';
+  const job = live.latestJob;
+  const op = jobOp(job);
+  if (!op || !ctx.prepMonth) {
+    return op && TROUBLE_REPLACE_OPS.has(op) ? 'trouble-replace' : null;
+  }
+  const inPrepMonth = jobMonths(job).includes(ctx.prepMonth);
+  if (op === 'expand') return inPrepMonth ? 'prep-expand' : null;
+  if (PREP_SEND_OPS.has(op)) return inPrepMonth && ctx.prepSendOpen ? 'prep-send' : null;
+  if (TROUBLE_REPLACE_OPS.has(op)) return 'trouble-replace';
   return null;
 }
 
@@ -97,7 +134,7 @@ export function RunningProgress({ live, stopPending, onStop }: StopProps) {
     >
       <div className="flex flex-wrap items-center gap-3">
         <p className="text-sm font-medium text-text-primary" role="status">
-          {runningLabel(live)}をしています
+          {runningText(live)}
           {count && <span className="tnum ml-2 text-text-secondary">（{count}）</span>}
         </p>
         <span className="ml-auto">
@@ -121,20 +158,23 @@ export function RunningProgress({ live, stopPending, onStop }: StopProps) {
         </p>
       )}
       <p className="text-xs text-text-muted">
-        この画面を閉じても続きます。終わると、ここと「仕組みのようす」に結果が出ます。
+        この画面を閉じても続きます。終わった結果は「仕組みのようす」の記録に出ます。
       </p>
     </div>
   );
 }
 
-/** ページの一番上の 1 行。 */
+/** ページの一番上の 1 行。［止める］はいつも出し、札が分かるときは［そこへ行く］も出す。 */
 export function RunningBanner({
   live,
+  target,
   stopPending,
   onStop,
   onGoTo,
-}: StopProps & { onGoTo: ((target: Exclude<RunningTarget, null>) => void) | null }) {
-  const target = runningTarget(live);
+}: StopProps & {
+  target: RunningTarget;
+  onGoTo: (target: Exclude<RunningTarget, null>) => void;
+}) {
   const count = countText(live);
   return (
     <div
@@ -144,12 +184,12 @@ export function RunningBanner({
     >
       <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-brand-primary" aria-hidden />
       <span className="text-text-primary">
-        いま{runningLabel(live)}をしています
+        いま{runningText(live)}
         {count && <span className="tnum">（{count}）</span>}
         。終わるまで、ほかの書く操作は待ってください。
       </span>
-      <span className="ml-auto">
-        {target && onGoTo ? (
+      <span className="ml-auto flex items-center gap-3">
+        {target && (
           <button
             type="button"
             className="text-sm font-medium text-brand-primary underline underline-offset-2"
@@ -157,9 +197,8 @@ export function RunningBanner({
           >
             そこへ行く
           </button>
-        ) : (
-          <EmergencyStopButton pending={stopPending} onConfirm={onStop} />
         )}
+        <EmergencyStopButton pending={stopPending} onConfirm={onStop} />
       </span>
     </div>
   );

@@ -41,6 +41,7 @@ export function TroubleTools({
   const ctxWeek = isoWeekFromLocalDate(inbound.weekStart);
   usePublishScreenContext({
     screen: 'integrations',
+    tab: 'trouble',
     direction: 'receive',
     iso_year: ctxWeek.isoYear,
     iso_week: ctxWeek.isoWeek,
@@ -53,9 +54,10 @@ export function TroubleTools({
       </p>
 
       <ToolCard id="trouble-replace" title="入れ替えて取り込む" badge="⇩ らく助へ">
-        {live && runningTarget(live) === 'trouble-replace' && (
-          <RunningProgress live={live} stopPending={stopPending} onStop={onStop} />
-        )}
+        {live &&
+          runningTarget(live, { prepMonth: null, prepSendOpen: false }) === 'trouble-replace' && (
+            <RunningProgress live={live} stopPending={stopPending} onStop={onStop} />
+          )}
         <InboundControls vm={inbound} />
         <details className="rounded-md border border-border-default px-3 py-2">
           <summary className="cursor-pointer text-sm text-text-secondary">
@@ -88,9 +90,6 @@ export function TroubleTools({
 
         <ToolCard id="trouble-compare">
           <PlanActualReportCard credentialsConfigured={credentialsConfigured} />
-          <p className="text-sm text-text-secondary">
-            カイポケの月の実績を読み、らく助の予定と並べた A4 を出します。
-          </p>
         </ToolCard>
       </div>
     </div>

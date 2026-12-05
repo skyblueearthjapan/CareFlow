@@ -151,8 +151,8 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
             <Alert variant="warning" className="mt-2">
               <AlertTitle>展開がまだかもしれません</AlertTitle>
               <AlertDescription>
-                送る行がすべて「追加」です。カイポケにこの週の予定が無いのかもしれません。 上の 1
-                の展開が済んでいるかを確かめてください。
+                送る行がすべて「追加」です。カイポケにこの週の予定が無いのかもしれません。
+                {'上の「1 展開する」が済んでいるかを確かめてください。'}
               </AlertDescription>
             </Alert>
           )}

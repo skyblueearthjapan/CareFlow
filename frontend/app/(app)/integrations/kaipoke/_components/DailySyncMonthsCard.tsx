@@ -210,10 +210,13 @@ export function DailySyncMonthsCard({ month }: { month?: string } = {}) {
       }
       data-testid="daily-sync-months"
     >
-      <div className="flex flex-wrap items-center gap-3">
-        {!month && <h2 className="text-base font-bold">今日の同期を始める</h2>}
-        <OfficePicker offices={offices} value={current} onChange={setOfficeId} />
-      </div>
+      {/* 見出しも拠点の欄も無いとき (札の中・1 拠点) は、空の行を作らない。 */}
+      {(!month || offices.length > 1) && (
+        <div className="flex flex-wrap items-center gap-3">
+          {!month && <h2 className="text-base font-bold">今日の同期を始める</h2>}
+          <OfficePicker offices={offices} value={current} onChange={setOfficeId} />
+        </div>
+      )}
       <p className="text-text-secondary">
         月の予定をカイポケへ送り終えたら［この月の同期を始める］を押します。カイポケの予定を読んで、らく助の訪問と結びます。結べない予定は「向き不明」として、取り込むの一覧で向きを選びます。どちらの予定にも書きません。
       </p>

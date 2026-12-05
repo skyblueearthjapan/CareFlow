@@ -139,6 +139,13 @@ export function firstWeekOfMonth(month: string): Date {
   return mondayOf(new Date(y as number, (m as number) - 1, 1));
 }
 
+/** 月を選んだときに開く週：その月の最初の週。ただし過ぎた週は飛ばして今週から (いまの月を選んだとき)。 */
+export function startWeekOfMonth(month: string, today: Date = new Date()): Date {
+  const first = firstWeekOfMonth(month);
+  const thisWeek = mondayOf(today);
+  return first.getTime() < thisWeek.getTime() ? thisWeek : first;
+}
+
 export function useWeeklyApply({
   busy,
   credentialsConfigured = true,
@@ -150,7 +157,7 @@ export function useWeeklyApply({
   targetMonth?: string;
 }) {
   const [weekStart, setWeekStart] = useState<Date>(() =>
-    targetMonth ? firstWeekOfMonth(targetMonth) : nextWeekMonday(),
+    targetMonth ? startWeekOfMonth(targetMonth) : nextWeekMonday(),
   );
   const [sheetId, setSheetId] = useState<string | null>(null);
   const [summary, setSummary] = useState<Record<string, number> | null>(null);
@@ -202,12 +209,12 @@ export function useWeeklyApply({
     setSummary(null);
     setShowDiffDetail(false);
   };
-  // 選んだ月が変わったら、その月の最初の週へ移る (前の週の読み取り結果は捨てる)。
+  // 選んだ月が変わったら、その月の最初の週 (いまの月なら今週) へ移る (前の週の読み取り結果は捨てる)。
   const prevTarget = useRef(targetMonth);
   useEffect(() => {
     if (!targetMonth || prevTarget.current === targetMonth) return;
     prevTarget.current = targetMonth;
-    setWeekStart(firstWeekOfMonth(targetMonth));
+    setWeekStart(startWeekOfMonth(targetMonth));
     setSheetId(null);
     setSummary(null);
     setShowDiffDetail(false);

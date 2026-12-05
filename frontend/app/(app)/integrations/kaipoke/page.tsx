@@ -10,23 +10,30 @@
  *   - 困ったとき (TroubleTools・畳む)：入れ替えて取り込む・この時点に戻す・1 名だけ展開・見比べる
  *   - 仕組みのようす (KaipokeJobsList・畳む・既定は閉じる)：最近やったことの記録と A4
  * 毎日の取り込み・送るは、スケジュールの帯で行う。ライブモニターと実行ログは置かない (12/5 PO)。
- * 動いている操作は、ページの一番上の 1 行と、その操作の札の中の進み具合・［止める］で出す。
+ * 動いている操作は、ページの一番上の 1 行 (いつも［止める］を出す) と、その操作の札の中の
+ * 進み具合・［止める］で出す。
  */
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSession } from 'next-auth/react';
+import { useQueryClient } from '@tanstack/react-query';
 
+import { usePublishScreenContext, type ScreenContext } from '@/components/agent/screenContext';
 import { RakusukeTitle } from '@/components/brand/Rakusuke';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Card } from '@/components/ui/card';
+import { isoWeekFromLocalDate } from '@/lib/format/isoWeek';
+import { useScrollToHash } from '@/lib/hooks/useScrollToHash';
+import { useDailySyncOffices } from '@/lib/queries/dailySync';
 import { useKaipokeCredentials, useKaipokeLive, useStopJob } from '@/lib/queries/integrations';
 
 import { MonthlyActualTab } from '../../records/_components/monthly-actual/MonthlyActualTab';
 import { KaipokeJobsList } from '../_components/KaipokeJobsList';
+import { expandableMonths } from './_components/expandMonth';
 import { FoldSection } from './_components/FoldSection';
 import { IntegrationSettingsMenu } from './_components/IntegrationSettingsMenu';
 import { MonthPrepSection } from './_components/MonthPrepSection';
 import { MonthStatusCard } from './_components/MonthStatusCard';
-import { RunningBanner, type RunningTarget } from './_components/RunningProgress';
+import { RunningBanner, runningTarget, type RunningTarget } from './_components/RunningProgress';
 import { TroubleTools } from './_components/TroubleTools';
 
 const TARGET_ELEMENT: Record<Exclude<RunningTarget, null>, string> = {
@@ -35,9 +42,15 @@ const TARGET_ELEMENT: Record<Exclude<RunningTarget, null>, string> = {
   'trouble-replace': 'trouble-replace',
 };
 
+/** らく助エージェントへの画面の文脈で、いま触っている欄。 */
+type ActiveArea = 'month_prep' | 'month_close';
+
 export default function KaipokeIntegrationPage() {
   const { data: session } = useSession();
   const isAdmin = session?.user?.role === 'admin';
+  const qc = useQueryClient();
+  // 今日の同期の旗が ON の拠点があるか (毎日の実績の送信の案内を出すかどうか)。
+  const dailySyncOn = useDailySyncOffices(isAdmin).length > 0;
 
   const liveQuery = useKaipokeLive();
   const live = liveQuery.data;
@@ -49,6 +62,11 @@ export default function KaipokeIntegrationPage() {
   const [troubleOpen, setTroubleOpen] = useState(false);
   // 仕組みのようすは既定で閉じ、動いているものがあっても自動では開かない (12/5 PO)。
   const [systemOpen, setSystemOpen] = useState(false);
+  // 「月末の準備」の月と、2 の札が開いているか (上の 1 行の［そこへ行く］の行き先に使う)。
+  const [prepMonth, setPrepMonth] = useState<string>(() => expandableMonths()[0] as string);
+  const [prepSendOpen, setPrepSendOpen] = useState(false);
+  const [sendWeek, setSendWeek] = useState<Date | null>(null);
+  const [activeArea, setActiveArea] = useState<ActiveArea>('month_prep');
 
   const running = Boolean(live?.running);
   const reachable = live?.reachable ?? true;
@@ -56,6 +74,36 @@ export default function KaipokeIntegrationPage() {
   const onStop = () => {
     if (latestJob) stop.mutate(latestJob.id);
   };
+  const target = runningTarget(live, { prepMonth, prepSendOpen });
+
+  // 動いていた操作が終わったら、記録 (仕組みのようす・今月のようす) を読み直す。
+  const wasRunning = useRef(running);
+  useEffect(() => {
+    if (wasRunning.current && !running) {
+      void qc.invalidateQueries({ queryKey: ['integrations', 'kaipoke', 'jobs'] });
+    }
+    wasRunning.current = running;
+  }, [running, qc]);
+
+  // #month-close などで開いたとき、上の欄が読み込まれてから、その場所へ移る。
+  useScrollToHash(isAdmin);
+
+  // らく助エージェントへの画面の文脈。ページを開いたときから出す (月末の準備・送る向き)。
+  // 月の締めの欄を触ったら、そちらの文脈に替える。困ったときを開くと、その中が上に重ねる。
+  const ctxWeek = sendWeek ? isoWeekFromLocalDate(sendWeek) : null;
+  const screenCtx: Partial<ScreenContext> =
+    activeArea === 'month_close'
+      ? { screen: 'integrations', tab: 'month_close' }
+      : {
+          screen: 'integrations',
+          tab: 'month_prep',
+          direction: 'send',
+          period: prepMonth,
+          ...(ctxWeek ? { iso_year: ctxWeek.isoYear, iso_week: ctxWeek.isoWeek } : {}),
+        };
+  usePublishScreenContext(isAdmin ? screenCtx : null);
+  const onPrepArea = useCallback(() => setActiveArea('month_prep'), []);
+  const onCloseArea = useCallback(() => setActiveArea('month_close'), []);
 
   if (!isAdmin) {
     return (
@@ -72,12 +120,12 @@ export default function KaipokeIntegrationPage() {
   // 接続設定はダイアログの中に隠したため、未設定のときはページ側で気づけるようにする。
   const credentialsMissing = credQuery.isSuccess && !credentialsConfigured;
 
-  const goTo = (target: Exclude<RunningTarget, null>) => {
-    if (target === 'trouble-replace') setTroubleOpen(true);
+  const goTo = (t: Exclude<RunningTarget, null>) => {
+    if (t === 'trouble-replace') setTroubleOpen(true);
     // 畳んだ欄を開いた後で探す (描き終わってから)。
     window.setTimeout(() => {
       document
-        .getElementById(TARGET_ELEMENT[target])
+        .getElementById(TARGET_ELEMENT[t])
         ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 0);
   };
@@ -103,26 +151,44 @@ export default function KaipokeIntegrationPage() {
         <Alert variant="warning" data-testid="kaipoke-unreachable">
           <AlertTitle>カイポケとつなぐ仕組みに届きません</AlertTitle>
           <AlertDescription>
-            少し待ってから、もう一度ページを開いてください。続くときは管理者に知らせてください。
+            少し待ってから、もう一度ページを開いてください。何度開いても続くときは、カイポケとつなぐ仕組みが止まっています。らく助の保守の担当へ、この画面が出ていることを伝えてください。
           </AlertDescription>
         </Alert>
       )}
 
       {running && live && (
-        <RunningBanner live={live} stopPending={stop.isPending} onStop={onStop} onGoTo={goTo} />
+        <RunningBanner
+          live={live}
+          target={target}
+          stopPending={stop.isPending}
+          onStop={onStop}
+          onGoTo={goTo}
+        />
       )}
 
-      <MonthPrepSection
-        running={running}
-        credentialsConfigured={credentialsConfigured}
-        live={live}
-        stopPending={stop.isPending}
-        onStop={onStop}
-      />
+      <div onPointerDownCapture={onPrepArea} onFocusCapture={onPrepArea}>
+        <MonthPrepSection
+          month={prepMonth}
+          onMonthChange={setPrepMonth}
+          onSendOpenChange={setPrepSendOpen}
+          onSendWeekChange={setSendWeek}
+          running={running}
+          credentialsConfigured={credentialsConfigured}
+          live={live}
+          stopPending={stop.isPending}
+          onStop={onStop}
+        />
+      </div>
 
       <MonthStatusCard />
 
-      <Card id="month-close" className="scroll-mt-4 space-y-3 p-5" data-testid="month-close">
+      <Card
+        id="month-close"
+        className="scroll-mt-4 space-y-3 p-5"
+        data-testid="month-close"
+        onPointerDownCapture={onCloseArea}
+        onFocusCapture={onCloseArea}
+      >
         <div className="flex flex-wrap items-baseline gap-3">
           <h2 className="font-serif text-lg font-bold text-text-primary">
             月の締め：実績を合わせる
@@ -130,8 +196,8 @@ export default function KaipokeIntegrationPage() {
           <span className="text-sm text-text-muted">月のはじめに、終わった月を 1 回</span>
         </div>
         <p className="text-sm text-text-secondary">
-          終わった月の実績の時刻を、らく助の QR
-          の実績に合わせてカイポケへ送ります。毎日の実績の送信は、記録の画面の「実績を送る」で行います。
+          終わった月の実績の時刻を、らく助の QR の実績に合わせてカイポケへ送ります。
+          {dailySyncOn && '毎日の実績の送信は、記録の画面の「実績を送る」で行います。'}
         </p>
         <MonthlyActualTab />
       </Card>
