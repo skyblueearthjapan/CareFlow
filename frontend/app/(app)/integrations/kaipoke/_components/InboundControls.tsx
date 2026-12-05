@@ -148,6 +148,27 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
   const [typedCount, setTypedCount] = useState('');
   const affected = inboundAffectedCount(smartPlan, eventsPlan);
   const countOk = affected === 0 || typedCount.trim() === String(affected);
+  // ボタンと確かめの窓の言葉は、その週で実際にすることに合わせる
+  // (イベントだけ・打刻のある日だけの週は、丸ごと入れ替えない)。
+  const action: 'replace' | 'diff' | 'events' =
+    !eventsOnly && smartPlan ? (smartPlan.replaceDays.length > 0 ? 'replace' : 'diff') : 'events';
+  const ACTION_TEXT = {
+    replace: {
+      button: '⇩ 入れ替えて取り込む',
+      title: '打刻のない日を、カイポケの内容で丸ごと入れ替えます（打刻のある日は変わった分だけ）',
+      confirm: 'カイポケの内容で入れ替えて取り込みますか？',
+    },
+    diff: {
+      button: '⇩ 変わった分を取り込む',
+      title: 'この週は打刻のある日だけなので、行を残したまま変わった分だけを取り込みます',
+      confirm: '変わった分を取り込みますか？',
+    },
+    events: {
+      button: '⇩ イベントを取り込む',
+      title: 'イベント（個別業務）だけを取り込みます。訪問の予定には触れません',
+      confirm: 'イベントを取り込みますか？',
+    },
+  }[action];
 
   return (
     <div className="flex h-full flex-col">
@@ -379,8 +400,9 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
                   (!!applyError && !applyRetryable)
                 }
                 data-testid="smart-apply-button"
+                title={ACTION_TEXT.title}
               >
-                {applying ? '取り込んでいます…' : '⇩ 入れ替えて取り込む'}
+                {applying ? '取り込んでいます…' : ACTION_TEXT.button}
               </Button>
               {/* 読む操作の後半 (イベントの読み込み) が終わるまでは押せない — 読み込み中は
                   カイポケが塞がっていて、押すと kaipoke busy で落ちる (本番 2026-10-02)。 */}
@@ -480,7 +502,7 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
       <Dialog open={confirm} onOpenChange={(o) => !o && setConfirm(false)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>カイポケの内容で入れ替えて取り込みますか？</DialogTitle>
+            <DialogTitle>{ACTION_TEXT.confirm}</DialogTitle>
             <DialogDescription className="space-y-2">
               <span className="block">
                 週：{' '}

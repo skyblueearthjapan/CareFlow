@@ -213,6 +213,24 @@ describe('InboundControls — smart-inbound', () => {
       />,
     );
     expect(screen.getByTestId('smart-apply-button')).toBeEnabled();
+    // イベントだけの週は「入れ替え」と言わず、することをそのまま書く
+    expect(screen.getByTestId('smart-apply-button')).toHaveTextContent('⇩ イベントを取り込む');
+    expect(screen.getByTestId('smart-apply-button')).toHaveAttribute(
+      'title',
+      'イベント（個別業務）だけを取り込みます。訪問の予定には触れません',
+    );
+  });
+
+  it('打刻のある日だけの週は「変わった分を取り込む」と書き、入れ替えの週は「入れ替えて取り込む」', () => {
+    const { unmount } = render(
+      <InboundControls
+        vm={makeVm({ smartPlan: { ...SMART_PLAN, replaceDays: [] }, canApply: true })}
+      />,
+    );
+    expect(screen.getByTestId('smart-apply-button')).toHaveTextContent('⇩ 変わった分を取り込む');
+    unmount();
+    render(<InboundControls vm={makeVm({ smartPlan: SMART_PLAN, canApply: true })} />);
+    expect(screen.getByTestId('smart-apply-button')).toHaveTextContent('⇩ 入れ替えて取り込む');
   });
 
   it('②b 取り込む対象がなければ ❸ は無効', () => {

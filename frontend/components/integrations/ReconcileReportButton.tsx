@@ -156,10 +156,12 @@ export function ReconcileRefreshButton({
       const s = (res.summary ?? {}) as Record<string, number>;
       const total = s.total ?? 0;
       toast.success(
-        `差分最新化が完了しました（差分 ${total} 件）。「見比べた A4」で新しい内容を開けます。`,
+        `カイポケを読みました（らく助との違い ${total} 件）。「見比べた A4」で新しい内容を開けます。`,
       );
     } catch (e) {
-      toast.error(`差分最新化に失敗しました: ${e instanceof Error ? e.message : '不明なエラー'}`);
+      toast.error(
+        `カイポケを読めませんでした：${e instanceof Error ? e.message : '理由が分かりません'}`,
+      );
     }
   }, [diffLocal, weekStart]);
 
@@ -171,10 +173,10 @@ export function ReconcileRefreshButton({
       size={size}
       onClick={run}
       disabled={diffLocal.isPending}
-      title="カイポケから最新CSVを取得してスナップショットを更新します（約1分・連携ページの差分計算と同じ）"
+      title="カイポケのこの週の予定をもう一度読んで、見比べる元を新しくします（約 1 分・読むだけ）"
       data-testid="reconcile-refresh-button"
     >
-      {diffLocal.isPending ? 'カイポケ取得中…約1分' : '🔄 差分最新化'}
+      {diffLocal.isPending ? 'カイポケを読んでいます…（約 1 分）' : '🔄 カイポケを読む'}
     </Button>
   );
 }

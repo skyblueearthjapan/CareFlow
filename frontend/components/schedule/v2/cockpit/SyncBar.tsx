@@ -718,7 +718,7 @@ export function SyncBar({
         : rec.busyKey === '__in_diff__'
           ? 'らく助が全曜日の差分を数えています'
           : rec.busyKey === '__master__'
-            ? 'らく助が名簿を突き合わせています'
+            ? 'らく助が名簿を見比べています'
             : busy === '__unsent_load__'
               ? 'らく助が未送信を数えています'
               : 'らく助がカイポケに入力しています';
@@ -892,8 +892,8 @@ export function SyncBar({
           data-testid="sync-open-check"
           title={
             rec.rpaRunning
-              ? 'カイポケ連携が実行中です（単一スロット）。完了後に実行してください'
-              : 'カイポケの当週データを読んで、らく助と突き合わせます（2〜3分）'
+              ? 'カイポケとのやり取りが動いています。終わってから押してください'
+              : 'カイポケのこの週の予定を読んで、らく助と見比べます（2〜3 分）'
           }
           onClick={() => {
             // 折りたたみ: 結果があれば開閉だけ (再実行はパネル内の「再確認」)。
@@ -1403,10 +1403,10 @@ export function SyncBar({
                         className="h-7 px-2.5 text-[12px]"
                         disabled={actionsDisabled}
                         data-testid="sync-master-button"
-                        title="カイポケの当月スケジュールに現れる氏名と、らく助の患者/スタッフマスタを突き合わせます（約1分）"
+                        title="カイポケのこの月の予定に出てくる名前と、らく助の患者様・職員の登録の名前を見比べます（約 1 分）"
                         onClick={() => void rec.runMasterReconcile()}
                       >
-                        名簿を突き合わせる（約1分）
+                        名簿を見比べる（約 1 分）
                       </Button>
                     </div>
                     {rec.masterResult == null ? (
