@@ -572,6 +572,11 @@ class CorrectionItemRead(BaseModel):
     # その行の変更前 (カイポケ現況) のサービス内容。RPA が再追加に失敗したときの
     # 復旧用。印の無い行では None。
     service_type_from: str | None = None
+    # ⇧送信で BE が外す行の印 (``rpa_capability`` の判定をシート全体で行った結果)。
+    # 読み出し時に付けるだけで DB 列ではない。FE の「送れない」件数を apply の
+    # 除外 (准看・一般 / 担当なし・ペアの道連れを含む) とそろえるために使う。
+    rpa_unsupported: bool = False
+    unassigned: bool = False
 
 
 class CorrectionSheetRead(BaseModel):

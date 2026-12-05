@@ -3485,8 +3485,26 @@ async def list_correction_items(
         )
     ).all()
     total = (await db.scalar(count_stmt)) or 0
+    reads = await _read_correction_items(db, rows)
+    # 送れない印 (apply と同じ判定)。ペアの道連れがあるので **シート全体** で決める
+    # (ページの行だけで見ると、相方の add が別ページのとき delete に印が付かない)。
+    from app.services.kaipoke.rpa_capability import (
+        rpa_unsupported_item_ids,
+        unassigned_item_ids,
+    )
+
+    all_rows = (
+        await db.scalars(
+            select(CorrectionSheetItem).where(CorrectionSheetItem.sheet_id == sheet_id)
+        )
+    ).all()
+    rpa_skip = rpa_unsupported_item_ids(all_rows)
+    unassigned_skip = unassigned_item_ids(all_rows)
+    for read in reads:
+        read.rpa_unsupported = read.id in rpa_skip
+        read.unassigned = read.id in unassigned_skip
     return Paginated[CorrectionItemRead](
-        items=await _read_correction_items(db, rows),
+        items=reads,
         total=int(total),
         limit=limit,
         offset=offset,
@@ -3853,12 +3871,13 @@ async def unsent_summary(
             # (シート一覧と同期バーで同じ行に同じ印が付く)。
             base["grade_change"] = item_grade_change(r.before, r.after)
             base["service_type_from"] = item_service_type_from(r.before, r.after)
+            # 送れない印は CorrectionItemRead にもある (シート一覧と同じ名前) ので上書きする。
+            base["rpa_unsupported"] = r.id in rpa_skip_ids
+            base["unassigned"] = r.id in unassigned_ids
             items_read.append(
                 UnsentItemRead(
                     **base,
                     date_iso=resolve_item_date(r.action, r.before, r.after, week_start),
-                    rpa_unsupported=r.id in rpa_skip_ids,
-                    unassigned=r.id in unassigned_ids,
                 )
             )
 
