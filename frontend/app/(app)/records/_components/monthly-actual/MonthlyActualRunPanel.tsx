@@ -71,7 +71,7 @@ function Progress({ progress, dryRun }: { progress: MonthlyActualProgress; dryRu
         <i className="block h-full bg-brand-primary transition-all" style={{ width: `${pct}%` }} />
       </div>
       <p className="text-xs text-text-secondary">
-        ロボットが{dryRun ? '試しに流して' : '反映して'}います：{done} / {total} 件（成功 {success}
+        ロボットが{dryRun ? '試しに流して' : '送って'}います：{done} / {total} 件（成功 {success}
         ・失敗 {failed}）。PC を閉じても、サーバーで続きます。
       </p>
     </div>
@@ -94,9 +94,9 @@ export function MonthlyActualRunPanel(props: MonthlyActualRunPanelProps) {
   const canSend = isPastMonth && !busy && !running && !refreshing;
 
   const confirmText: Record<ConfirmKind, string> = {
-    apply: `${label}の ${selectedCount} 件を、いまカイポケへ反映します。よろしいですか。`,
-    schedule: `${label}の ${selectedCount} 件を、今夜 22 時にカイポケへ反映します。よろしいですか。`,
-    retry: `${label}の失敗した ${failedCount} 件だけを、もう一度カイポケへ反映します。よろしいですか。`,
+    apply: `${label}の ${selectedCount} 件を、いまカイポケへ送ります。よろしいですか。`,
+    schedule: `${label}の ${selectedCount} 件を、今夜 22 時にカイポケへ送ります。よろしいですか。`,
+    retry: `${label}の失敗した ${failedCount} 件だけを、もう一度カイポケへ送ります。よろしいですか。`,
   };
   const confirmGo: Record<ConfirmKind, () => void> = {
     apply: props.onApply,
@@ -123,7 +123,7 @@ export function MonthlyActualRunPanel(props: MonthlyActualRunPanelProps) {
     >
       {!isPastMonth && (
         <p className="rounded-md bg-info-bg px-3 py-2 text-sm" data-testid="ma-not-past">
-          反映できるのは終わった月だけです。{label}は、月が明けてから反映してください。
+          送れるのは終わった月だけです。{label}は、月が明けてから送ってください。
         </p>
       )}
       {job?.error && !running && (
@@ -174,7 +174,7 @@ export function MonthlyActualRunPanel(props: MonthlyActualRunPanelProps) {
         <>
           {running ? (
             <>
-              <h3 className="text-base font-bold">反映する</h3>
+              <h3 className="text-base font-bold">⇧ カイポケへ送る</h3>
               <Progress progress={progress} dryRun={false} />
             </>
           ) : scheduled ? (
@@ -199,10 +199,10 @@ export function MonthlyActualRunPanel(props: MonthlyActualRunPanelProps) {
                 試しに流した {selectedCount}{' '}
                 件は、すべて時刻を入れるところまで進みました（登録はしていません）。
               </p>
-              <h3 className="text-base font-bold">反映する</h3>
+              <h3 className="text-base font-bold">⇧ カイポケへ送る</h3>
               <p className="text-sm leading-relaxed">
                 選んだ {selectedCount}{' '}
-                件の実績の時刻を、らく助の実績に合わせて登録します。記録書Ⅱがある行は、記録書Ⅱの「実際の訪問時間」も同じ時刻にそろえます。提供時間はカイポケが計算し直します。夜に流すと、事務所のカイポケの作業とぶつかりません。
+                件の実績の時刻を、らく助の実績に合わせて登録します。記録書Ⅱがある行は、記録書Ⅱの「実際の訪問時間」も同じ時刻にそろえます。提供時間はカイポケがもう一度計算します。夜に流すと、事務所のカイポケの作業とぶつかりません。
               </p>
               <div className="flex flex-wrap gap-2">
                 <Button
@@ -210,7 +210,7 @@ export function MonthlyActualRunPanel(props: MonthlyActualRunPanelProps) {
                   disabled={!canSend || selectedCount === 0 || confirm !== null}
                   onClick={() => setConfirm('apply')}
                 >
-                  {selectedCount} 件をすぐ反映する
+                  ⇧ {selectedCount} 件をすぐ送る
                 </Button>
                 <Button
                   type="button"
@@ -238,10 +238,10 @@ export function MonthlyActualRunPanel(props: MonthlyActualRunPanelProps) {
           </p>
           <h3 className="text-base font-bold">確かめる</h3>
           <p className="text-sm leading-relaxed">
-            もう一度カイポケの実績を読み取り、反映した行の実績と記録書Ⅱの差が 0 になったかを見ます。
+            もう一度カイポケの実績を読み取り、送った行の実績と記録書Ⅱの差が 0 になったかを見ます。
           </p>
           <div className="flex flex-wrap gap-2">
-            {refreshButton('カイポケの実績を読み取り直す')}
+            {refreshButton('カイポケの実績をもう一度読み取る')}
             {failedCount > 0 && (
               <Button
                 type="button"
@@ -249,7 +249,7 @@ export function MonthlyActualRunPanel(props: MonthlyActualRunPanelProps) {
                 disabled={!canSend || confirm !== null}
                 onClick={() => setConfirm('retry')}
               >
-                失敗した {failedCount} 件だけ流し直す
+                失敗した {failedCount} 件だけもう一度送る
               </Button>
             )}
           </div>
@@ -260,8 +260,8 @@ export function MonthlyActualRunPanel(props: MonthlyActualRunPanelProps) {
         <>
           <h3 className="text-base font-bold">月の一覧を出す</h3>
           <p className="text-sm leading-relaxed">
-            反映した後のカイポケの実績をもとに、月の一覧を Excel
-            で書き出します。反映しなかった行は、突き合わせの表に残ります。看護師別の月の実績は、下の表と
+            送った後のカイポケの実績をもとに、月の一覧を Excel
+            で書き出します。送らなかった行は、見比べの表に残ります。看護師別の月の実績は、下の表と
             A4（印刷で PDF にできます）でも見られます。
           </p>
           <div className="flex flex-wrap gap-2">
@@ -286,7 +286,7 @@ export function MonthlyActualRunPanel(props: MonthlyActualRunPanelProps) {
       {(step === 5 || step === 6) && selectedCount - failedCount > 0 && (
         <div className="flex flex-wrap items-center gap-2 border-t border-border-default pt-3 text-sm">
           <span className="text-text-secondary">
-            まだ反映していない「する」の行が {selectedCount} 件あります。
+            まだ送っていない「する」の行が {selectedCount} 件あります。
           </span>
           {dryRunButton(`${selectedCount} 件で試しに流す`)}
         </div>
@@ -295,7 +295,7 @@ export function MonthlyActualRunPanel(props: MonthlyActualRunPanelProps) {
       {confirm && (
         <div
           role="alertdialog"
-          aria-label="カイポケへ反映する前の確認"
+          aria-label="カイポケへ送る前の確認"
           className="space-y-2 rounded-lg border border-border-warning bg-warning-bg p-3 text-sm"
           data-testid="ma-confirm"
         >
@@ -314,7 +314,7 @@ export function MonthlyActualRunPanel(props: MonthlyActualRunPanelProps) {
                 go();
               }}
             >
-              反映する
+              送る
             </Button>
             <Button type="button" size="sm" variant="outline" onClick={() => setConfirm(null)}>
               やめる

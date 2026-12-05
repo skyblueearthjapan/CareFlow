@@ -4,9 +4,9 @@ import type { StepNo } from './monthlyActualFormat';
 
 const STEPS: ReadonlyArray<{ no: StepNo; label: string }> = [
   { no: 1, label: '読み取る' },
-  { no: 2, label: '突き合わせ' },
+  { no: 2, label: '見比べる' },
   { no: 3, label: '試しに流す' },
-  { no: 4, label: '反映する' },
+  { no: 4, label: '送る' },
   { no: 5, label: '確かめる' },
   { no: 6, label: '一覧を出す' },
 ];

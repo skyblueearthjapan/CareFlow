@@ -1,5 +1,6 @@
 /**
- * 「月の実績」タブ — らく助の QR 実績をカイポケの実績へ反映する（管理者だけ）。
+ * 「月の締め：実績を合わせる」— らく助の QR 実績にカイポケの実績を合わせる（管理者だけ）。
+ * 12/5 から置き場はカイポケ連携の画面（renkei-page-redesign §3-4-2）。記録の画面のタブは案内だけ。
  * 設計 docs/plans/kaipoke-actual-write-design-2026-11-01.md §5-3・モック
  * docs/mockups/monthly-actual-sync-mock.html。
  *
@@ -168,7 +169,7 @@ export function MonthlyActualTab() {
       data-testid="monthly-actual-tab"
     >
       <div className="flex flex-wrap items-center gap-2.5">
-        <h2 className="text-base font-bold">月の実績をカイポケへ</h2>
+        <h3 className="text-base font-bold">終わった月の実績をカイポケへ</h3>
         <select
           aria-label="対象の月"
           value={month}
@@ -242,7 +243,7 @@ export function MonthlyActualTab() {
             onApply={() =>
               send(
                 () => apply.mutateAsync({ month, dryRun: false, rowIds: pending.map((r) => r.id) }),
-                'カイポケへの反映を始めました',
+                'カイポケへ送り始めました',
               )
             }
             onSchedule={() =>
@@ -257,7 +258,7 @@ export function MonthlyActualTab() {
             onRetryFailed={() =>
               send(
                 () => apply.mutateAsync({ month, dryRun: false, onlyFailed: true }),
-                '失敗した行の流し直しを始めました',
+                '失敗した行をもう一度送り始めました',
               )
             }
             onExport={onExport}

@@ -137,7 +137,7 @@ export function flagChips(
     chips.push({
       key: 'kp_check',
       label: 'カイポケで確かめてから',
-      title: '書き換えたか分かりません。カイポケで確かめ、実績を読み取り直してください',
+      title: '書き換えたか分かりません。カイポケで確かめ、実績をもう一度読み取ってください',
       tone: 'red',
     });
   }
@@ -162,9 +162,9 @@ export function resultLabel(
     case 'queued':
       return { label: '待ち', ok: true };
     case 'success':
-      return { label: '反映した', ok: true };
+      return { label: '送った', ok: true };
     case 'already_applied':
-      return { label: '反映済み', ok: true };
+      return { label: '送り済み', ok: true };
     case 'dry_run_ok':
       return { label: '試しで進めた', ok: true };
     case 'skipped':

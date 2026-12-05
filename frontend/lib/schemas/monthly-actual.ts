@@ -199,7 +199,8 @@ export function toMonthlyActualRow(r: RawMonthlyActualRow): MonthlyActualRow {
     record2_start: r.k2_start ?? null,
     record2_end: r.k2_end ?? null,
     status: toMonthlyActualStatus(r.status),
-    status_label: r.status_label,
+    // 画面の言葉は「送る」(連携の画面の言葉の表・BE の判定の名前は変えない)。
+    status_label: r.status_label === '反映する' ? '送る' : r.status_label,
     flags: r.flags.map((f) => f.label),
     flag_details: r.flags,
     apply: r.selected,
