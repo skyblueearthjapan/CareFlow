@@ -97,7 +97,7 @@ const OUT_NOTE: Record<DiffAction, string> = {
  * 判定そのものは BE (`rpa_unsupported`) が持ち、FE は表示だけ。
  */
 const RPA_UNSUPPORTED_NOTE =
-  '准看護師／一般の登録はRPAが未対応です。カイポケで直接登録してください';
+  '准看護師／一般の登録は、らく助からはまだ送れません。カイポケで直接登録してください';
 
 /**
  * 担当なしの行に付ける理由 (2026-09-03 の事故)。カイポケのスケジュール表CSVは
@@ -930,7 +930,7 @@ export function SyncBar({
           <h3 className={panelTitleCls}>
             ⇩ カイポケから取り込む
             <small className="text-[12px] font-normal text-text-muted">
-              カイポケ側で変わっている予定（らく助に反映する）
+              カイポケで変わっている予定（らく助へ入れる）
             </small>
             {closeButton}
           </h3>
@@ -955,7 +955,7 @@ export function SyncBar({
                 data-testid="sync-in-refetch"
                 onClick={() => void rec.runFetch()}
               >
-                🔄 同期確認をやり直す
+                🔄 同期確認をもう一度
               </Button>
             </div>
           ) : null}
@@ -1220,7 +1220,7 @@ export function SyncBar({
                 className="ml-auto h-7 px-2 text-[12px]"
                 disabled={!canEdit || rec.rpaRunning}
                 data-testid="sync-check-rerun"
-                title="カイポケの当週データを読み直して突き合わせます（2〜3分）"
+                title="カイポケのこの週の予定をもう一度読んで見比べます（2〜3分）"
                 onClick={() => void rec.runFetch()}
               >
                 🔄 再確認
@@ -1341,10 +1341,10 @@ export function SyncBar({
                 >
                   <p className="text-[12px] text-text-muted">
                     🗓 実績のない日（{rec.visitsPlan!.replaceDays.map((d) => fmtMd(d)).join('・')}
-                    ）の差分は「⇩ 取込差分を計算」で 1 件ずつ取り込めます。日単位の丸ごと差し替えは
-                    連携ページの「カイポケから取り込む」
+                    ）の差分は「⇩ 取込差分を計算」で 1
+                    件ずつ取り込めます。打刻のない日を丸ごと入れ替えるときは、連携の画面の［困ったとき］へ
                     {rec.visitsPlan!.replace
-                      ? `（差し替え予定 ${rec.visitsPlan!.replace.inserted} 件）`
+                      ? `（入れ替える予定 ${rec.visitsPlan!.replace.inserted} 件）`
                       : ''}
                     。
                   </p>
@@ -1371,13 +1371,13 @@ export function SyncBar({
                 <div className="flex flex-wrap items-center gap-2">
                   <small className="text-[12px] text-text-muted">
                     {rec.masterResult
-                      ? `名簿（患者・スタッフの氏名）の突合: 一致 ${
+                      ? `名簿（患者・スタッフの氏名）の見比べ: 一致 ${
                           rec.masterResult.patients.matched + rec.masterResult.staff.matched
                         } / 表記ズレ ${
                           rec.masterResult.patients.notationDiff.length +
                           rec.masterResult.staff.notationDiff.length
                         }`
-                      : '名簿（患者・スタッフの氏名）の突合はまだ行っていません'}
+                      : '名簿（患者・スタッフの氏名）の見比べはまだです'}
                   </small>
                   <span className="flex-1" />
                   <Button
@@ -1433,7 +1433,8 @@ export function SyncBar({
                             </p>
                             {g.notationDiff.length > 0 ? (
                               <p className="mt-0.5 text-[12px] text-amber-800">
-                                🟡 表記ズレ（同期は自動吸収済み・マスタ修正推奨）:{' '}
+                                🟡
+                                表記ズレ（同期では自動で合わせています。らく助の登録の名前をカイポケにそろえると安心です）:{' '}
                                 {g.notationDiff
                                   .map((d) => `カイポケ「${d.kaipoke}」⇔らく助「${d.rakusuke}」`)
                                   .join(' / ')}

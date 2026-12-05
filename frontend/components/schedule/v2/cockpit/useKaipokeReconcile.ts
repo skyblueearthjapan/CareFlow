@@ -191,8 +191,8 @@ export function useKaipokeReconcile({
     } catch (err) {
       // 画面を離れて訪問の読み込みの待ち受けをやめただけ = 失敗として出さない。
       if (isSmartPreviewDetached(err)) return;
-      setError(msg(err) || '突合の取得に失敗しました');
-      toast.error(`突合の取得に失敗しました: ${msg(err)}`);
+      setError(msg(err) || 'カイポケを読めませんでした');
+      toast.error(`カイポケを読めませんでした: ${msg(err)}`);
       setPhase('error');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -413,7 +413,7 @@ export function useKaipokeReconcile({
       setError(null);
       toast.success(
         `らく助を正としてカイポケへ上書き送信を始めました（${reversed.item_count} 件・` +
-          '1件あたり約30〜60秒）。完了後は再突合をおすすめします',
+          '1件あたり約30〜60秒）。終わったら 🔄 同期確認をもう一度押すと安心です',
       );
     } catch (err) {
       setError(`上書き送信に失敗しました: ${msg(err)}`);
@@ -444,8 +444,8 @@ export function useKaipokeReconcile({
       setMasterResult(res);
       setError(null);
     } catch (err) {
-      setError(`マスタ突合に失敗しました: ${msg(err)}`);
-      toast.error(`マスタ突合に失敗しました: ${msg(err)}`);
+      setError(`名簿を見比べられませんでした: ${msg(err)}`);
+      toast.error(`名簿を見比べられませんでした: ${msg(err)}`);
     } finally {
       setBusyKey(null);
     }
