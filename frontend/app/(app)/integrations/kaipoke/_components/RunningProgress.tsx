@@ -61,6 +61,8 @@ export interface RunningTargetContext {
   prepMonth: string | null;
   /** 2「月の予定を送る」の札が開いていて、進み具合を出せるか。 */
   prepSendOpen: boolean;
+  /** 2 の札で選んでいる週の月曜。2 の札には、この週を送っているときだけ出す。 */
+  prepSendWeek: Date | null;
 }
 
 /** 2 の札が出す操作 (週ごとに読んで確かめる → 送る)。 */
@@ -70,6 +72,16 @@ const TROUBLE_REPLACE_OPS = new Set(['smart-apply', 'replace-inbound']);
 
 function monthOf(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function dayOf(d: Date): string {
+  return `${monthOf(d)}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** ジョブが送っている週の月曜 ("YYYY-MM-DD")。週が書いていなければ null (読んで確かめるは月だけ)。 */
+function jobWeek(job: LiveSnapshot['latestJob']): string | null {
+  const raw = job?.params?.week_start as unknown;
+  return typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : null;
 }
 
 /** ジョブが扱う月 ("YYYY-MM")。月が書いてあればそれ、無ければ週の 7 日に重なる月。 */
@@ -88,7 +100,8 @@ export function jobMonths(job: LiveSnapshot['latestJob']): string[] {
 /**
  * 動いている操作を、どの札に出すか。分からないとき・その札が進み具合を出せないときは null
  * (ページの上の 1 行だけに出す)。スケジュールの帯から押した送る・取り込むは、選んでいる月の
- * 札へは寄せない。
+ * 札へは寄せない。2 の札へは、札で選んでいる週と同じ週を送っているときだけ寄せる
+ * (ほかの週を見ているのに、その札に別の週の進み具合が出ると取り違えるため)。
  */
 export function runningTarget(
   live: LiveSnapshot | undefined,
@@ -102,7 +115,11 @@ export function runningTarget(
   }
   const inPrepMonth = jobMonths(job).includes(ctx.prepMonth);
   if (op === 'expand') return inPrepMonth ? 'prep-expand' : null;
-  if (PREP_SEND_OPS.has(op)) return inPrepMonth && ctx.prepSendOpen ? 'prep-send' : null;
+  if (PREP_SEND_OPS.has(op)) {
+    const week = jobWeek(job);
+    const sameWeek = week !== null && ctx.prepSendWeek !== null && week === dayOf(ctx.prepSendWeek);
+    return ctx.prepSendOpen && sameWeek ? 'prep-send' : null;
+  }
   if (TROUBLE_REPLACE_OPS.has(op)) return 'trouble-replace';
   return null;
 }

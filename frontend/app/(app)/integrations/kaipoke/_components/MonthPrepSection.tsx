@@ -16,7 +16,7 @@
  *   - 3：この月の同期を始めていれば「済み」。1 が済むまでは中身 (ボタン) を出さない
  * 動いている操作の進み具合と［止める］は、その操作の札の中に出す。
  */
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useSession } from 'next-auth/react';
 
 import { Card } from '@/components/ui/card';
@@ -95,11 +95,24 @@ export function MonthPrepSection({
   useEffect(() => {
     onSendOpenChange?.(sendOpen);
   }, [sendOpen, onSendOpenChange]);
+  // 2 の札で選んでいる週 (進み具合をこの札に出すかを決める)。
+  const [sendWeek, setSendWeek] = useState<Date | null>(null);
+  const onWeekChange = useCallback(
+    (weekStart: Date | null) => {
+      setSendWeek(weekStart);
+      onSendWeekChange?.(weekStart);
+    },
+    [onSendWeekChange],
+  );
   useEffect(() => {
-    if (!sendOpen) onSendWeekChange?.(null);
-  }, [sendOpen, onSendWeekChange]);
+    if (!sendOpen) onWeekChange(null);
+  }, [sendOpen, onWeekChange]);
 
-  const target = runningTarget(live, { prepMonth: month, prepSendOpen: sendOpen });
+  const target = runningTarget(live, {
+    prepMonth: month,
+    prepSendOpen: sendOpen,
+    prepSendWeek: sendWeek,
+  });
   const runningBlock = (t: typeof target) =>
     live && target === t ? (
       <RunningProgress live={live} stopPending={stopPending} onStop={onStop} />
@@ -195,7 +208,7 @@ export function MonthPrepSection({
               month={month}
               running={running}
               credentialsConfigured={credentialsConfigured}
-              onWeekChange={onSendWeekChange}
+              onWeekChange={onWeekChange}
             />
           </>
         )}

@@ -118,7 +118,7 @@ describe('今月のようす', () => {
 
 describe('動いている操作の札', () => {
   const base = { reachable: true, running: true };
-  const ctx = { prepMonth: '2027-01', prepSendOpen: true };
+  const ctx = { prepMonth: '2027-01', prepSendOpen: true, prepSendWeek: new Date(2027, 0, 11) };
   const live = (params: Record<string, unknown>, week_start = '2026-12-07') =>
     ({ ...base, latestJob: { params, week_start } }) as never;
 
@@ -127,13 +127,28 @@ describe('動いている操作の札', () => {
     expect(runningTarget(live({ op: 'expand', month: '2027-02' }), ctx)).toBeNull();
   });
 
-  it('送る・読んで確かめるは、選んだ月に重なる週で 2 の札が開いているときだけ 2 へ', () => {
+  it('送る・読んで確かめるは、2 の札が開いていて、札で選んでいる週と同じ週のときだけ 2 へ', () => {
     expect(runningTarget(live({ op: 'apply', week_start: '2027-01-11' }), ctx)).toBe('prep-send');
-    // 月をまたぐ週 (12/28〜1/3) は選んだ月に重なる
-    expect(runningTarget(live({ op: 'apply', week_start: '2026-12-28' }), ctx)).toBe('prep-send');
-    expect(runningTarget(live({ op: 'diff-local', month: '2027-01' }), ctx)).toBe('prep-send');
+    // 月をまたぐ週 (12/28〜1/3) も、札でその週を選んでいれば 2 へ
+    expect(
+      runningTarget(live({ op: 'apply', week_start: '2026-12-28' }), {
+        ...ctx,
+        prepSendWeek: new Date(2026, 11, 28),
+      }),
+    ).toBe('prep-send');
+    // 札でほかの週を見ているときは、上の 1 行だけに出す
+    expect(runningTarget(live({ op: 'apply', week_start: '2027-01-18' }), ctx)).toBeNull();
+    // 読んで確かめるは週が分からないので、上の 1 行だけに出す
+    expect(runningTarget(live({ op: 'diff-local', month: '2027-01' }), ctx)).toBeNull();
     // スケジュールの帯から送った、選んだ月の外の週
     expect(runningTarget(live({ op: 'apply', week_start: '2026-12-07' }), ctx)).toBeNull();
+    // 週をまだ選んでいない
+    expect(
+      runningTarget(live({ op: 'apply', week_start: '2027-01-11' }), {
+        ...ctx,
+        prepSendWeek: null,
+      }),
+    ).toBeNull();
     // 2 の札が畳まれているときは寄せない
     expect(
       runningTarget(live({ op: 'apply', week_start: '2027-01-11' }), {

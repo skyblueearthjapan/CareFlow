@@ -55,7 +55,8 @@ export function TroubleTools({
 
       <ToolCard id="trouble-replace" title="入れ替えて取り込む" badge="⇩ らく助へ">
         {live &&
-          runningTarget(live, { prepMonth: null, prepSendOpen: false }) === 'trouble-replace' && (
+          runningTarget(live, { prepMonth: null, prepSendOpen: false, prepSendWeek: null }) ===
+            'trouble-replace' && (
             <RunningProgress live={live} stopPending={stopPending} onStop={onStop} />
           )}
         <InboundControls vm={inbound} />

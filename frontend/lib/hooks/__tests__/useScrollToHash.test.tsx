@@ -70,4 +70,40 @@ describe('useScrollToHash', () => {
     act(() => resizeCb?.());
     expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1);
   });
+
+  it('スクロールバーをつかんだ (押した) ら、そこでやめる', () => {
+    render(<Probe ready />);
+    act(() => vi.advanceTimersByTime(1));
+    act(() => {
+      document.dispatchEvent(new Event('mousedown'));
+    });
+    act(() => resizeCb?.());
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+
+  it('合わせた所から人が動かしたらやめ、こちらが合わせた位置のままのスクロールでは続ける', () => {
+    let top = 0;
+    const rect = vi
+      .spyOn(Element.prototype, 'getBoundingClientRect')
+      .mockImplementation(() => ({ top }) as DOMRect);
+    render(<Probe ready />);
+    act(() => vi.advanceTimersByTime(1));
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1);
+
+    // 合わせた位置のままのスクロール (こちらの合わせ直し・ブラウザの位置の保ち) では続ける
+    act(() => {
+      window.dispatchEvent(new Event('scroll'));
+    });
+    act(() => resizeCb?.());
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(2);
+
+    // 人がスクロールバーなどで動かした
+    top = -300;
+    act(() => {
+      window.dispatchEvent(new Event('scroll'));
+    });
+    act(() => resizeCb?.());
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(2);
+    rect.mockRestore();
+  });
 });

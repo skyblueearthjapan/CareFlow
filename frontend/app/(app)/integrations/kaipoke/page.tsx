@@ -74,7 +74,7 @@ export default function KaipokeIntegrationPage() {
   const onStop = () => {
     if (latestJob) stop.mutate(latestJob.id);
   };
-  const target = runningTarget(live, { prepMonth, prepSendOpen });
+  const target = runningTarget(live, { prepMonth, prepSendOpen, prepSendWeek: sendWeek });
 
   // 動いていた操作が終わったら、記録 (仕組みのようす・今月のようす) を読み直す。
   const wasRunning = useRef(running);
