@@ -262,9 +262,24 @@ async def _fail(db: AsyncSession, keys: set[_MonthKey], what: str, now: datetime
 # --- 差分の取り込み -------------------------------------------------------------------
 
 
+async def _active_offices(db: AsyncSession) -> set[uuid.UUID]:
+    """旗が ON で、基準を始めた月が 1 つでもある拠点 (無ければ訪問を読み直さずに終える)。"""
+    offices = (
+        await db.scalars(
+            select(KaipokeSyncSetting.office_id)
+            .where(KaipokeSyncSetting.kind == "plan_month")
+            .distinct()
+        )
+    ).all()
+    return {o for o in offices if await flag_on(db, o, FLAG_VIEW)}
+
+
 async def _plan_visits(
     db: AsyncSession, ids: list[uuid.UUID]
 ) -> tuple[set[_MonthKey], list[tuple[Visit, uuid.UUID | None]]]:
+    # 旗が OFF・基準を始めていないときは、ここで終える (訪問の読み直しをしない = 今までと同じ)。
+    if not await _active_offices(db):
+        return set(), []
     rows = [
         (visit, office_id)
         for visit, office_id in (
