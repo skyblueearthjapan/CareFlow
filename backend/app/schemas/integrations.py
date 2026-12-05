@@ -357,6 +357,9 @@ class InboundItemResultRead(BaseModel):
     # 機械可読な理由コード (追加のみ・既定 "")。患者ステータス連動 Phase 2 の
     # 非稼働スキップは "inactive_patient"。
     reason: str = ""
+    # 今日の同期の N1 (追加のみ・既定 "")。手の取り込みの画面は読まない。
+    visit_id: str = Field(default="", alias="visitId")
+    moved_visit_id: str = Field(default="", alias="movedVisitId")
 
 
 class NgConflictRead(BaseModel):
