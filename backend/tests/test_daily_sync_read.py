@@ -71,9 +71,9 @@ def test_resolve_range_import() -> None:
         date(2026, 12, 8),
         date(2026, 12, 8),
     )
-    # 今週 = 今日から週の終わり (日曜) まで。
+    # 今週 = 今日を含む週の月曜〜日曜 (PO 決定)。
     assert lists.resolve_range("plan_import", "this_week", None, date(2026, 12, 9)) == (
-        date(2026, 12, 9),
+        date(2026, 12, 7),
         date(2026, 12, 13),
     )
     with pytest.raises(ValueError):
@@ -565,6 +565,30 @@ async def test_actual_list(db) -> None:
     assert apply_item.direction == "out"
     edited = items[v["edited"].id]
     assert edited.overwritten_values is not None and edited.overwritten_values["end"] == "11:30"
+
+
+def test_is_psychiatric_30() -> None:
+    psy = lists.is_psychiatric_30
+    # サービス内容に「30分」は入らない。精神の行で、時間がちょうど 30 分かで見る。
+    assert psy("精神基本療養費Ⅰ・正看", ("10:00", "10:30"))
+    assert psy("精神基本療養費Ⅰ・准看", ("10:00", "11:00"), ("10:00", "10:30"))
+    # 30 分の境をまたぐ (カイポケの今が 30 分 → 送る値は 40 分)。
+    assert psy("精神基本療養費Ⅰ・正看", ("9:00", "9:30"), ("09:00", "09:40"))
+    assert not psy("精神基本療養費Ⅰ・正看", ("10:00", "11:00"), ("10:00", "10:50"))
+    assert not psy("基本療養費Ⅰ・正看", ("10:00", "10:30"))
+    assert not psy("", ("10:00", "10:30"))
+    assert not psy("精神基本療養費Ⅰ・正看", (None, "10:30"))
+
+
+async def test_actual_psychiatric_30_goes_to_review(db) -> None:
+    office, v, kp_rows = await _actual_scenario(db)
+    # 青木様のカイポケの行を 30 分にする (送る値は 50 分 = 30 分の境をまたぐ)。
+    kp_rows[0] = _actual_row("青木", 2, "10:00", "10:30")
+    built = await lists.build_actual_list(
+        db, office=office, rows_by_month={DEC: kp_rows}, start=DEC, end=date(2026, 12, 6), now=NOW
+    )
+    item = _by_visit(built.items)[v["apply"].id]
+    assert (item.list_kind, item.checked, item.reason) == ("review", False, "psychiatric_30")
 
 
 async def test_actual_exit_wait_ends_after_seven_days(db) -> None:

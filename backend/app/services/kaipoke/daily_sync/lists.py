@@ -104,9 +104,12 @@ ACTUAL_REVIEW_LABELS: Final[Mapping[str, str]] = {
 }
 #: 介護保険の業務種別。
 _CARE_BUSINESS: Final = "介護保険"
-#: 「精神の 30 分」を見分ける文言 (NFKC でそろえた後)。【要確認】正式な表記は未確認。
+#: 精神の行を見分ける文言 (カイポケのサービス内容は「精神基本療養費Ⅰ・正看/准看」で、
+#: 「30分」は名前に入らない)。直接の送信の決まり (PlaywrightTest1
+#: ``lib/kaipoke_apply.py`` の ``_psychiatric_30min``) と同じく、精神の行で時間が
+#: ちょうど 30 分のものを「精神の 30 分」とする。
 _PSY_MARK: Final = "精神"
-_THIRTY_MARK: Final = "30分"
+_PSY_MINUTES: Final = 30
 
 _COL_OFFICE: Final = "事業所名"
 _COL_PATIENT: Final = "利用者"
@@ -160,7 +163,8 @@ def resolve_range(
 ) -> tuple[date, date]:
     """押す人が選んだ範囲 → (始め, 終わり) (どちらも含む)。
 
-    * 取り込む: ``today``・``tomorrow``・``this_week`` (今日から週の終わりの日曜まで)。
+    * 取り込む: ``today``・``tomorrow``・``this_week`` (今日を含む週の月曜〜日曜・PO 決定)。
+      過ぎた日は一覧に出さない (``read.start_read`` が今日から絞る)。
     * 送る・実績: ``day``・``week`` (月曜〜日曜)・``month``。``anchor`` は範囲の中の 1 日
       (省略は送る＝今日・実績＝前の日)。
     合わない組み合わせは ``ValueError``。
@@ -172,7 +176,8 @@ def resolve_range(
             tomorrow = today + timedelta(days=1)
             return tomorrow, tomorrow
         if range_name == "this_week":
-            return today, today + timedelta(days=6 - today.weekday())
+            monday = today - timedelta(days=today.weekday())
+            return monday, monday + timedelta(days=6)
         raise ValueError(f"取り込むの範囲は {IMPORT_RANGES} のどれかです: {range_name}")
     if kind not in (KIND_PLAN_SEND, KIND_ACTUAL_SEND):
         raise ValueError(f"unknown kind: {kind}")
@@ -855,9 +860,24 @@ def actual_lookback_start(start: date, *, actual_start: date, today: date) -> da
     return lookback if lookback < start else None
 
 
-def _is_psychiatric_30(service: str) -> bool:
+def _duration(start: str | None, end: str | None) -> int | None:
+    lo, hi = rules.to_minutes(start), rules.to_minutes(end)
+    if lo is None or hi is None:
+        return None
+    return hi - lo
+
+
+def is_psychiatric_30(service: str | None, *spans: tuple[str | None, str | None]) -> bool:
+    """精神の行で、どれかの時間 (カイポケの今・送る値) がちょうど 30 分か。
+
+    送る値だけが 30 分 (30 分に合わせる)・カイポケの今だけが 30 分 (30 分の境をまたぐ)
+    のどちらも、直接の送信では本文の形が変わる (``inPopupEstimationTimeDivision``) ので
+    送らずに人が見る。サービス内容が空の行は精神と決められないので当てない。
+    """
     text = normalize_text(service).replace(" ", "")
-    return _PSY_MARK in text and _THIRTY_MARK in text
+    if not text or _PSY_MARK not in text:
+        return False
+    return any(_duration(start, end) == _PSY_MINUTES for start, end in spans)
 
 
 async def build_actual_list(
@@ -1003,7 +1023,9 @@ async def build_actual_list(
             (visit.required_staff_count or 1) >= 2 or visit.secondary_staff_id is not None
         ):
             review_reason = "two_person"
-        elif kp is not None and _is_psychiatric_30(kp.service):
+        elif kp is not None and is_psychiatric_30(
+            kp.service, (kp.start, kp.end), (j.new_start, j.new_end)
+        ):
             review_reason = "psychiatric_30"
         elif j.status == rules.STATUS_REVIEW:
             review_reason = "judge_review"
@@ -1042,6 +1064,7 @@ __all__ = [
     "build_actual_list",
     "build_plan_list",
     "clip_actual_range",
+    "is_psychiatric_30",
     "month_label",
     "months_between",
     "resolve_range",
