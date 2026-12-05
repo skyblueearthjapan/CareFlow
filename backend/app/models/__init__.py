@@ -20,6 +20,14 @@ from app.models.kaipoke_credential import KaipokeCredential
 from app.models.kaipoke_csv_snapshot import KaipokeCsvSnapshot
 from app.models.kaipoke_job import KaipokeJob, KaipokeJobItem
 from app.models.kaipoke_source_snapshot import KaipokeSourceSnapshot
+from app.models.kaipoke_sync import (
+    KaipokeActualSent,
+    KaipokeDailySyncItem,
+    KaipokeDailySyncRun,
+    KaipokeSyncBaseRow,
+    KaipokeSyncEventBase,
+    KaipokeSyncSetting,
+)
 from app.models.leave import (
     GoogleDriveConnection,
     KaipokeLeaveJudgement,
@@ -101,6 +109,12 @@ __all__ = [
     "KaipokeJob",
     "KaipokeJobItem",
     "KaipokeSourceSnapshot",
+    "KaipokeActualSent",
+    "KaipokeDailySyncItem",
+    "KaipokeDailySyncRun",
+    "KaipokeSyncBaseRow",
+    "KaipokeSyncEventBase",
+    "KaipokeSyncSetting",
     "GoogleDriveConnection",
     "KaipokeLeaveJudgement",
     "KinmuSheet",
