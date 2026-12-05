@@ -342,6 +342,21 @@ describe('管理者', () => {
     // Esc キーでも戻れる。
     fireEvent.click(screen.getByRole('button', { name: '鈴木 次郎の実績をくわしく見る' }));
     expect(screen.getByTestId('perf-deep-view')).toBeInTheDocument();
+    // らく助の窓や開いているダイアログで Esc を押したときは戻らない。
+    const agent = document.createElement('section');
+    agent.className = 'rk-agent';
+    const agentButton = document.createElement('button');
+    agent.appendChild(agentButton);
+    document.body.appendChild(agent);
+    fireEvent.keyDown(agentButton, { key: 'Escape' });
+    expect(screen.getByTestId('perf-deep-view')).toBeInTheDocument();
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    document.body.appendChild(dialog);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByTestId('perf-deep-view')).toBeInTheDocument();
+    agent.remove();
+    dialog.remove();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('perf-deep-view')).not.toBeInTheDocument();
   });

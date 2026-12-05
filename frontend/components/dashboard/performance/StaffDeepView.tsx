@@ -84,11 +84,19 @@ function BackToCardsButton({ onBack, className }: { onBack: () => void; classNam
 }
 
 export function StaffDeepView({ data, staffId, onSelect, onBack }: StaffDeepViewProps) {
-  // Esc でも戻れる (入力欄にいるときは何もしない)。
+  // Esc でも戻れる。ただし、ほかの所が Esc を使うときは何もしない
+  // (入力欄・らく助の窓・開いているダイアログ。そちらを閉じたのに、この画面まで戻らないように)。
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (e.key !== 'Escape' || (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      const t = e.target instanceof Element ? e.target : null;
+      if (
+        t &&
+        (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || (t as HTMLElement).isContentEditable)
+      )
+        return;
+      if (t?.closest('.rk-agent, [role="dialog"], [role="menu"], [role="listbox"]')) return;
+      if (document.querySelector('[role="dialog"], [aria-modal="true"]')) return;
       onBack();
     };
     window.addEventListener('keydown', onKey);
