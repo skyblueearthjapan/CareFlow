@@ -449,7 +449,7 @@ export default function AdminPendingRequestsPage() {
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as RequestStatus | '')}
-            className="h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm"
+            className="h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light"
             aria-label="ステータスフィルタ"
           >
             <option value="">ステータス (すべて)</option>
@@ -462,7 +462,7 @@ export default function AdminPendingRequestsPage() {
           <select
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value as RequestType | '')}
-            className="h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm"
+            className="h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light"
             aria-label="種別フィルタ"
           >
             <option value="">種別 (すべて)</option>
@@ -477,7 +477,7 @@ export default function AdminPendingRequestsPage() {
             onChange={setStaffIdFilter}
             clearLabel="― 全員（絞り込みなし）"
             placeholder="対象スタッフ（全員）"
-            className="w-[240px]"
+            className="w-[240px] px-3 font-normal"
           />
           {/* 患者様の ID を打つ欄だった所 (PO 12/5)。休止中の方への申請もあるので全員を出す。 */}
           <PatientCombobox
@@ -487,7 +487,7 @@ export default function AdminPendingRequestsPage() {
             clearable
             clearLabel="― 全員（絞り込みなし）"
             placeholder="対象患者様（全員）"
-            className="w-[240px]"
+            className="w-[240px] px-3 font-normal"
           />
           <Input
             type="date"

@@ -122,7 +122,7 @@ export default function AdminUsersPage() {
           <select
             value={roleFilter}
             onChange={(e) => setRoleFilter(e.target.value as RoleFilter)}
-            className="h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm text-text-primary"
+            className="h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light"
             aria-label="ロールフィルタ"
           >
             <option value="all">ロール (すべて)</option>

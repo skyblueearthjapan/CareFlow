@@ -211,14 +211,14 @@ export default function TasksPage() {
           <div className="overflow-hidden rounded-lg border border-border-default bg-bg-base shadow-outer-card">
             {/* 並び (PO 12/5)：左端に探す欄 → 状態の札 → 看護師 → 件数。 */}
             <div
-              className="flex flex-wrap items-center gap-2 border-b border-border-default px-5 py-2.5"
+              className="flex flex-wrap items-center gap-3 border-b border-border-default px-5 py-2.5"
               data-testid="tasks-filter-row"
             >
               <SearchInput
                 value={searchQuery}
                 onChange={setSearchQuery}
-                placeholder="患者様・やることで探す"
-                aria-label="患者様の名前・ふりがな・やることで探す"
+                placeholder="患者様・やることで検索"
+                aria-label="患者様の名前・ふりがな・やることで検索"
                 className="max-w-xs"
                 data-testid="tasks-search"
               />
@@ -236,7 +236,7 @@ export default function TasksPage() {
                 value={staffId}
                 onChange={(e) => setStaffId(e.target.value)}
                 aria-label="看護師で絞る"
-                className="h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm"
+                className="h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light"
                 data-testid="tasks-staff-filter"
               >
                 <option value="">看護師：すべて</option>

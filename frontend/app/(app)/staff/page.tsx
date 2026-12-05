@@ -190,7 +190,7 @@ export default function StaffPage() {
               setSexFilter(e.target.value as SexFilter);
               setPage(0);
             }}
-            className="h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm text-text-primary"
+            className="h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light"
             aria-label="性別フィルタ"
           >
             <option value="all">性別 (すべて)</option>
@@ -207,7 +207,7 @@ export default function StaffPage() {
               setOfficeFilter(e.target.value);
               setPage(0);
             }}
-            className="h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm text-text-primary"
+            className="h-10 rounded-md border border-border-default bg-bg-base px-3 text-sm text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light"
             aria-label="拠点フィルタ"
           >
             <option value="all">拠点 (すべて)</option>
