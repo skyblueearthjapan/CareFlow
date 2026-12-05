@@ -119,6 +119,13 @@ export const OFFICE_FEATURE_KEYS = [
   'template_workspace',
   'karte_via_seat',
   'sms_notify',
+  // 今日の同期 (docs/plans/kaipoke-daily-sync-design-2026-12-05.md §7-4)。行が無い (既定) は OFF
+  'kaipoke_daily_sync',
+  'kaipoke_daily_sync_import',
+  'kaipoke_daily_sync_send',
+  'kaipoke_daily_sync_actual',
+  'kaipoke_daily_sync_events_import',
+  'kaipoke_daily_sync_events_send',
 ] as const;
 export type OfficeFeatureKey = (typeof OFFICE_FEATURE_KEYS)[number];
 export const officeFeatureKeySchema = z.enum(OFFICE_FEATURE_KEYS);

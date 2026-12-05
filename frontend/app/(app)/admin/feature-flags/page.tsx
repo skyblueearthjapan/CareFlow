@@ -55,6 +55,12 @@ const FEATURE_KEY_LABEL: Record<OfficeFeatureKey, string> = {
   template_workspace: 'コースの作業場',
   karte_via_seat: 'カルテの下書きをサインインした AI で',
   sms_notify: '予定のお知らせ（SMS）',
+  kaipoke_daily_sync: 'カイポケとの毎日の同期（見るだけ）',
+  kaipoke_daily_sync_import: '毎日の同期：予定をカイポケから取り込む',
+  kaipoke_daily_sync_send: '毎日の同期：予定をカイポケへ送る',
+  kaipoke_daily_sync_actual: '毎日の同期：実績をカイポケへ送る',
+  kaipoke_daily_sync_events_import: '毎日の同期：イベントをカイポケから取り込む',
+  kaipoke_daily_sync_events_send: '毎日の同期：イベントをカイポケへ送る',
 };
 
 const FEATURE_KEY_DESC: Record<OfficeFeatureKey, string> = {
@@ -66,6 +72,18 @@ const FEATURE_KEY_DESC: Record<OfficeFeatureKey, string> = {
     '訪問の録音から作るカルテの下書きを、⚙ で決めた管理者のサインインした AI（ChatGPT か Claude）で作ります。AI が使えないときは、いままでどおり Gemini で作ります。',
   sms_notify:
     '患者様やご家族へ、訪問の予定を SMS でお知らせできるようにします。スケジュールの画面に［予定のお知らせ］が出て、送る前に一覧で文面を確かめてから送ります。メニューに「お知らせの記録」も出ます。管理者だけが使えます。',
+  kaipoke_daily_sync:
+    'スケジュールの画面に［カイポケから取り込む］［カイポケへ送る］を、実績の画面に「実績を送る」のタブを出します。この旗だけでは、違いの一覧を見るだけです。',
+  kaipoke_daily_sync_import:
+    'カイポケで変えた予定を、一覧で確かめてから、らく助へ取り込めるようにします。',
+  kaipoke_daily_sync_send:
+    'らく助で変えた予定を、一覧で確かめてから、カイポケへ送れるようにします。',
+  kaipoke_daily_sync_actual:
+    'QR で記録した訪問の実績を、一覧で確かめてから、カイポケへ送れるようにします。1〜2 週間ためしてから入れてください。',
+  kaipoke_daily_sync_events_import:
+    'カイポケで変えた職員のイベントを、［カイポケから取り込む］の一覧から、らく助へ取り込めるようにします。',
+  kaipoke_daily_sync_events_send:
+    'らく助で変えた職員のイベントを、［カイポケへ送る］の一覧から、カイポケへ送れるようにします。カイポケの側で試しが済んだ操作だけ送ります。',
 };
 
 // ─────────────────────────────────────────────────────────────────────────
