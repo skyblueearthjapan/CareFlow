@@ -12,9 +12,14 @@ from typing import Any
 
 import pytest
 
+from app.api.v1.integrations import jst_today
 from app.core.security import create_access_token, hash_password
 from app.models import User
 from app.services import kaipoke_client as kc_module
+from app.services.kaipoke.expand_month import allowed_expand_months
+
+# 展開できるのは来月〜いまの月＋3 か月 (12/5)。試験の日付に合わせて来月を使う。
+NEXT_MONTH = allowed_expand_months(jst_today())[0]
 
 # --- helpers ---------------------------------------------------------------
 
@@ -133,7 +138,7 @@ async def test_expand_creates_job_and_returns_202(client, db, stub_kaipoke) -> N
     res = await client.post(
         "/api/v1/integrations/expand",
         headers=_bearer(admin),
-        json={"month": "2026-05", "dryRun": False},
+        json={"month": NEXT_MONTH, "dryRun": False},
     )
     assert res.status_code == 202, res.text
     body = res.json()
@@ -150,7 +155,7 @@ async def test_expand_busy_returns_409(client, db, stub_kaipoke) -> None:
     res = await client.post(
         "/api/v1/integrations/expand",
         headers=_bearer(admin),
-        json={"month": "2026-05"},
+        json={"month": NEXT_MONTH},
     )
     assert res.status_code == 409, res.text
 
@@ -163,7 +168,7 @@ async def test_expand_upstream_failure_returns_502(client, db, stub_kaipoke) -> 
     res = await client.post(
         "/api/v1/integrations/expand",
         headers=_bearer(admin),
-        json={"month": "2026-05"},
+        json={"month": NEXT_MONTH},
     )
     assert res.status_code == 502, res.text
 
@@ -177,7 +182,7 @@ async def test_expand_timeout_is_tolerated_as_running(client, db, stub_kaipoke) 
     res = await client.post(
         "/api/v1/integrations/expand",
         headers=_bearer(admin),
-        json={"month": "2026-10"},
+        json={"month": NEXT_MONTH},
     )
     assert res.status_code == 202, res.text
     assert res.json()["status"] == "running"
@@ -570,7 +575,7 @@ async def test_jobs_listing_alias_returns_paginated(client, db, stub_kaipoke) ->
     await client.post(
         "/api/v1/integrations/expand",
         headers=_bearer(admin),
-        json={"month": "2026-05"},
+        json={"month": NEXT_MONTH},
     )
 
     res = await client.get(

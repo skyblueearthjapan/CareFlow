@@ -81,6 +81,14 @@ class KaipokeClient:
         # 渡し、Timeout(504) を「起動した」とみなす (kaipoke 側は走り続ける)。
         return await self._request("POST", "/api/expand", json=payload, timeout=timeout)
 
+    async def expand_result(self) -> dict[str, Any]:
+        """Poll the (single-slot) expand result (async:true で起動したとき・12/5)。
+
+        Returns {status: running|completed|failed|no_result, job_id?, month?, result?, error?}.
+        古い RPA (async を知らない) は 404 (``KaipokeApiError``)。
+        """
+        return await self._request("GET", "/api/expand/result")
+
     async def export(
         self, payload: Mapping[str, Any], *, timeout: float | None = None
     ) -> dict[str, Any]:
@@ -224,8 +232,18 @@ class KaipokeClient:
             kwargs["timeout"] = timeout
         try:
             resp = await self._client.request(method, url, **kwargs)
+        except (httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            # つなぐ段階の時間切れも、要求は RPA に届いていない (読み取りの時間切れとは分ける)。
+            raise KaipokeApiError(
+                502, {"error": "network", "connect": True}, message=str(exc)
+            ) from exc
         except httpx.TimeoutException as exc:
             raise KaipokeApiError(504, {"error": "timeout"}, message=str(exc)) from exc
+        except httpx.ConnectError as exc:
+            # つながる前の失敗 (要求は RPA に届いていない)。展開は「送っていない」と言える。
+            raise KaipokeApiError(
+                502, {"error": "network", "connect": True}, message=str(exc)
+            ) from exc
         except httpx.RequestError as exc:
             raise KaipokeApiError(502, {"error": "network"}, message=str(exc)) from exc
 

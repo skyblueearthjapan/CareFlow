@@ -18,7 +18,6 @@ import {
   useExpandStatus,
   useStartApply,
   useStartDiffLocal,
-  useStartExpand,
   useWeekSchedule,
 } from '@/lib/queries/integrations';
 
@@ -144,7 +143,8 @@ export function useWeeklyApply({
   const [weekStart, setWeekStart] = useState<Date>(() => nextWeekMonday());
   const [sheetId, setSheetId] = useState<string | null>(null);
   const [summary, setSummary] = useState<Record<string, number> | null>(null);
-  const [confirm, setConfirm] = useState<null | 'dry' | 'real' | 'expand' | 'reexpand'>(null);
+  // 月の展開は ① の ExpandMonthPanel が持つ (月を選ぶ・12/5)。ここは送信の確認だけ。
+  const [confirm, setConfirm] = useState<null | 'dry' | 'real'>(null);
   const [showDiffDetail, setShowDiffDetail] = useState(false);
   // 月をまたぐ週で、確認ダイアログが対象にしている月 ("YYYY-MM")。null = 週全体。
   const [confirmMonth, setConfirmMonth] = useState<string | null>(null);
@@ -160,7 +160,6 @@ export function useWeeklyApply({
   const expandStatus = useExpandStatus(month);
   // 月をまたぐ週では、2 つ目の月の展開も確かめる (同じ月なら同じ問い合わせ)。
   const endExpandStatus = useExpandStatus(endMonth);
-  const expand = useStartExpand();
   const diffLocal = useStartDiffLocal();
   const apply = useStartApply();
   const schedule = useWeekSchedule(fmtDate(weekStart), fmtDate(weekEnd));
@@ -197,19 +196,6 @@ export function useWeeklyApply({
     n.setDate(n.getDate() + delta * 7);
     setWeekStart(n);
     resetDiff();
-  };
-
-  const runExpand = async () => {
-    setConfirm(null);
-    try {
-      await expand.mutateAsync({ month });
-      toast.success(
-        'スケジュール展開を開始しました。ライブモニターで進捗を確認してください（約15〜20分）。',
-      );
-      void expandStatus.refetch();
-    } catch (e) {
-      toast.error(apiErrorMessage(e, '展開の開始に失敗しました'));
-    }
   };
 
   const runDiff = async () => {
@@ -289,7 +275,6 @@ export function useWeeklyApply({
     monthExpanded,
     setWeekStart,
     expandStatus,
-    expand,
     diffLocal,
     apply,
     schedule,
@@ -302,7 +287,6 @@ export function useWeeklyApply({
     looksUnexpanded,
     resetDiff,
     shiftWeek,
-    runExpand,
     runDiff,
     runApply,
   };

@@ -308,6 +308,8 @@ export function useExpandStatus(month: string | null) {
         refreshToken,
       }),
     enabled: status === 'authenticated' && session?.user?.role === 'admin' && Boolean(month),
+    // 展開が走っている間だけ読み直す (BE がこの問い合わせで RPA の結果を取りに行く)。
+    refetchInterval: (query) => (query.state.data?.running ? 5_000 : false),
   });
 }
 

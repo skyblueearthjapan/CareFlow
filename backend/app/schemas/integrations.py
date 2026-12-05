@@ -10,7 +10,7 @@ Covers:
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -157,8 +157,25 @@ class WeekScheduleRow(BaseModel):
     office_name: str = Field(default="", alias="officeName")
 
 
+class ExpandUserRead(BaseModel):
+    """展開の結果の 1 名分 (RPA の users[] の 1 件)。"""
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    index: int | None = None
+    name: str = ""
+    user_id: str | None = Field(default=None, alias="userId")
+    # success・overwritten・exists・skipped・failed・unknown・not_attempted
+    status: str
+    reason: str | None = None
+    message: str | None = None
+
+
 class ExpandStatusRead(BaseModel):
-    """対象月の展開状況 (展開=月1回・上書きのため2回目ブロック判定に使う)。"""
+    """対象月の展開状況と最後の結果 (設計 kaipoke-expand-month-select-design-2026-12-05.md §2-2)。
+
+    ``expanded`` は月全体のジョブ (userIds なし) が completed / running / pending のとき true。
+    """
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
@@ -166,6 +183,26 @@ class ExpandStatusRead(BaseModel):
     expanded: bool
     expanded_at: datetime | None = Field(default=None, alias="expandedAt")
     job_id: UUID | None = Field(default=None, alias="jobId")
+    # 月全体の最後のジョブの状態 (pending/running/completed/failed)。無ければ null。
+    job_status: str | None = Field(default=None, alias="jobStatus")
+    # 月全体または 1 名ずつのジョブが走っているか (画面はこの間だけ読み直す)。
+    running: bool = False
+    running_user_ids: list[str] = Field(default_factory=list, alias="runningUserIds")
+    engine: str | None = None
+    mode: str | None = None
+    counts: dict[str, int] | None = None
+    users: list[ExpandUserRead] = Field(default_factory=list)
+    error: str | None = None
+    result_unknown: bool = Field(default=False, alias="resultUnknown")
+    stopped: bool = False
+    stop_reason: str | None = Field(default=None, alias="stopReason")
+    not_visited_count: int = Field(default=0, alias="notVisitedCount")
+    # いちばん新しい展開が送る前に断られた (RPA の断り・つながらない)。カイポケには書いていない。
+    not_started: bool = Field(default=False, alias="notStarted")
+    not_started_error: str | None = Field(default=None, alias="notStartedError")
+    not_started_user_ids: list[str] = Field(default_factory=list, alias="notStartedUserIds")
+    # 月全体の展開を始めて途中で止まった (一部を書いたかもしれない) が、展開済みのジョブは無い。
+    interrupted: bool = False
 
 
 class WeekScheduleRead(BaseModel):
@@ -222,7 +259,16 @@ class GeneratedCsvRead(BaseModel):
 class IntegrationExpandRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
     month: str = Field(pattern=r"^\d{4}-\d{2}$")
+    # 展開に試しの段は無い (RPA も断る)。true は 422 で断る。古い画面の dryRun:false は受ける。
     dry_run: bool = Field(default=False, alias="dryRun")
+    # 任意。無ければ RPA の旗の既定 (http=skip_existing・rpa=上書き)。
+    mode: Literal["skip_existing", "overwrite"] | None = None
+    # 任意。利用者の内部 ID (数字) の並び。1 名ずつの上書きに使う。
+    user_ids: list[Annotated[str, Field(pattern=r"^\d+$")]] | None = Field(
+        default=None, alias="userIds", min_length=1, max_length=200
+    )
+    # 月全体をもう一度展開する (展開済み・途中で止まった月) ときは、画面で確かめた後に true を送る。
+    confirm_reexpand: bool = Field(default=False, alias="confirmReexpand")
 
 
 class IntegrationExportRequest(BaseModel):
