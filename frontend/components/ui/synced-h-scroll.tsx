@@ -41,6 +41,12 @@ export interface SyncedHScrollProps {
   stickyHeader?: React.ReactNode;
 }
 
+/**
+ * stickyHeader の箱に付ける印。dnd-kit の当たり判定 (`coverAwareCollisionDetection`) が
+ * これを見て、見出しの下にもぐった本体のセルへ落とさないようにする。
+ */
+export const DND_COVER_ATTR = 'data-dnd-cover';
+
 /** パン対象外 = 操作要素やドラッグ要素(およびその子孫)。 */
 const NO_PAN_SELECTOR =
   'button, a, input, select, textarea, [role="button"], [draggable="true"], [data-no-pan], [contenteditable="true"]';
@@ -189,6 +195,7 @@ export function SyncedHScroll({
       {hasHeader ? (
         <div
           data-testid={testId ? `${testId}-sticky` : undefined}
+          {...{ [DND_COVER_ATTR]: 'true' }}
           className={cn(sticky && `sticky ${topOffsetClassName} z-[3]`)}
         >
           {topBar}

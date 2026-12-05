@@ -135,6 +135,8 @@ describe('SyncedHScroll の stickyHeader (縦に固定する見出し・2026-12-
     expect(head).toContainElement(screen.getByTestId('head'));
     // 本体は sticky の箱の外。
     expect(box.contains(screen.getByTestId('content'))).toBe(false);
+    // ドラッグの当たり判定が見出しの下のセルを外すための印。
+    expect(box.getAttribute('data-dnd-cover')).toBe('true');
   });
 
   it('本体を横に動かすと見出しも同じ位置へ動く (上のバーから動かしても同じ)', async () => {
@@ -182,5 +184,6 @@ describe('SyncedHScroll の stickyHeader (縦に固定する見出し・2026-12-
     expect(screen.getByTestId('hs-top-scrollbar').className).toContain('sticky');
     expect(screen.queryByTestId('hs-sticky')).not.toBeInTheDocument();
     expect(screen.queryByTestId('hs-header')).not.toBeInTheDocument();
+    expect(document.querySelector('[data-dnd-cover]')).toBeNull();
   });
 });

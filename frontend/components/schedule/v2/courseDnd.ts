@@ -10,6 +10,14 @@
  * 単一ソースになった (盤面の `handleDragEnd` は先頭で 1 回 `resolveDropTarget` を
  * 呼ぶだけでよい)。
  */
+import {
+  rectIntersection,
+  type ClientRect,
+  type CollisionDetection,
+  type DroppableContainer,
+} from '@dnd-kit/core';
+
+import { DND_COVER_ATTR } from '@/components/ui/synced-h-scroll';
 import { snapYOffsetToMinutes, TL_DAY_START_MIN } from '@/lib/scheduling/timeline';
 
 /**
@@ -354,3 +362,91 @@ export function applyCourseDragImage(dt: DataTransfer, label: string, sub?: stri
   // setDragImage はこの時点でスナップショット済みのため次 tick で破棄してよい。
   window.setTimeout(() => ghost.remove(), 0);
 }
+
+/**
+ * 上に残す見出し (`SyncedHScroll` の stickyHeader の箱) 1 つぶんの情報。
+ * `rect` は見出しの箱の今の位置、`owns` はその見出しの下を流れる本体の中の要素か。
+ */
+export interface DndCover {
+  rect: ClientRect;
+  owns: (node: HTMLElement | null) => boolean;
+}
+
+/**
+ * 見出しに隠れたセルへ落とさないための droppable の絞り込み (純粋関数)。
+ *
+ * 縦スクロールで見出しの下へもぐったセルも、dnd-kit からは位置どおりの droppable に見える。
+ * そのまま当たり判定をすると、見出しの上で離したのに隠れたセルへ入ってしまう。そこで
+ * 見出しの本体に属する droppable について:
+ *   - ポインタが見出しの上にあるときは、どれも落とし先にしない (見出しは落とせない場所)。
+ *   - それ以外は、見えている部分 (見出しの下端より下・見出しの左右の幅の内) に切り詰める。
+ *     見えている部分がなければ外す。
+ * 見出しが上に張り付いていないときは、本体はもともと見出しの下端より下にあるので変わらない。
+ */
+export function excludeCoveredDroppables(
+  containers: DroppableContainer[],
+  rects: Map<DroppableContainer['id'], ClientRect>,
+  covers: DndCover[],
+  pointer: { x: number; y: number } | null,
+): { containers: DroppableContainer[]; rects: Map<DroppableContainer['id'], ClientRect> } {
+  if (covers.length === 0) return { containers, rects };
+  const nextRects = new Map(rects);
+  const kept = containers.filter((c) => {
+    const rect = rects.get(c.id);
+    if (!rect) return true;
+    let { top, left, right } = rect;
+    const { bottom } = rect;
+    for (const cover of covers) {
+      if (!cover.owns(c.node.current)) continue;
+      const cr = cover.rect;
+      if (
+        pointer &&
+        pointer.x >= cr.left &&
+        pointer.x <= cr.right &&
+        pointer.y >= cr.top &&
+        pointer.y <= cr.bottom
+      ) {
+        return false;
+      }
+      top = Math.max(top, cr.bottom);
+      left = Math.max(left, cr.left);
+      right = Math.min(right, cr.right);
+    }
+    if (top >= bottom || left >= right) {
+      nextRects.delete(c.id);
+      return false;
+    }
+    if (top !== rect.top || left !== rect.left || right !== rect.right) {
+      nextRects.set(c.id, { top, left, right, bottom, width: right - left, height: bottom - top });
+    }
+    return true;
+  });
+  return { containers: kept, rects: nextRects };
+}
+
+/**
+ * 盤面の `DndContext` の当たり判定。既定 (`rectIntersection`) の前に、上に残す見出しに
+ * 隠れたセルを外す (`excludeCoveredDroppables`)。見出しが画面に無いときは既定のまま。
+ */
+export const coverAwareCollisionDetection: CollisionDetection = (args) => {
+  if (typeof document === 'undefined') return rectIntersection(args);
+  const covers: DndCover[] = [];
+  document.querySelectorAll<HTMLElement>(`[${DND_COVER_ATTR}]`).forEach((el) => {
+    const r = el.getBoundingClientRect();
+    // 印刷中や display:none で大きさが無いときは隠していない。
+    if (r.width <= 0 || r.height <= 0) return;
+    const root = el.parentElement;
+    covers.push({
+      rect: r,
+      owns: (node) => !!node && !!root && root.contains(node) && !el.contains(node),
+    });
+  });
+  if (covers.length === 0) return rectIntersection(args);
+  const { containers, rects } = excludeCoveredDroppables(
+    args.droppableContainers,
+    args.droppableRects,
+    covers,
+    args.pointerCoordinates,
+  );
+  return rectIntersection({ ...args, droppableContainers: containers, droppableRects: rects });
+};
