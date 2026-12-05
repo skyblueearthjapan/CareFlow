@@ -29,12 +29,14 @@ const {
   mockSearchParams,
   mockRole,
   mockSessionStatus,
+  mockDailySyncOffices,
 } = vi.hoisted(() => ({
   mockUseVisitRecordings: vi.fn(),
   mockUseVisitHistory: vi.fn(),
   mockSearchParams: { value: new Map<string, string>() },
   mockRole: { value: 'admin' as string },
   mockSessionStatus: { value: 'authenticated' as string },
+  mockDailySyncOffices: { value: [] as Array<{ id: string; name: string }> },
 }));
 
 vi.mock('next/navigation', () => ({
@@ -72,6 +74,14 @@ vi.mock('@/lib/queries/visit-recordings', async (importOriginal) => {
 // 月の実績タブ（管理者だけ）: 中身は monthlyActual.test.tsx で縛る。ここでは出し分けだけ見る。
 vi.mock('../_components/monthly-actual/MonthlyActualTab', () => ({
   MonthlyActualTab: () => <div data-testid="monthly-actual-tab" />,
+}));
+
+// 実績を送るタブ（今日の同期の旗が ON の拠点があるときだけ）: ここでは出し分けだけ見る。
+vi.mock('../_components/actual-send/ActualSendTab', () => ({
+  ActualSendTab: () => <div data-testid="actual-send-tab" />,
+}));
+vi.mock('@/lib/queries/dailySync', () => ({
+  useDailySyncOffices: (enabled: boolean) => (enabled ? mockDailySyncOffices.value : []),
 }));
 
 // 打刻履歴タブ: 純関数は本物のまま、ネットワークを踏むフックだけ差し替える。
@@ -139,6 +149,7 @@ beforeEach(() => {
   mockSearchParams.value = new Map([['tab', 'voice']]);
   mockRole.value = 'admin';
   mockSessionStatus.value = 'authenticated';
+  mockDailySyncOffices.value = [];
   mockUseVisitRecordings.mockReset();
   mockUseVisitRecordings.mockReturnValue({
     data: { items: [makeRecording()], total: 1 },
@@ -436,6 +447,33 @@ describe('RecordsPage — タブ', () => {
     expect(screen.getByText(/QR で読み取った到着・退出の時刻/)).toBeInTheDocument();
     fireEvent.click(tab('音声記録'));
     expect(screen.getByText(/現場で録音した音声の要約/)).toBeInTheDocument();
+  });
+});
+
+describe('RecordsPage — 実績を送るタブ（今日の同期）', () => {
+  it('旗が ON の拠点が無ければタブを出さず、?tab=actual_send でも打刻履歴を開く', () => {
+    mockSearchParams.value = new Map([['tab', 'actual_send']]);
+    render(<RecordsPage />);
+    expect(screen.queryByRole('tab', { name: '実績を送る' })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '打刻履歴' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('管理者で旗が ON の拠点があれば、?tab=actual_send で開く', () => {
+    mockDailySyncOffices.value = [{ id: 'of-1', name: '都賀' }];
+    mockSearchParams.value = new Map([['tab', 'actual_send']]);
+    render(<RecordsPage />);
+    expect(screen.getByRole('tab', { name: '実績を送る' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.getByTestId('actual-send-tab')).toBeInTheDocument();
+  });
+
+  it('管理者以外には出さない', () => {
+    mockRole.value = 'staff';
+    mockDailySyncOffices.value = [{ id: 'of-1', name: '都賀' }];
+    render(<RecordsPage />);
+    expect(screen.queryByRole('tab', { name: '実績を送る' })).not.toBeInTheDocument();
   });
 });
 

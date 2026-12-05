@@ -24,7 +24,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useSession } from 'next-auth/react';
-import { CalendarCheck, Check, Clock, Mic } from 'lucide-react';
+import { CalendarCheck, Check, Clock, Mic, Upload } from 'lucide-react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { usePublishScreenContext } from '@/components/agent/screenContext';
@@ -42,6 +42,7 @@ import {
 } from '@/components/records/recordFormat';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { isAdminRole } from '@/lib/rbac';
+import { useDailySyncOffices } from '@/lib/queries/dailySync';
 import { useVisitRecordings } from '@/lib/queries/visit-recordings';
 
 import {
@@ -50,13 +51,14 @@ import {
   recordPeriodRange,
   type RecordsFilterState,
 } from './_components/RecordsFilterBar';
+import { ActualSendTab } from './_components/actual-send/ActualSendTab';
 import { MonthlyActualTab } from './_components/monthly-actual/MonthlyActualTab';
 import { VisitHistoryTab } from './_components/VisitHistoryTab';
 
 /** 1 ページの件数（設計 §11-2）。 */
 const PAGE_SIZE = 50;
 
-type RecordsTab = 'history' | 'voice' | 'monthly';
+type RecordsTab = 'history' | 'voice' | 'monthly' | 'actual_send';
 
 const RECORDS_TABS: ReadonlyArray<{
   key: RecordsTab;
@@ -65,6 +67,8 @@ const RECORDS_TABS: ReadonlyArray<{
   subtitle: string;
   /** 管理者だけに出すタブ。 */
   adminOnly?: boolean;
+  /** 今日の同期の旗 (kaipoke_daily_sync) が ON の拠点があるときだけ出すタブ。 */
+  dailySyncOnly?: boolean;
 }> = [
   {
     key: 'history',
@@ -87,6 +91,15 @@ const RECORDS_TABS: ReadonlyArray<{
       'らく助の QR の実績とカイポケの実績を月ごとに突き合わせ、差がある行をカイポケへ反映します。',
     adminOnly: true,
   },
+  {
+    key: 'actual_send',
+    label: '実績を送る',
+    icon: Upload,
+    subtitle:
+      '前の日までの QR の実績で、カイポケの実績と違う行を確かめます（今日の同期・見るだけ）。',
+    adminOnly: true,
+    dailySyncOnly: true,
+  },
 ];
 
 /**
@@ -95,7 +108,9 @@ const RECORDS_TABS: ReadonlyArray<{
  */
 function initialTab(params: { get: (key: string) => string | null }): RecordsTab {
   const tab = params.get('tab');
-  if (tab === 'history' || tab === 'voice' || tab === 'monthly') return tab;
+  if (tab === 'history' || tab === 'voice' || tab === 'monthly' || tab === 'actual_send') {
+    return tab;
+  }
   return params.get('patient') || params.get('staff') || params.get('visit') ? 'voice' : 'history';
 }
 
@@ -120,7 +135,11 @@ function RecordsPageInner() {
   const { data: session, status: sessionStatus } = useSession();
   // 「月の実績」は管理者だけ。セッション取得中は出さない（出してから消すと、ちらつく）。
   const isAdmin = sessionStatus !== 'loading' && isAdminRole(session?.user?.role);
-  const visibleTabs = RECORDS_TABS.filter((t) => !t.adminOnly || isAdmin);
+  // 「実績を送る」は今日の同期の旗が ON の拠点があるときだけ（既定は出さない）。
+  const dailySyncOffices = useDailySyncOffices(isAdmin);
+  const visibleTabs = RECORDS_TABS.filter(
+    (t) => (!t.adminOnly || isAdmin) && (!t.dailySyncOnly || dailySyncOffices.length > 0),
+  );
   const [tab, setTab] = useState<RecordsTab>(() => initialTab(searchParams));
   // 一度開いたタブは畳むだけで外さない（行き来しても期間・絞り込み・ページを失わない）。
   // 開いていないタブは描かない = そのタブの問い合わせも飛ばない。
@@ -192,6 +211,8 @@ function RecordsPageInner() {
               <VisitHistoryTab />
             ) : t.key === 'monthly' ? (
               <MonthlyActualTab />
+            ) : t.key === 'actual_send' ? (
+              <ActualSendTab offices={dailySyncOffices} />
             ) : (
               <VoiceRecordsTab />
             )}

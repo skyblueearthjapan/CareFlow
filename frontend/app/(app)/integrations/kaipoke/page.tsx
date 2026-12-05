@@ -17,6 +17,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { useKaipokeLive, useKaipokeCredentials, useStopJob } from '@/lib/queries/integrations';
 
 import { KaipokeJobsList } from '../_components/KaipokeJobsList';
+import { DailySyncMonthsCard } from './_components/DailySyncMonthsCard';
 import { IntegrationSettingsMenu } from './_components/IntegrationSettingsMenu';
 import { ExecutionLogViewer } from './_components/ExecutionLogViewer';
 import { JobResultCard } from './_components/JobResultCard';
@@ -84,6 +85,9 @@ export default function KaipokeIntegrationPage() {
         credentialsConfigured={credentialsConfigured}
         stop={stop}
       />
+
+      {/* 今日の同期を始める（月の予定・実績）: 旗 kaipoke_daily_sync が ON の拠点があるときだけ出る */}
+      <DailySyncMonthsCard />
 
       {/* 実行ログ */}
       {live && live.logs.length > 0 && <ExecutionLogViewer lines={live.logs} />}

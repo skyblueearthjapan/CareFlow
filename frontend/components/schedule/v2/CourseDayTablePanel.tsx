@@ -197,6 +197,7 @@ import {
 // ─── 週空間 Phase E「今週の運転席」(docs/plans/week-cockpit-design.md §3) ───
 // 部品は FE-A/FE-B が作成済み。ここ (FE-C) は結線だけを行う。
 import { SyncBar } from './cockpit/SyncBar';
+import { DailySyncBar } from '@/components/daily-sync/DailySyncBar';
 import { SmsNoticeButton } from '@/components/sms/SmsNoticeButton';
 import { StaffWeekTimelineStack } from './cockpit/StaffWeekTimelineStack';
 import { FixedEventRow } from './cockpit/FixedEventRow';
@@ -7242,6 +7243,8 @@ export function CourseDayTablePanel({
                 — 押した瞬間に目に入る位置 (PO指摘 2026-08-21)。旧
                 KaipokeReconcilePanel はここに吸収された。
                 コースでも職員でも出す (D4)。職員の表示では同じ行に「職員の道具」を並べる (D3)。 */}
+            {/* 今日の同期 (kaipoke-daily-sync-design §3-1): 管理者・旗 ON の拠点があるときだけ出る */}
+            <DailySyncBar className="lg:shrink-0" />
             <SyncBar
               className="lg:shrink-0"
               weekStartIso={weekStartIso}
