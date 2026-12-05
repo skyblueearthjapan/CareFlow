@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1366">
+<title>カイポケ連携の画面 見本（2026-12-05）</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;900&display=swap" rel="stylesheet">
+<style>
+/* 見本の考え方
+   - 事務の道具なので、地は冷たい灰、文字は濃い紺。
+   - 書く操作だけに色を付ける：送る（⇧）＝らく助の色、取り込む（⇩）＝青緑、強い操作＝赤の枠。
+   - 読むだけの操作は、色を付けない静かなボタンかリンク。 */
+:root{
+  --bg:#F4F5F7; --surface:#FFFFFF; --sunk:#F8F9FB;
+  --ink:#1E2330; --ink2:#525A6A; --ink3:#868D9B;
+  --line:#E2E5EA; --line2:#CDD2DA;
+  --brand:#E15A7F; --brand-strong:#C4415F; --brand-wash:#FDEEF2; --brand-line:#F5C3D1;
+  --in:#0F7B73; --in-strong:#0A615B; --in-wash:#E4F3F1;
+  --ok:#1F7A45; --ok-wash:#E7F4EC;
+  --warn:#9A5B00; --warn-wash:#FFF3DC; --warn-line:#F2D49A;
+  --danger:#B42318; --danger-wash:#FDECEA; --danger-line:#F1B7B1;
+  --radius:10px;
+  --shadow:0 1px 2px rgba(20,25,40,.06),0 4px 16px rgba(20,25,40,.05);
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:#2A2F3A;font-family:"Noto Sans JP","Hiragino Sans","Yu Gothic UI",Meiryo,sans-serif;color:var(--ink);font-size:14px;line-height:1.65;font-feature-settings:"palt" 0}
+.tnum{font-variant-numeric:tabular-nums}
+button{font:inherit;cursor:pointer}
+button:disabled{cursor:not-allowed}
+:focus-visible{outline:3px solid #6AA8FF;outline-offset:2px;border-radius:6px}
+
+/* 見本の切り替え（アプリの外） */
+.mock-switch{width:1366px;margin:0 auto;display:flex;align-items:center;gap:6px;padding:10px 16px;color:#C9CED8;font-size:13px}
+.mock-switch .label{margin-right:10px;color:#9AA1AE}
+.mock-switch [role=tab]{background:transparent;border:1px solid #4A5160;color:#DCE0E7;border-radius:999px;padding:5px 14px}
+.mock-switch [role=tab][aria-selected=true]{background:#fff;color:#1E2330;border-color:#fff;font-weight:700}
+.mock-note{margin-left:auto;color:#9AA1AE;font-size:12px}
+
+/* アプリの枠 */
+.app{width:1366px;min-height:900px;margin:0 auto 40px;background:var(--bg);display:grid;grid-template-columns:200px 1fr;border-radius:6px;overflow:hidden}
+.side{background:#fff;border-right:1px solid var(--line);padding:18px 12px}
+.logo{display:flex;align-items:center;gap:8px;font-weight:900;font-size:19px;color:var(--brand);padding:0 8px 18px}
+.logo i{width:26px;height:26px;border-radius:8px;background:var(--brand);display:inline-block;position:relative}
+.logo i::after{content:"";position:absolute;inset:7px 6px 9px;border-radius:50% 50% 40% 40%;background:#fff}
+.nav a{display:block;padding:8px 10px;border-radius:8px;color:var(--ink2);text-decoration:none;font-size:13.5px}
+.nav a.on{background:var(--brand-wash);color:var(--brand-strong);font-weight:700}
+.nav .sep{height:1px;background:var(--line);margin:10px 6px}
+main{padding:22px 28px 60px}
+
+/* ページの見出し */
+.page-head{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:16px}
+h1{font-size:22px;font-weight:900;margin:0;letter-spacing:.02em}
+.sub{margin:2px 0 0;color:var(--ink2);font-size:13px}
+
+/* 動いている間の 1 行 */
+.running-line{display:none;align-items:center;gap:12px;background:var(--brand-wash);border:1px solid var(--brand-line);color:var(--brand-strong);border-radius:var(--radius);padding:9px 14px;margin-bottom:14px;font-weight:500}
+.running-line .dot{width:9px;height:9px;border-radius:50%;background:var(--brand);box-shadow:0 0 0 0 rgba(225,90,127,.5);animation:pulse 1.6s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(225,90,127,.5)}70%{box-shadow:0 0 0 8px rgba(225,90,127,0)}100%{box-shadow:0 0 0 0 rgba(225,90,127,0)}}
+body[data-state=running] .running-line{display:flex}
+
+.layout{display:grid;grid-template-columns:1fr 300px;gap:20px;align-items:start}
+
+/* 欄 */
+.section{background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);margin-bottom:18px}
+.section-head{display:flex;align-items:center;gap:12px;padding:16px 20px 0}
+.section-head h2{margin:0;font-size:17px;font-weight:900}
+.kicker{font-size:11.5px;font-weight:700;letter-spacing:.08em;color:var(--ink3)}
+.section-body{padding:14px 20px 20px}
+.muted{color:var(--ink2)}
+.small{font-size:12.5px}
+
+/* ボタン */
+.btn{display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 16px;border-radius:9px;border:1px solid transparent;font-weight:700;font-size:14px;white-space:nowrap}
+.btn-send{background:var(--brand);color:#fff;box-shadow:0 2px 0 var(--brand-strong)}
+.btn-send:hover{background:var(--brand-strong)}
+.btn-in{background:var(--in);color:#fff;box-shadow:0 2px 0 var(--in-strong)}
+.btn-in:hover{background:var(--in-strong)}
+.btn-big{height:46px;padding:0 22px;font-size:15.5px}
+.btn-line{background:#fff;color:var(--ink);border-color:var(--line2)}
+.btn-line:hover{background:var(--sunk)}
+.btn-danger{background:#fff;color:var(--danger);border-color:var(--danger-line)}
+.btn-danger:hover{background:var(--danger-wash)}
+.btn-quiet{background:transparent;color:var(--ink2);border-color:transparent;font-weight:500;padding:0 8px;height:32px}
+.btn-quiet:hover{background:var(--sunk);color:var(--ink)}
+.btn-sm{height:32px;padding:0 12px;font-size:13px}
+.btn:disabled{opacity:.45;box-shadow:none}
+.link{color:var(--ink2);text-decoration:underline;text-decoration-color:var(--line2);text-underline-offset:3px;font-size:13px}
+.link:hover{color:var(--ink)}
+.ro{font-size:11px;color:var(--ink3);border:1px solid var(--line);border-radius:999px;padding:0 7px;margin-left:4px;font-weight:500}
+
+/* 月を選ぶ */
+.month-pick{display:flex;align-items:center;gap:10px;margin-left:auto}
+.select{height:38px;border:1px solid var(--line2);border-radius:9px;padding:0 34px 0 12px;background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%23525A6A' stroke-width='1.6' fill='none'/%3E%3C/svg%3E") no-repeat right 12px center;font:inherit;font-weight:700;font-size:15px;appearance:none;color:var(--ink)}
+
+/* 手順の札 */
+.steps{list-style:none;margin:0;padding:0;position:relative}
+.step{position:relative;display:grid;grid-template-columns:44px 1fr;gap:14px;padding:4px 0 18px}
+.step:not(:last-child)::before{content:"";position:absolute;left:21px;top:44px;bottom:0;width:2px;background:var(--line)}
+.step.done:not(:last-child)::before{background:var(--ok)}
+.num{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;font-weight:900;font-size:18px;border:2px solid var(--line2);color:var(--ink3);background:#fff;position:relative;z-index:1}
+.step.done .num{background:var(--ok);border-color:var(--ok);color:#fff;font-size:0}
+.step.done .num::after{content:"";width:14px;height:8px;border:3px solid #fff;border-top:0;border-right:0;transform:rotate(-45deg) translate(1px,-2px)}
+.step.now .num{background:var(--brand);border-color:var(--brand);color:#fff;box-shadow:0 0 0 5px var(--brand-wash)}
+.step-title{display:flex;align-items:center;gap:10px;min-height:44px;flex-wrap:wrap}
+.step-title h3{margin:0;font-size:16px;font-weight:900}
+.step.later h3{color:var(--ink3)}
+.pill{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:999px;font-size:12px;font-weight:700}
+.pill-ok{background:var(--ok-wash);color:var(--ok)}
+.pill-now{background:var(--brand-wash);color:var(--brand-strong)}
+.pill-wait{background:var(--sunk);color:var(--ink3);border:1px solid var(--line)}
+.pill-warn{background:var(--warn-wash);color:var(--warn)}
+.pill-bad{background:var(--danger-wash);color:var(--danger)}
+.step-card{border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-top:6px;background:#fff}
+.step.now .step-card{border-color:var(--brand-line);box-shadow:0 0 0 3px #FFF7F9}
+.done-line{color:var(--ink2);font-size:13px}
+.later-line{color:var(--ink3);font-size:13px}
+
+/* 週ごとの表 */
+.weeks{width:100%;border-collapse:collapse;margin:10px 0 14px}
+.weeks th{font-size:12px;color:var(--ink3);font-weight:500;text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+.weeks td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+.weeks tr:last-child td{border-bottom:0}
+.weeks .n{text-align:right;width:90px}
+.weeks .st{width:300px;white-space:nowrap}
+.weeks td:last-child,.cross{white-space:nowrap}
+.weeks .sum td{font-weight:900;background:var(--sunk)}
+.cross{font-size:11.5px;color:var(--in);background:var(--in-wash);border-radius:6px;padding:1px 7px;margin-left:6px;font-weight:700}
+.bar{height:8px;border-radius:999px;background:var(--line);overflow:hidden;width:150px;display:inline-block;vertical-align:middle;margin-right:8px}
+.bar i{display:block;height:100%;background:var(--brand);border-radius:999px}
+.bar.ok i{background:var(--ok)}
+.bar-big{width:100%;height:10px;margin:0}
+.actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.hint{font-size:12.5px;color:var(--ink2);margin:10px 0 0}
+
+/* 失敗の一覧 */
+.fails{border:1px solid var(--danger-line);background:#FFFAF9;border-radius:10px;margin-top:14px}
+.fails-head{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--danger-line);color:var(--danger);font-weight:900}
+.fail{display:grid;grid-template-columns:190px 1fr auto;gap:12px;align-items:center;padding:11px 14px;border-bottom:1px solid #F7D9D5}
+.fail:last-child{border-bottom:0}
+.fail b{font-weight:700}
+.fails-foot{display:flex;align-items:center;gap:12px;padding:10px 14px;background:#FFF3F1;border-radius:0 0 10px 10px}
+
+/* 今月のようす */
+.months{display:grid;grid-template-columns:1fr;gap:10px}
+.mrow{display:grid;grid-template-columns:150px repeat(4,1fr);gap:0;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.mrow > div{padding:12px 14px;border-right:1px solid var(--line)}
+.mrow > div:last-child{border-right:0}
+.mname .link{display:inline-block;margin-top:8px;font-weight:500;font-size:12.5px}
+.mname{background:var(--sunk);font-weight:900;font-size:15px}
+.mname small{display:block;font-weight:500;font-size:11.5px;color:var(--ink3)}
+.stat-k{font-size:11.5px;color:var(--ink3)}
+.stat-v{font-size:20px;font-weight:900;line-height:1.3}
+.stat-v small{font-size:12px;font-weight:500;color:var(--ink2)}
+.stat-sub{font-size:11.5px;color:var(--ink2)}
+.v-warn{color:var(--warn)}
+.v-ok{color:var(--ok)}
+
+/* 畳み */
+details.fold{background:var(--surface);border:1px solid var(--line);border-radius:14px;margin-bottom:14px;box-shadow:var(--shadow)}
+details.fold > summary{list-style:none;display:flex;align-items:center;gap:12px;padding:14px 20px;cursor:pointer}
+details.fold > summary::-webkit-details-marker{display:none}
+details.fold > summary::before{content:"";width:8px;height:8px;border-right:2px solid var(--ink2);border-bottom:2px solid var(--ink2);transform:rotate(-45deg);transition:transform .15s}
+details.fold[open] > summary::before{transform:rotate(45deg)}
+details.fold summary h2{margin:0;font-size:16px;font-weight:900}
+details.fold summary .muted{font-size:12.5px}
+.fold-body{padding:0 20px 20px}
+.caution{background:var(--warn-wash);border:1px solid var(--warn-line);color:#6B4100;border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:13px}
+.tools{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.tool{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:#fff}
+.tool h3{margin:0 0 4px;font-size:14.5px;font-weight:900}
+.tool p{margin:0 0 10px;font-size:12.5px;color:var(--ink2)}
+.tool.wide{grid-column:1/-1}
+.tool .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.snap{display:grid;grid-template-columns:110px 1fr auto;gap:10px;align-items:center;padding:7px 0;border-top:1px dashed var(--line);font-size:13px}
+.confirm-sample{margin-top:10px;border:1px dashed var(--line2);border-radius:10px;padding:10px 12px;background:var(--sunk);font-size:12.5px}
+.confirm-sample input{width:70px;height:30px;border:1px solid var(--line2);border-radius:7px;padding:0 8px;font:inherit;margin:0 4px}
+.hist{width:100%;border-collapse:collapse;font-size:13px}
+.hist th{font-size:11.5px;color:var(--ink3);text-align:left;font-weight:500;padding:6px 8px;border-bottom:1px solid var(--line)}
+.hist td{padding:8px;border-bottom:1px solid var(--line)}
+.dir-in{color:var(--in);font-weight:900}
+.dir-out{color:var(--brand-strong);font-weight:900}
+
+/* 右の欄 */
+.aside .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin-bottom:14px;box-shadow:var(--shadow)}
+.aside h2{font-size:15px;margin:0 0 4px;font-weight:900}
+.check h3{font-size:12.5px;margin:14px 0 6px;font-weight:900;display:flex;gap:8px;align-items:center}
+.check h3 span{font-weight:500;color:var(--ink3);font-size:11.5px}
+.check ol{margin:0;padding:0;list-style:none}
+.check li{display:grid;grid-template-columns:18px 1fr;gap:8px;font-size:12.5px;padding:4px 0;color:var(--ink2)}
+.check li::before{content:"";width:14px;height:14px;border:1.5px solid var(--line2);border-radius:4px;margin-top:3px}
+.check li b{color:var(--ink)}
+.legend div{display:flex;gap:10px;align-items:center;font-size:12.5px;padding:5px 0}
+.sw{width:30px;height:20px;border-radius:6px;display:inline-grid;place-items:center;font-weight:900;font-size:12px}
+
+/* 状態ごとに出し分ける */
+body[data-state=normal] [data-show]:not([data-show~=normal]),
+body[data-state=running] [data-show]:not([data-show~=running]),
+body[data-state=trouble] [data-show]:not([data-show~=trouble]){display:none !important}
+body[data-state=band] .page-renkei{display:none}
+.page-band{display:none}
+body[data-state=band] .page-band{display:block}
+
+/* スケジュールの帯の見本 */
+.band-wrap{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 20px;margin-bottom:18px;box-shadow:var(--shadow)}
+.band-wrap h2{font-size:16px;margin:0 0 2px;font-weight:900}
+.toolbar{display:flex;align-items:center;gap:10px;margin:14px 0 10px;font-size:13px;color:var(--ink2)}
+.toolbar .seg{display:inline-flex;border:1px solid var(--line2);border-radius:9px;overflow:hidden}
+.toolbar .seg span{padding:5px 12px}
+.toolbar .seg span.on{background:var(--ink);color:#fff}
+.band{display:flex;align-items:center;gap:12px;border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:var(--sunk)}
+.band .who{font-weight:900;margin-right:2px}
+.band .stt{font-size:12.5px;color:var(--ink2)}
+.band .grow{flex:1}
+.count{display:inline-grid;place-items:center;min-width:24px;height:22px;padding:0 6px;border-radius:999px;background:rgba(255,255,255,.25);font-size:12.5px;margin-left:4px}
+.board{margin-top:10px;border:1px solid var(--line);border-radius:12px;height:150px;background:
+ repeating-linear-gradient(90deg,transparent 0 139px,var(--line) 139px 140px),
+ repeating-linear-gradient(0deg,transparent 0 29px,var(--line) 29px 30px),#fff;position:relative;overflow:hidden}
+.board::after{content:"（スケジュールの盤面）";position:absolute;inset:0;display:grid;place-items:center;color:var(--ink3);font-size:13px;background:rgba(255,255,255,.55)}
+.compare{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px}
+.compare .col{border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.compare h3{font-size:13.5px;margin:0 0 8px;font-weight:900}
+.mini-band{display:flex;gap:6px;align-items:center;font-size:12px;border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin-bottom:6px;background:#fff}
+.mini-band.dup{border-color:var(--danger-line);background:#FFF7F6}
+.mini-band b,.mini-band span{white-space:nowrap}
+.mini-band b{font-weight:700}
+.mini-band.dup{flex-wrap:wrap}
+.chip{border:1px solid var(--line2);border-radius:6px;padding:1px 7px;background:#fff;white-space:nowrap}
+.chip.dup{border-color:var(--danger);color:var(--danger)}
+.chip.in{border-color:var(--in);color:var(--in)}
+.chip.out{border-color:var(--brand);color:var(--brand-strong)}
+.notes{margin:8px 0 0;padding-left:18px;font-size:12.5px;color:var(--ink2)}
+.menu{margin-top:8px;margin-left:auto;width:330px;border:1px solid var(--line);border-radius:10px;background:#fff;box-shadow:var(--shadow);padding:6px}
+.menu div{padding:8px 10px;border-radius:7px;font-size:13px}
+.menu div small{display:block;color:var(--ink3);font-size:11.5px}
+.menu div:hover{background:var(--sunk)}
+</style>
+</head>
+<body data-state="normal">
+
+<div class="mock-switch" role="tablist" aria-label="見本の切り替え">
+  <span class="label">見本の切り替え</span>
+  <button role="tab" aria-selected="true" data-to="normal">1 ふだん</button>
+  <button role="tab" aria-selected="false" data-to="running">2 月の予定を送っている途中（失敗 2 件）</button>
+  <button role="tab" aria-selected="false" data-to="trouble">3 「困ったとき」を開いた</button>
+  <button role="tab" aria-selected="false" data-to="band">4 スケジュールの帯（1 行）</button>
+  <span class="mock-note">見本のデータは作りものです（例：看護師A・利用者B）</span>
+</div>
+
+<div class="app">
+  <aside class="side">
+    <div class="logo"><i aria-hidden="true"></i>らく助</div>
+    <nav class="nav" aria-label="メニュー">
+      <a href="#">ダッシュボード</a>
+      <a href="#" class="js-nav-schedule">スケジュール</a>
+      <a href="#">訪問モニター</a>
+      <a href="#">記録</a>
+      <a href="#">タスク</a>
+      <div class="sep"></div>
+      <a href="#">利用者</a>
+      <a href="#">職員</a>
+      <a href="#">休み・勤務表</a>
+      <a href="#">受け入れ枠</a>
+      <div class="sep"></div>
+      <a href="#">設定</a>
+      <a href="#" class="js-nav-renkei on">連携</a>
+    </nav>
+  </aside>
+
+  <main>
+  <!-- ============ 連携の画面 ============ -->
+  <div class="page-renkei">
+    <div class="page-head">
+      <div>
+        <h1>カイポケ連携</h1>
+        <p class="sub">月末の準備と、困ったときの道具です。毎日の取り込み・送るは、スケジュールの帯で行います。</p>
+      </div>
+      <button class="btn btn-line btn-sm">接続の設定</button>
+    </div>
+
+    <div class="running-line" role="status">
+      <span class="dot" aria-hidden="true"></span>
+      <span>いま 1月の予定を送っています（<span class="tnum">354 / 693</span> 件）</span>
+      <a href="#prep" class="link" style="margin-left:auto;color:var(--brand-strong)">そこへ行く</a>
+    </div>
+
+    <div class="layout">
+      <div>
+        <!-- 月末の準備 -->
+        <section class="section" id="prep" aria-labelledby="prep-h">
+          <div class="section-head">
+            <div>
+              <div class="kicker">月に 1 回</div>
+              <h2 id="prep-h">月末の準備</h2>
+            </div>
+            <label class="month-pick">
+              <span class="muted small">準備する月</span>
+              <select class="select" aria-label="準備する月">
+                <option>2027年1月</option><option>2027年2月</option><option>2027年3月</option>
+              </select>
+            </label>
+          </div>
+          <div class="section-body">
+            <ol class="steps">
+              <!-- 1 -->
+              <li class="step done">
+                <div class="num" aria-label="手順 1 済み">1</div>
+                <div>
+                  <div class="step-title">
+                    <h3>展開する</h3><span class="pill pill-ok">済み</span>
+                    <span class="done-line">12/3（木）15:20 に展開しました（事務A）・116 名・飛ばした方 2 名</span>
+                    <button class="btn btn-quiet btn-sm" style="margin-left:auto">詳しく</button>
+                  </div>
+                </div>
+              </li>
+
+              <!-- 2 ふだん -->
+              <li class="step now" data-show="normal trouble">
+                <div class="num" aria-label="手順 2 いま">2</div>
+                <div>
+                  <div class="step-title"><h3>月の予定を送る</h3><span class="pill pill-now">いまここ</span></div>
+                  <div class="step-card">
+                    <p class="muted small" style="margin:0">らく助で作った 1月の予定を、カイポケへまとめて送ります。週ごとに、送る直前にカイポケをもう一度読んで比べます。</p>
+                    <table class="weeks tnum">
+                      <thead><tr><th>週</th><th class="n">送る件数</th><th class="st">状態</th><th></th></tr></thead>
+                      <tbody>
+                        <tr><td>12/28 の週 <span class="cross">1月の日だけ（1/1〜1/3）</span></td><td class="n">18</td><td class="st"><span class="pill pill-wait">まだ</span></td><td><a href="#" class="link">中身を見る</a></td></tr>
+                        <tr><td>1/4 の週</td><td class="n">172</td><td class="st"><span class="pill pill-wait">まだ</span></td><td><a href="#" class="link">中身を見る</a></td></tr>
+                        <tr><td>1/11 の週</td><td class="n">168</td><td class="st"><span class="pill pill-wait">まだ</span></td><td><a href="#" class="link">中身を見る</a></td></tr>
+                        <tr><td>1/18 の週</td><td class="n">165</td><td class="st"><span class="pill pill-wait">まだ</span></td><td><a href="#" class="link">中身を見る</a></td></tr>
+                        <tr><td>1/25 の週</td><td class="n">170</td><td class="st"><span class="pill pill-wait">まだ</span></td><td><a href="#" class="link">中身を見る</a></td></tr>
+                        <tr class="sum"><td>1月の合計</td><td class="n">693</td><td colspan="2"></td></tr>
+                      </tbody>
+                    </table>
+                    <div class="actions">
+                      <button class="btn btn-send btn-big">⇧ 1月の予定をまとめて送る <span class="count tnum">693</span></button>
+                      <button class="btn btn-line">今夜 22 時に送る</button>
+                      <span class="small muted">目安：40〜60 分。途中で画面を閉じても続きます。</span>
+                    </div>
+                    <p class="hint">今日と過去の日は送りません。月をまたぐ週は、1月の日だけを送ります。</p>
+                  </div>
+                </div>
+              </li>
+
+              <!-- 2 送っている途中 -->
+              <li class="step now" data-show="running">
+                <div class="num" aria-label="手順 2 送っています">2</div>
+                <div>
+                  <div class="step-title">
+                    <h3>月の予定を送る</h3><span class="pill pill-now">送っています</span>
+                    <button class="btn btn-danger btn-sm" style="margin-left:auto">止める</button>
+                  </div>
+                  <div class="step-card">
+                    <div style="display:flex;align-items:baseline;gap:12px;margin-bottom:8px">
+                      <span style="font-size:22px;font-weight:900" class="tnum">354 <small class="muted" style="font-size:14px;font-weight:500">/ 693 件</small></span>
+                      <span class="small muted">12/5（土）10:31 から・事務A が押しました・のこり 25 分ほど</span>
+                    </div>
+                    <span class="bar bar-big"><i style="width:51%"></i></span>
+                    <table class="weeks tnum">
+                      <thead><tr><th>週</th><th class="n">件数</th><th class="st">状態</th><th></th></tr></thead>
+                      <tbody>
+                        <tr><td>12/28 の週 <span class="cross">1月の日だけ</span></td><td class="n">18</td><td class="st"><span class="bar ok"><i style="width:100%"></i></span><span class="pill pill-ok">済み 18</span></td><td><a href="#" class="link">A4</a></td></tr>
+                        <tr><td>1/4 の週</td><td class="n">172</td><td class="st"><span class="bar ok"><i style="width:100%"></i></span><span class="pill pill-bad">済み 170・失敗 2</span></td><td><a href="#" class="link">A4</a></td></tr>
+                        <tr><td>1/11 の週</td><td class="n">168</td><td class="st"><span class="bar"><i style="width:57%"></i></span><span class="pill pill-now">送っている 96</span></td><td></td></tr>
+                        <tr><td>1/18 の週</td><td class="n">165</td><td class="st"><span class="pill pill-wait">待ち</span></td><td></td></tr>
+                        <tr><td>1/25 の週</td><td class="n">170</td><td class="st"><span class="pill pill-wait">待ち</span></td><td></td></tr>
+                      </tbody>
+                    </table>
+
+                    <div class="fails" role="region" aria-label="送れなかった予定">
+                      <div class="fails-head">送れなかった予定 2 件</div>
+                      <div class="fail">
+                        <div class="tnum"><b>1/6（水）10:00</b><br><span class="small muted">利用者B・看護師A</span></div>
+                        <div class="small">カイポケの予定が先に変わっていました。もう一度比べてから送ります。</div>
+                        <button class="btn btn-line btn-sm">もう一度比べてから送る</button>
+                      </div>
+                      <div class="fail">
+                        <div class="tnum"><b>1/8（金）14:30</b><br><span class="small muted">利用者C・看護師D</span></div>
+                        <div class="small">看護師D さんの名前がカイポケで見つかりません。登録の名前をそろえてから送ります。</div>
+                        <button class="btn btn-line btn-sm">名前を確かめる</button>
+                      </div>
+                      <div class="fails-foot">
+                        <button class="btn btn-send btn-sm" disabled>⇧ 失敗した 2 件をもう一度送る</button>
+                        <span class="small muted">送り終わると押せます。ほかの週はそのまま送り続けます。</span>
+                      </div>
+                    </div>
+                    <p class="hint">［止める］を押しても、ここまで送った分は残ります。残りは送りません。</p>
+                  </div>
+                </div>
+              </li>
+
+              <!-- 3 -->
+              <li class="step later">
+                <div class="num" aria-label="手順 3 まだ">3</div>
+                <div>
+                  <div class="step-title">
+                    <h3>この月の同期を始める</h3><span class="pill pill-wait">まだ</span>
+                    <span class="later-line">2 が済むと押せます。毎日の取り込み・送るの基準を置きます（どちらの予定にも書きません）。</span>
+                  </div>
+                </div>
+              </li>
+            </ol>
+          </div>
+        </section>
+
+        <!-- 今月のようす -->
+        <section class="section" aria-labelledby="st-h">
+          <div class="section-head">
+            <div>
+              <div class="kicker">読むだけ</div>
+              <h2 id="st-h">今月のようす</h2>
+            </div>
+            <span class="small muted" style="margin-left:auto">ここではカイポケにもらく助にも書きません。</span>
+          </div>
+          <div class="section-body months tnum">
+            <div class="mrow">
+              <div class="mname">12月<small>今の月</small><a href="#" class="link">スケジュールで見る →</a></div>
+              <div><div class="stat-k">まだ送っていない</div><div class="stat-v v-warn">3 <small>件</small></div><div class="stat-sub">12/7 の週 2・12/14 の週 1</div></div>
+              <div><div class="stat-k">カイポケとの違い</div><div class="stat-v v-warn">6 <small>件</small></div><div class="stat-sub">10:12 に読みました（事務A）</div></div>
+              <div><div class="stat-k">今日の取り込み</div><div class="stat-v v-ok" style="font-size:16px">済み 10:12</div><div class="stat-sub">事務A</div></div>
+              <div><div class="stat-k">今日の実績の送信</div><div class="stat-v v-warn" style="font-size:16px">まだです</div><div class="stat-sub">同期：始めました</div></div>
+            </div>
+            <div class="mrow">
+              <div class="mname">1月<small>次の月</small><a href="#" class="link">スケジュールで見る →</a></div>
+              <div><div class="stat-k">展開</div><div class="stat-v v-ok" style="font-size:16px">済み</div><div class="stat-sub">12/3 15:20</div></div>
+              <div><div class="stat-k">月の予定を送る</div>
+                <div class="stat-v v-warn" style="font-size:16px" data-show="normal trouble">まだ 693 件</div>
+                <div class="stat-v" style="font-size:16px;color:var(--brand-strong)" data-show="running">途中 354 / 693</div>
+                <div class="stat-sub" data-show="running">失敗 2 件</div>
+              </div>
+              <div><div class="stat-k">この月の同期</div><div class="stat-v" style="font-size:16px;color:var(--ink3)">まだです</div></div>
+              <div><div class="stat-k">今日の取り込み</div><div class="stat-v" style="font-size:16px;color:var(--ink3)">—</div><div class="stat-sub">月が始まってから</div></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 困ったとき -->
+        <!-- 月の締め：実績を合わせる（12/5 PO 追加・畳まない） -->
+        <div class="card" id="month-close">
+          <h2>月の締め：実績を合わせる <span class="muted small">月のはじめに前の月・月に 1 回</span></h2>
+          <p class="small muted">終わった月の実績の時刻を、らく助の QR の実績に合わせてカイポケへ送ります。中身は今の記録の画面の「月の実績」と同じです（読む → 試しに流す → すぐ送る／今夜 22 時に送る）。毎日の実績の送信は、記録の画面の「実績を送る」のままです。</p>
+        </div>
+
+        <details class="fold" id="trouble">
+          <summary><h2>困ったとき</h2><span class="muted">入れ替えて取り込む・この時点に戻す・1 名だけもう一度展開する・予定と実績を見比べる</span></summary>
+          <div class="fold-body">
+            <div class="caution">ふだんは使いません。押す前に、何が変わるかを読んでください。</div>
+            <div class="tools">
+              <div class="tool wide">
+                <h3>入れ替えて取り込む <span class="ro" style="color:var(--in);border-color:var(--in)">⇩ らく助へ</span></h3>
+                <p>打刻のない日を、カイポケの内容で丸ごと入れ替えます。訪問を新しく作るので、ピンと新人の同行が外れます。打刻のある日は、変わった分だけ取り込みます。</p>
+                <div class="row">
+                  <select class="select" style="height:34px;font-size:13.5px" aria-label="週"><option>12/7 の週</option><option>12/14 の週</option></select>
+                  <button class="btn btn-line btn-sm">カイポケを読んで確かめる <span class="ro">見るだけ</span></button>
+                  <span class="small muted">読むと、入れ替える日と件数が出ます。</span>
+                  <button class="btn btn-danger btn-sm" style="margin-left:auto">⇩ 入れ替えて取り込む</button>
+                </div>
+                <div class="confirm-sample">
+                  <b>押したときの確かめ（見本）</b>　12/7 の週の 4 日ぶん、41 件を入れ替えます。ピン 3 件と同行 2 件が外れます。続けるときは、件数を打ち込んでください：<input aria-label="件数" placeholder="41">件　<button class="btn btn-danger btn-sm" disabled>入れ替える</button>
+                </div>
+              </div>
+              <div class="tool wide">
+                <h3>この時点に戻す</h3>
+                <p>取り込む前・週のコピーの前の写しへ、らく助の予定を戻します。カイポケは変わりません。</p>
+                <div class="snap tnum"><span>12/5 10:12</span><span>取り込む前（事務A）</span><button class="btn btn-line btn-sm">この時点に戻す</button></div>
+                <div class="snap tnum"><span>12/4 16:40</span><span>週のコピーの前（事務B）</span><button class="btn btn-line btn-sm">この時点に戻す</button></div>
+                <div class="snap tnum"><span>12/1 09:30</span><span class="muted">取り込む前・打刻のある週なので戻せません</span><button class="btn btn-line btn-sm" disabled>この時点に戻す</button></div>
+              </div>
+              <div class="tool">
+                <h3>1 名だけもう一度展開する <span class="ro" style="color:var(--brand-strong);border-color:var(--brand)">⇧ カイポケへ</span></h3>
+                <p>選んだ方だけ、カイポケの月の予定を上書きします。元には戻せません。</p>
+                <div class="row">
+                  <select class="select" style="height:34px;font-size:13.5px" aria-label="月"><option>2027年1月</option></select>
+                  <select class="select" style="height:34px;font-size:13.5px" aria-label="利用者"><option>利用者F</option><option>利用者G</option></select>
+                </div>
+                <div class="row" style="margin-top:10px"><button class="btn btn-danger btn-sm">この方だけ上書きして展開する</button></div>
+              </div>
+              <div class="tool">
+                <h3>予定と実績を見比べる <span class="ro">見るだけ</span></h3>
+                <p>カイポケの月の実績を読み、らく助の予定と並べた A4 を出します。</p>
+                <div class="row">
+                  <select class="select" style="height:34px;font-size:13.5px" aria-label="月"><option>2026年11月</option></select>
+                  <button class="btn btn-line btn-sm">カイポケを読んで見比べる</button>
+                  <a href="#" class="link">前の A4（12/1）</a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- 仕組みのようす -->
+        <details class="fold">
+          <summary><h2>仕組みのようす</h2><span class="muted">最近やったことの記録と結果</span></summary>
+          <div class="fold-body">
+            <p class="small muted" style="margin-top:0">動いている間の進み具合と［止める］は、その操作の札に出ます。</p>
+            <table class="hist tnum">
+              <thead><tr><th>日時</th><th>やったこと</th><th>結果</th><th>押した人</th><th></th></tr></thead>
+              <tbody>
+                <tr data-show="running"><td>12/5 10:31</td><td><span class="dir-out">⇧</span> 1月の予定をまとめて送る</td><td>送っています 354 / 693・失敗 2</td><td>事務A</td><td></td></tr>
+                <tr><td>12/5 10:12</td><td><span class="dir-in">⇩</span> カイポケから取り込む</td><td>済み 6 件</td><td>事務A</td><td><a href="#" class="link">A4</a></td></tr>
+                <tr><td>12/4 16:52</td><td><span class="dir-out">⇧</span> カイポケへ送る（12/7 の週）</td><td>済み 4 件</td><td>事務B</td><td><a href="#" class="link">A4</a></td></tr>
+                <tr><td>12/3 15:20</td><td><span class="dir-out">⇧</span> 1月を展開する</td><td>済み 116 名・飛ばした 2 名</td><td>事務A</td><td><a href="#" class="link">A4</a></td></tr>
+                <tr><td>12/1 09:30</td><td>予定と実績を見比べる（11月）</td><td>済み</td><td>管理者E</td><td><a href="#" class="link">A4</a></td></tr>
+              </tbody>
+            </table>
+            <p style="margin:10px 0 0"><a href="#" class="link">もっと見る</a></p>
+          </div>
+        </details>
+      </div>
+
+      <!-- 右の欄 -->
+      <div class="aside">
+        <div class="card check">
+          <h2>事務の方の手順</h2>
+          <p class="small muted" style="margin:0">手引きにも同じ表があります。</p>
+          <h3>月末 <span>次の月の準備・月に 1 回</span></h3>
+          <ol>
+            <li><span>らく助で次の月の予定を作り終える</span></li>
+            <li><span>上で月を選び、<b>1 展開する</b>（15〜20 分）</span></li>
+            <li><span><b>2 まとめて送る</b>（夜なら［今夜 22 時に送る］）</span></li>
+            <li><span>失敗の行のボタンを押し、失敗 0 件にする</span></li>
+            <li><span><b>3 この月の同期を始める</b></span></li>
+          </ol>
+          <h3>毎日 <span>朝 9〜12 時・スケジュールの帯</span></h3>
+          <ol>
+            <li><span><b>⇩ カイポケから取り込む</b>で一覧を見て取り込む</span></li>
+            <li><span>らく助で変えた分を<b>⇧ カイポケへ送る</b>（今日と過去は、カイポケで手で合わせる）</span></li>
+            <li><span>記録の画面で<b>⇧ 実績をカイポケへ送る</b></span></li>
+            <li><span>15 時にベルが鳴ったら、まだの操作を済ませる</span></li>
+          </ol>
+          <h3>月の締め <span>月のはじめに前の月</span></h3>
+          <ol>
+            <li><span>連携の画面の「月の締め：実績を合わせる」で、終わった月を読む → 試しに流す → <b>⇧ 送る</b>（すぐ／今夜 22 時）</span></li>
+            <li><span>休み・勤務表で比べて、この月を確定</span></li>
+          </ol>
+        </div>
+        <div class="card legend">
+          <h2>ボタンの色</h2>
+          <div><span class="sw" style="background:var(--brand);color:#fff">⇧</span>送る（カイポケへ書く）</div>
+          <div><span class="sw" style="background:var(--in);color:#fff">⇩</span>取り込む（らく助へ入れる）</div>
+          <div><span class="sw" style="border:1px solid var(--danger-line);color:var(--danger)">!</span>強い操作（入れ替える・上書き・止める）</div>
+          <div><span class="sw" style="border:1px solid var(--line2);color:var(--ink3)">見</span>確かめる・見比べる（読むだけ）</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ スケジュールの帯 ============ -->
+  <div class="page-band">
+    <div class="page-head">
+      <div>
+        <h1>スケジュール</h1>
+        <p class="sub">帯の見本です。今日の同期を使う拠点（旗が ON）の形です。</p>
+      </div>
+    </div>
+    <div class="band-wrap">
+      <div class="toolbar">
+        <span class="seg"><span class="on">コース</span><span>職員</span></span>
+        <span class="tnum" style="font-weight:700;color:var(--ink)">12/7（月）〜 12/13（日）</span>
+        <span>‹ 前の週　次の週 ›</span>
+      </div>
+      <div class="band" role="group" aria-label="カイポケ">
+        <span class="who">カイポケ</span>
+        <span class="stt tnum">今日の取り込み <b style="color:var(--ok)">10:12 済み</b>（事務A）・最後に読んだ 10:12</span>
+        <span class="grow"></span>
+        <button class="btn btn-in">⇩ カイポケから取り込む <span class="count tnum">6</span></button>
+        <button class="btn btn-send">⇧ カイポケへ送る <span class="count tnum">3</span></button>
+        <button class="btn btn-quiet" aria-expanded="true">詳しく ▾</button>
+      </div>
+      <div class="menu" role="menu" aria-label="詳しく">
+        <div role="menuitem">名簿を確かめる<small>利用者・職員の名前の書き方をカイポケと見比べます（見るだけ・約 1 分）</small></div>
+        <div role="menuitem">職種とサービス内容の違い<small>違いが 2 件あります。行ごとにカイポケに合わせられます</small></div>
+        <div role="menuitem">この週の記録<small>連携の画面の「仕組みのようす」を開きます</small></div>
+      </div>
+      <div class="board" aria-hidden="true"></div>
+    </div>
+
+    <div class="band-wrap">
+      <h2>今と、新しい形の違い</h2>
+      <div class="compare">
+        <div class="col">
+          <h3>今（旗が ON の拠点）：同じ名前のボタンが 2 行</h3>
+          <div class="mini-band dup"><b>今日の同期</b><span class="chip dup">⇩ カイポケから取り込む</span><span class="chip dup">⇧ カイポケへ送る</span></div>
+          <div class="mini-band dup"><span>カイポケから 6・らく助から 3・要確認 2</span><span class="chip dup">⇩ カイポケから取り込む 6</span><span class="chip dup">⇧ カイポケへ送る 3</span><span class="chip">🔄 同期確認</span></div>
+          <ul class="notes">
+            <li>上の行と下の行で、同じ名前なのに比べる相手が違います。</li>
+            <li>下の行の ⇩ のパネルに「らく助を正にして上書き」（送る操作）があります。</li>
+          </ul>
+        </div>
+        <div class="col">
+          <h3>新しい形：1 行だけ</h3>
+          <div class="mini-band"><b>カイポケ</b><span>今日の取り込み 10:12 済み</span><span class="chip in">⇩ カイポケから取り込む 6</span><span class="chip out">⇧ カイポケへ送る 3</span><span class="chip">詳しく ▾</span></div>
+          <ul class="notes">
+            <li>旗が ON の拠点：今日の同期の 2 つのボタンだけ。同期確認は一覧の［もう一度読む］へ、名簿・職種は［詳しく］へ。</li>
+            <li>旗が OFF の拠点：今の帯（⇩・⇧・同期確認）をそのまま出し、言葉だけ合わせます。</li>
+            <li>どちらか 1 つだけを出すので、同じ名前の行は並びません。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+  </main>
+</div>
+
+<script>
+(function(){
+  var tabs = document.querySelectorAll('.mock-switch [role=tab]');
+  var trouble = document.getElementById('trouble');
+  var navS = document.querySelector('.js-nav-schedule');
+  var navR = document.querySelector('.js-nav-renkei');
+  function show(state){
+    document.body.setAttribute('data-state', state);
+    tabs.forEach(function(t){ t.setAttribute('aria-selected', String(t.dataset.to === state)); });
+    if (trouble) trouble.open = (state === 'trouble');
+    navS.classList.toggle('on', state === 'band');
+    navR.classList.toggle('on', state !== 'band');
+    window.scrollTo(0,0);
+  }
+  tabs.forEach(function(t){ t.addEventListener('click', function(){ show(t.dataset.to); }); });
+  document.querySelector('.mock-switch').addEventListener('keydown', function(e){
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    var list = Array.prototype.slice.call(tabs);
+    var i = list.indexOf(document.activeElement); if (i < 0) return;
+    var n = list[(i + (e.key === 'ArrowRight' ? 1 : list.length - 1)) % list.length];
+    n.focus(); n.click();
+  });
+  var q = (location.hash || '').replace('#','');
+  if (['normal','running','trouble','band'].indexOf(q) >= 0) show(q);
+})();
+</script>
+</body>
+</html>
