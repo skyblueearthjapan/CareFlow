@@ -29,7 +29,7 @@ vi.mock('@/lib/queries/monthSend', () => ({
   useRetryMonthSend: () => ({ mutateAsync: state.retry, isPending: false }),
 }));
 
-import { MonthSendPanel, weekStateText } from '../_components/MonthSendPanel';
+import { MonthSendPanel, nextNight, nightWhen, weekStateText } from '../_components/MonthSendPanel';
 
 const MONTH = '2027-01';
 
@@ -408,6 +408,95 @@ describe('MonthSendPanel', () => {
     expect(screen.getByTestId('month-send-failures')).toHaveTextContent(
       'カイポケの画面で確かめてください',
     );
+  });
+
+  it('送り直した後も、下の結果はもとの 1 回の結果不明を合わせて出し、上の札と同じ数にする', () => {
+    const unknownRow = (date: string) => ({
+      date,
+      start: '10:00',
+      user_name: '利用者D',
+      staff_name: '',
+      action: 'add',
+      outcome: 'unknown' as const,
+      reason: '書けたか分からない（カイポケの画面で確かめてください）',
+    });
+    const unknownWeek = week({
+      state: 'done',
+      counts: { sent: 5, failed: 0, unknown: 2, excluded: 0, past: 0 },
+      failures: [unknownRow('2027-01-05'), unknownRow('2027-01-06')],
+    });
+    const retriedWeek = week({
+      week_start: '2027-01-11',
+      date_from: '2027-01-11',
+      date_to: '2027-01-17',
+      state: 'done',
+      counts: { sent: 4, failed: 0, unknown: 0, excluded: 0, past: 0 },
+    });
+    state.overview = overview({
+      // 送り直しの 1 回は、送り直した週だけを持つ (結果不明 0)。
+      latest: run({
+        id: 'run-2',
+        state: 'completed',
+        retry_of: 'run-1',
+        finished_at: '2026-12-05T12:00:00+09:00',
+        weeks: [retriedWeek],
+        totals: {
+          sent: 4,
+          failed: 0,
+          unknown: 0,
+          excluded: 0,
+          planned: 4,
+          processed: 4,
+          week_errors: 0,
+        },
+      }),
+      step: {
+        state: 'not_done',
+        last_sent_at: '2026-12-05T12:00:00+09:00',
+        changed_after: false,
+        run_state: 'completed',
+        totals: {
+          sent: 9,
+          failed: 0,
+          unknown: 2,
+          excluded: 0,
+          planned: 9,
+          processed: 9,
+          week_errors: 0,
+          not_sent_weeks: 0,
+          stopped_weeks: 0,
+        },
+        excluded: {},
+        weeks: [unknownWeek, retriedWeek],
+      },
+    });
+    renderPanel();
+    const last = screen.getByTestId('month-send-last');
+    expect(last).toHaveAttribute('open');
+    expect(last).toHaveTextContent('結果不明 2 件');
+    expect(screen.getByTestId('month-send-last-merged')).toBeInTheDocument();
+    const failures = screen.getByTestId('month-send-failures');
+    expect(failures).toHaveTextContent('結果不明（要目視） 2 件');
+    expect(within(failures).getAllByText('利用者D')).toHaveLength(2);
+    expect(within(screen.getByTestId('month-send-weeks')).getByText('1/4 の週')).toBeTruthy();
+  });
+
+  it('端末の時計が日本以外でも、今夜・明日は日本の時刻で言う', () => {
+    const tz = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      // 日本の 21:30 (ニューヨークは同じ日の朝 7:30)。
+      vi.setSystemTime(new Date('2026-12-05T21:30:00+09:00'));
+      expect(nextNight().toISOString()).toBe('2026-12-05T13:00:00.000Z');
+      expect(nightWhen(nextNight())).toBe('今夜 22 時');
+      // 日本の 23:00 (ニューヨークはまだ 12/5 の朝)。
+      vi.setSystemTime(new Date('2026-12-05T23:00:00+09:00'));
+      expect(nextNight().toISOString()).toBe('2026-12-06T13:00:00.000Z');
+      expect(nightWhen(nextNight())).toBe('明日（12/6）22 時');
+      expect(nightWhen('2026-12-08T13:00:00Z')).toBe('12/8 22 時');
+    } finally {
+      process.env.TZ = tz;
+    }
   });
 
   it('ほかの月を送っている間は、この月を押せない', () => {

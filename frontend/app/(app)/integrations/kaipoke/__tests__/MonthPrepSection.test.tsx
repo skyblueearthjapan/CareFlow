@@ -264,20 +264,32 @@ describe('MonthPrepSection', () => {
     expect(note).not.toHaveTextContent('結果不明');
   });
 
-  it('予約が入っている間は、週ごとに送れないわけと取り消し方を出す', () => {
+  it('予約が入っているだけなら、週ごとの送信は止めず、予約があることだけを知らせる', () => {
     state.expand[FIRST] = { expanded: true, jobStatus: 'completed' };
-    const at = new Date();
-    at.setHours(22, 0, 0, 0);
-    if (at.getTime() <= Date.now()) at.setDate(at.getDate() + 1);
     state.monthSend = {
-      active: { month: FIRST, state: 'scheduled', scheduled_at: at.toISOString() },
+      active: { month: FIRST, state: 'scheduled', scheduled_at: '2026-12-05T13:00:00Z' },
       step: { state: 'scheduled', last_sent_at: null, changed_after: false },
     };
     renderPrep();
-    const note = screen.getByTestId('prep-send-weekly-blocked');
+    expect(screen.queryByTestId('prep-send-weekly-blocked')).toBeNull();
+    const note = screen.getByTestId('prep-send-weekly-scheduled');
     expect(note).toHaveTextContent('22 時に');
-    expect(note).toHaveTextContent('週ごとには送れません');
-    expect(note).toHaveTextContent('［予約を取り消す］');
+    expect(note).toHaveTextContent('週ごとにも送れます');
+    expect(note).not.toHaveTextContent('送れません');
+    expect(state.weeklyArgs.at(-1)).toMatchObject({ busy: false });
+  });
+
+  it('まとめて送っている間は、週ごとに送れないわけを出し、週ごとの送信を止める', () => {
+    state.expand[FIRST] = { expanded: true, jobStatus: 'completed' };
+    state.monthSend = {
+      active: { month: FIRST, state: 'running' },
+      step: { state: 'running', last_sent_at: null, changed_after: false },
+    };
+    renderPrep();
+    const note = screen.getByTestId('prep-send-weekly-blocked');
+    expect(note).toHaveTextContent('まとめて送っているため、週ごとには送れません');
+    expect(screen.queryByTestId('prep-send-weekly-scheduled')).toBeNull();
+    expect(state.weeklyArgs.at(-1)).toMatchObject({ busy: true });
   });
 
   it('この月をまとめて送っている間は、1 が済んでいなくても 2 を開く', () => {

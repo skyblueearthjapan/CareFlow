@@ -354,8 +354,18 @@ async def ensure_not_sending(db: AsyncSession) -> None:
     if _IN_RUNNER.get():
         return
     await settle_stale(db)
+    # 「始める」と同じ鍵を取り、呼び出し側がジョブを作って commit するまで持つ
+    # (確かめた後・ジョブを作る前に、まとめて送るが始まる隙間を閉じる)。
+    await _take_start_lock(db)
     if await running_run_id(db) is not None:
+        await db.rollback()
         raise MonthSendError(409, MSG_SENDING_GUARD)
+
+
+async def _take_start_lock(db: AsyncSession) -> None:
+    """PG の advisory lock (トランザクションの終わりまで)。SQLite (試験) では何もしない。"""
+    if db.get_bind().dialect.name == "postgresql":
+        await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _START_LOCK_KEY})
 
 
 def _close_interrupted(weeks: list[dict[str, Any]]) -> None:
@@ -443,6 +453,7 @@ async def step_state(db: AsyncSession, run: KaipokeMonthSend | None, today: date
         "run_state": None,
         "totals": None,
         "excluded": {},
+        "weeks": [],
     }
     if run is None:
         return empty
@@ -454,7 +465,7 @@ async def step_state(db: AsyncSession, run: KaipokeMonthSend | None, today: date
     for r in reversed(chain):
         for w in r.weeks or []:
             effective[str(w.get("week_start"))] = w
-    weeks = list(effective.values())
+    weeks = sorted(effective.values(), key=lambda w: str(w.get("week_start")))
     t: dict[str, int] = totals(weeks)
     t["not_sent_weeks"] = sum(1 for w in weeks if w.get("state") == W_NOT_SENT)
     t["stopped_weeks"] = sum(1 for w in weeks if w.get("state") == W_STOPPED)
@@ -475,6 +486,8 @@ async def step_state(db: AsyncSession, run: KaipokeMonthSend | None, today: date
         "run_state": run.state,
         "totals": t,
         "excluded": excluded,
+        # 週ごとの最新の結果 (送り直しのもとの 1 回も合わせる)。下の「最後に送った結果」もこれで出す。
+        "weeks": weeks,
     }
 
 
@@ -523,12 +536,21 @@ async def overview(db: AsyncSession, month: str, now: datetime | None = None) ->
 
 
 async def _locked_create(
-    db: AsyncSession, build: Callable[[], KaipokeMonthSend]
+    db: AsyncSession, build: Callable[[], KaipokeMonthSend], *, kaipoke_free: bool = False
 ) -> KaipokeMonthSend:
-    """「動いている 1 回が無い」を確かめて作る (同時に押されても 1 本だけ)。commit する。"""
+    """「動いている 1 回が無い」を確かめて作る (同時に押されても 1 本だけ)。commit する。
+
+    ``kaipoke_free`` のときは、カイポケのほかのジョブが無いことも鍵の中で確かめる
+    (週ごとの送信は同じ鍵を持ったままジョブを作るので、ここで見えないジョブは無い)。
+    """
     async with _START_LOCK:
-        if db.get_bind().dialect.name == "postgresql":
-            await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _START_LOCK_KEY})
+        await _take_start_lock(db)
+        if kaipoke_free:
+            try:
+                await _ensure_kaipoke_free(db)
+            except MonthSendError:
+                await db.rollback()
+                raise
         other = await active_run(db)
         if other is not None:
             await db.rollback()
@@ -574,7 +596,6 @@ async def start(
         weeks = _pick_weeks(month, today, only_weeks)
         if not weeks:
             raise MonthSendError(422, "明日から月末までに、送る日がありません")
-        await _ensure_kaipoke_free(db)
 
     def build() -> KaipokeMonthSend:
         return KaipokeMonthSend(
@@ -590,7 +611,7 @@ async def start(
             created_by_user_id=user_id,
         )
 
-    return await _locked_create(db, build)
+    return await _locked_create(db, build, kaipoke_free=mode == "now")
 
 
 def _pick_weeks(month: str, today: date, only_weeks: list[str] | None) -> list[dict[str, Any]]:
@@ -708,6 +729,8 @@ async def run_due(db: AsyncSession, now: datetime | None = None) -> DueTick:
         ):
             tick.dropped.append(str(run.id))
         return tick
+    # 週ごとの送信がジョブを作る間は待つ (同じ鍵・下の commit で外れる)。
+    await _take_start_lock(db)
     if await active_rpa_jobs(db):
         await db.commit()
         tick.waiting.append(str(run.id))
@@ -1130,8 +1153,9 @@ async def _run_month_send(
                 w["state"] = W_WAITING
     except asyncio.CancelledError:
         # らく助が止まるとき: 例外のときと同じに、途中の週を閉じてから終える。
+        # 書きかけのトランザクションを捨ててから閉じる (止まり方によっては残っているため)。
         _close_interrupted(weeks)
-        await asyncio.shield(_finish(db, run_id, weeks, state="failed", error=MSG_STALE))
+        await asyncio.shield(_close_cancelled(db, run_id, weeks))
         raise
     except Exception:  # noqa: BLE001 — 黙って死なせない (running が残る)
         # 中身はログにだけ書く (画面には決まった言葉だけを出す)。
@@ -1141,6 +1165,16 @@ async def _run_month_send(
         _close_interrupted(weeks)
     await _finish(db, run_id, weeks, state=final_state, error=error)
     return await _load(db, run_id)
+
+
+async def _close_cancelled(
+    db: AsyncSession, run_id: uuid.UUID, weeks: list[dict[str, Any]]
+) -> None:
+    try:
+        await db.rollback()
+    except Exception:  # noqa: BLE001 — 捨てられなくても閉じには進む
+        logger.exception("month send %s could not roll back", run_id)
+    await _finish(db, run_id, weeks, state="failed", error=MSG_STALE)
 
 
 async def _finish(

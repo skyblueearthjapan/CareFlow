@@ -60,38 +60,49 @@ export function fmtWhen(iso: string | null | undefined): string | null {
   ).padStart(2, '0')}`;
 }
 
+const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 日本の時刻での年・月・日・時・分 (端末の時計の地域によらない・BE の JST と合わせる)。 */
+function jstParts(d: Date) {
+  const j = new Date(d.getTime() + JST_OFFSET_MS);
+  return {
+    y: j.getUTCFullYear(),
+    m: j.getUTCMonth() + 1,
+    d: j.getUTCDate(),
+    h: j.getUTCHours(),
+    mi: j.getUTCMinutes(),
+  };
+}
+
+/** "YYYY-MM-DD" (日本の日付)。 */
 function ymd(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-    d.getDate(),
-  ).padStart(2, '0')}`;
+  const p = jstParts(d);
+  return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
 }
 
-/** 明日 ("YYYY-MM-DD"・端末の日付)。 */
+/** 明日 ("YYYY-MM-DD"・日本の日付)。 */
 function tomorrowIso(now: Date = new Date()): string {
-  const t = new Date(now);
-  t.setDate(t.getDate() + 1);
-  return ymd(t);
+  return ymd(new Date(now.getTime() + DAY_MS));
 }
 
-/** 次の 22 時 (BE の next_default_schedule と同じ：22 時を過ぎていれば翌日の 22 時)。 */
+/** 次の日本の 22 時 (BE の next_tonight と同じ：22 時を過ぎていれば翌日の 22 時)。 */
 export function nextNight(now: Date = new Date()): Date {
-  const at = new Date(now);
-  at.setHours(22, 0, 0, 0);
-  if (at.getTime() <= now.getTime()) at.setDate(at.getDate() + 1);
-  return at;
+  const p = jstParts(now);
+  let at = Date.UTC(p.y, p.m - 1, p.d, 22) - JST_OFFSET_MS;
+  if (at <= now.getTime()) at += DAY_MS;
+  return new Date(at);
 }
 
-/** 予約の時刻の言い方：「今夜 22 時」「明日（12/6）22 時」「12/8 22 時」。 */
+/** 予約の時刻の言い方 (日本の時刻)：「今夜 22 時」「明日（12/6）22 時」「12/8 22 時」。 */
 export function nightWhen(at: string | Date | null | undefined, now: Date = new Date()): string {
   const d = at instanceof Date ? at : at ? new Date(at) : null;
   if (!d || Number.isNaN(d.getTime())) return '22 時';
-  const hm =
-    d.getMinutes() === 0
-      ? `${d.getHours()} 時`
-      : `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const p = jstParts(d);
+  const hm = p.mi === 0 ? `${p.h} 時` : `${p.h}:${String(p.mi).padStart(2, '0')}`;
   if (ymd(d) === ymd(now)) return `今夜 ${hm}`;
-  if (ymd(d) === tomorrowIso(now)) return `明日（${d.getMonth() + 1}/${d.getDate()}）${hm}`;
-  return `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+  if (ymd(d) === tomorrowIso(now)) return `明日（${p.m}/${p.d}）${hm}`;
+  return `${p.m}/${p.d} ${hm}`;
 }
 
 /** 送れた・失敗・結果不明の数 (失敗と結果不明は 1 件以上のときだけ)。 */
@@ -377,7 +388,12 @@ export function MonthSendPanel({
 
       {!ownActive && data?.last_schedule && <LastSchedule run={data.last_schedule} />}
       {!ownActive && latest && (
-        <LastResult run={latest} retryDisabled={disabled} onRetry={() => setConfirm('retry')} />
+        <LastResult
+          run={latest}
+          step={data?.step}
+          retryDisabled={disabled}
+          onRetry={() => setConfirm('retry')}
+        />
       )}
 
       <Dialog open={confirm !== null} onOpenChange={(o) => !o && setConfirm(null)}>
@@ -603,14 +619,23 @@ function LastSchedule({ run }: { run: MonthSendRun }) {
 }
 
 function LastResult({
-  run,
+  run: latest,
+  step,
   retryDisabled,
   onRetry,
 }: {
   run: MonthSendRun;
+  /** 2 の札の状態。週ごとの最新の結果 (送り直しのもとの 1 回も合わせる) を持つ。 */
+  step: MonthSendStep | undefined;
   retryDisabled: boolean;
   onRetry: () => void;
 }) {
+  // 送り直しは失敗した週だけを送るので、ほかの週はもとの 1 回の結果で見る
+  // (上の 2 の札の一言と同じ数にする)。
+  const stepWeeks = step?.weeks ?? [];
+  const merged = Boolean(latest.retry_of && step?.totals && stepWeeks.length > 0);
+  const run: MonthSendRun =
+    merged && step?.totals ? { ...latest, weeks: stepWeeks, totals: step.totals } : latest;
   const t = run.totals;
   const clean =
     run.state === 'completed' && t.failed === 0 && t.unknown === 0 && t.week_errors === 0;
@@ -626,6 +651,11 @@ function LastResult({
         {t.week_errors > 0 ? `・送れなかった週 ${t.week_errors}` : ''}）
       </summary>
       <div className="mt-2 space-y-3">
+        {merged && (
+          <p className="text-xs text-text-muted" data-testid="month-send-last-merged">
+            送り直す前の結果も合わせて、週ごとに一番新しい結果を出しています。
+          </p>
+        )}
         {run.error && <p className="text-sm text-error">{run.error}</p>}
         <WeekTable run={run} />
         {(t.failed > 0 || t.unknown > 0) && <Failures run={run} />}

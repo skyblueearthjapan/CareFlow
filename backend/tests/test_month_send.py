@@ -874,6 +874,87 @@ async def test_cancel_closes_weeks_like_the_exception_path(db, fast) -> None:
     assert w0["week_start"] not in ms.retry_weeks(got)
 
 
+class _DirtyCancelSteps(FakeSteps):
+    """書きかけの変更をセッションに残したまま止まる (CancelledError)。"""
+
+    async def apply(self, db, _user, sheet_id, month):  # type: ignore[override]
+        # 必須の欄が空の行。捨てずに書くと、閉じる UPDATE の前の autoflush で失敗する。
+        db.add(KaipokeJob(job_type=None, status="running", params={}))  # type: ignore[arg-type]
+        raise asyncio.CancelledError()
+
+
+@pytest.mark.asyncio
+async def test_cancel_rolls_back_the_unfinished_write_before_closing(db, fast) -> None:
+    user = await _admin(db)
+    run_id = (await _start_now(db, user)).id
+    with pytest.raises(asyncio.CancelledError):
+        await ms.run_month_send(db, run_id, _DirtyCancelSteps(db).steps())
+    got = await db.get(KaipokeMonthSend, run_id, populate_existing=True)
+    assert got.state == "failed" and got.error == ms.MSG_STALE
+    assert got.weeks[0]["unknown_possible"] is True
+
+
+@pytest.mark.asyncio
+async def test_guards_take_the_start_lock_before_checking(db, monkeypatch) -> None:
+    """週ごとの送信の止め・予約の始まりは、「始める」と同じ鍵を取ってから確かめる。"""
+    taken: list[str] = []
+
+    async def fake_lock(_db) -> None:
+        taken.append("lock")
+
+    monkeypatch.setattr(ms, "_take_start_lock", fake_lock)
+    await ms.ensure_not_sending(db)
+    assert taken == ["lock"]
+    # まとめて送る本体の中の apply は止めない (鍵も取らない)。
+    token = ms._IN_RUNNER.set(True)
+    try:
+        await ms.ensure_not_sending(db)
+    finally:
+        ms._IN_RUNNER.reset(token)
+    assert taken == ["lock"]
+
+    user = await _admin(db)
+    run = await ms.start(db, month=_next_month(), mode="tonight", user_id=user.id)
+    assert taken == ["lock", "lock"]
+    at = run.scheduled_at if run.scheduled_at.tzinfo else run.scheduled_at.replace(tzinfo=UTC)
+    taken.clear()
+    tick = await ms.run_due(db, now=at + timedelta(minutes=1))
+    assert taken == ["lock"] and tick.started == [str(run.id)]
+
+
+@pytest.mark.asyncio
+async def test_step_returns_latest_week_results_across_the_retry_chain(db, fast) -> None:
+    """もとの 1 回で結果不明 2 件・送り直しはきれい → 札の数も週の行も、結果不明 2 件のまま。"""
+    user = await _admin(db)
+    run = await _start_now(db, user)
+    weeks = [w["week_start"] for w in run.weeks]
+    first = await ms.run_month_send(
+        db,
+        run.id,
+        FakeSteps(
+            db,
+            {
+                weeks[0]: [("unknown", "register_failed"), ("unknown", "register_failed")],
+                weeks[1]: [("failed", "user_not_found")],
+            },
+        ).steps(),
+    )
+    again = await ms.retry(db, run_id=first.id, mode="now", user_id=user.id)
+    await ms.run_month_send(db, again.id, FakeSteps(db).steps())
+    view = await ms.overview(db, run.month)
+    assert view["latest"]["id"] == str(again.id)
+    assert view["latest"]["totals"]["unknown"] == 0
+    step = view["step"]
+    assert step["totals"]["unknown"] == 2 and step["totals"]["failed"] == 0
+    by_week = {w["week_start"]: w for w in step["weeks"]}
+    assert [w["week_start"] for w in step["weeks"]] == sorted(by_week)
+    assert set(by_week) == set(weeks)
+    rows = by_week[weeks[0]]["failures"]
+    assert [r["outcome"] for r in rows] == ["unknown", "unknown"]
+    assert by_week[weeks[1]]["counts"]["failed"] == 0
+    assert sum(len(w["failures"]) for w in step["weeks"]) == 2
+
+
 async def _seed_changed_visit(db, month: str) -> None:
     office = Office(name="稲毛", code="INAGE-CH")
     db.add(office)

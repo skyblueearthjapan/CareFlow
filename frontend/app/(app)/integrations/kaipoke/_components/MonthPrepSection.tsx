@@ -104,6 +104,8 @@ export function MonthPrepSection({
   const ownSendActive = isMonthSendActive(monthSend?.active) && monthSend?.active?.month === month;
   const monthSendActive = isMonthSendActive(monthSend?.active);
   const sendActive = monthSendActive ? (monthSend?.active ?? null) : null;
+  // 週ごとの送信を止めるのは、まとめて送っている間だけ (予約だけなら BE も止めない)。
+  const sendRunning = sendActive?.state === 'running';
   const sendExcluded = excludedCount(sendStep?.excluded);
   // 「その後に変えた」は下の一言で言うので、かっこの中には入れない。
   const sendRest = sendStep ? sendLeftovers({ ...sendStep, changed_after: false }) : [];
@@ -266,24 +268,28 @@ export function MonthPrepSection({
                   1
                   週ずつ、カイポケを読んで確かめてから送ります。結果の分からない予定をカイポケで確かめた後などに使います。
                 </p>
-                {sendActive && (
+                {sendActive && sendRunning && (
                   <p
                     className="rounded-md bg-bg-muted px-3 py-2 text-xs text-text-secondary"
                     data-testid="prep-send-weekly-blocked"
                   >
-                    {sendActive.state === 'scheduled'
-                      ? `${nightWhen(sendActive.scheduled_at)}に${shortMonth(sendActive.month)}の予定をまとめて送る予約が入っているため、週ごとには送れません。週ごとに送るときは、${
-                          sendActive.month === month
-                            ? '上の'
-                            : `月の欄で${monthLabel(sendActive.month)}を選び、2 の札の`
-                        }［予約を取り消す］を押してください。`
-                      : `いま${shortMonth(sendActive.month)}の予定をまとめて送っているため、週ごとには送れません。終わるか、［止める］を押すと送れます。`}
+                    いま{shortMonth(sendActive.month)}
+                    の予定をまとめて送っているため、週ごとには送れません。終わるか、［止める］を押すと送れます。
                   </p>
                 )}
-                {!monthSendActive && runningBlock('prep-send')}
+                {sendActive && sendActive.state === 'scheduled' && (
+                  <p
+                    className="rounded-md bg-bg-muted px-3 py-2 text-xs text-text-secondary"
+                    data-testid="prep-send-weekly-scheduled"
+                  >
+                    {nightWhen(sendActive.scheduled_at)}に{shortMonth(sendActive.month)}
+                    の予定をまとめて送る予約が入っています。週ごとにも送れます。予約の時刻には、週ごとにカイポケを読み直して、まだ送っていない予定だけを送ります。
+                  </p>
+                )}
+                {!sendRunning && runningBlock('prep-send')}
                 <SendStep
                   month={month}
-                  running={running || monthSendActive}
+                  running={running || sendRunning}
                   credentialsConfigured={credentialsConfigured}
                   onWeekChange={onWeekChange}
                 />

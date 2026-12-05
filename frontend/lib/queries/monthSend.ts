@@ -112,6 +112,8 @@ export interface MonthSendStep {
   totals: MonthSendStepTotals | null;
   /** 担当なしなどで送らなかった行 (理由ごと)。 */
   excluded: Record<string, number>;
+  /** 週ごとの最新の結果 (送り直しのもとの 1 回も合わせる・週の月曜の順)。totals はこれの合計。 */
+  weeks?: MonthSendWeek[];
 }
 
 export interface MonthSendOverview {
