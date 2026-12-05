@@ -328,6 +328,19 @@ describe('VisitHistoryTab — 絞り込み・並び・ページ', () => {
     expect(screen.queryByTestId('history-search-hint')).not.toBeInTheDocument();
   });
 
+  it('患者様を選ぶ部品は 1 つ (外せる)・探す欄は左端で患者名を勧めない (PO 12/5)', () => {
+    render(<VisitHistoryTab />);
+    // 患者様の選択は「患者: すべて」の 1 つだけ。
+    expect(screen.getAllByText('患者: すべて')).toHaveLength(1);
+    const box = screen.getByLabelText('打刻履歴を検索') as HTMLInputElement;
+    expect(box.placeholder).toBe('看護師名で探す');
+    expect(box.placeholder).not.toContain('患者');
+    const patientPicker = screen.getByText('患者: すべて').closest('button') as HTMLElement;
+    expect(
+      box.compareDocumentPosition(patientPicker) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
   it('50 件を超えるときだけページャを出し、条件を変えると 1 ページ目へ戻る', () => {
     setData([makeRow()], 120);
     render(<VisitHistoryTab />);

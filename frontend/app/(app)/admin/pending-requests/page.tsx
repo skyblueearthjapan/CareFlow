@@ -46,6 +46,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from '@/components/ui/sonner';
+import { PatientCombobox } from '@/components/master/PatientCombobox';
 import { StaffCombobox } from '@/components/master/StaffCombobox';
 import { isAdminRole } from '@/lib/rbac';
 import { LEAVE_TYPES } from '@/lib/leave';
@@ -478,12 +479,15 @@ export default function AdminPendingRequestsPage() {
             placeholder="対象スタッフ（全員）"
             className="w-[240px]"
           />
-          <Input
+          {/* 患者様の ID を打つ欄だった所 (PO 12/5)。休止中の方への申請もあるので全員を出す。 */}
+          <PatientCombobox
             value={patientIdFilter}
-            onChange={(e) => setPatientIdFilter(e.target.value)}
-            placeholder="対象患者 ID (UUID)"
-            className="max-w-[280px] font-mono text-xs"
-            aria-label="対象患者 ID"
+            onChange={setPatientIdFilter}
+            includeInactive
+            clearable
+            clearLabel="― 全員（絞り込みなし）"
+            placeholder="対象患者様（全員）"
+            className="w-[240px]"
           />
           <Input
             type="date"

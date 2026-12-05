@@ -23,13 +23,14 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSession } from 'next-auth/react';
-import { ChevronLeft, ChevronRight, Download, Printer, Search } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, Printer } from 'lucide-react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { FilterChip } from '@/components/ui/filter-chip';
 import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/sonner';
 import { RakusukeNote } from '@/components/brand/Rakusuke';
@@ -487,10 +488,26 @@ export function VisitHistoryTab() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* 探す欄は左端・患者様は右の選択 1 つで選ぶ (PO 12/5)。 */}
+            <SearchInput
+              size="sm"
+              // 待ちと 2 文字の決まりは上の text の effect が持つので、ここではすぐ流す。
+              debounceMs={0}
+              aria-label="打刻履歴を検索"
+              placeholder="看護師名で探す"
+              // BE の `q` は 100 字まで（超えると 422 で一覧ごと読めなくなる）。
+              maxLength={SEARCH_MAX_LEN}
+              value={text}
+              onChange={setText}
+              className="max-w-xs"
+            />
+
             <PatientCombobox
               value={filter.patientId}
               onChange={(id) => patch({ patientId: id })}
               includeInactive
+              clearable
+              clearLabel="患者: すべて"
               placeholder="患者: すべて"
               className="h-8 w-56 text-[13px]"
             />
@@ -539,23 +556,6 @@ export function VisitHistoryTab() {
                 </option>
               ))}
             </select>
-
-            <div className="relative min-w-[220px] flex-1">
-              <Search
-                aria-hidden="true"
-                className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted"
-              />
-              <Input
-                type="search"
-                aria-label="打刻履歴を検索"
-                placeholder="患者名・看護師名で検索"
-                className="h-8 pl-8 text-[13px]"
-                // BE の `q` は 100 字まで（超えると 422 で一覧ごと読めなくなる）。
-                maxLength={SEARCH_MAX_LEN}
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-              />
-            </div>
 
             {/* 並び */}
             <div role="group" aria-label="並び" className={segCls}>

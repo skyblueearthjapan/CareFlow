@@ -1242,10 +1242,13 @@ async def test_list_filters_by_office_id(client, db, audio_dir, staff_user, admi
 
 
 @pytest.mark.asyncio
-async def test_list_q_matches_patient_staff_summary_and_transcript(
+async def test_list_q_matches_staff_summary_and_transcript_not_patient(
     client, db, audio_dir, staff_user, admin_user
 ) -> None:
-    """q は 患者名 / スタッフ名 / summary_text / transcript の部分一致 (ilike)."""
+    """q は スタッフ名 / summary_text / transcript の部分一致 (ilike)。
+
+    患者様は画面の患者の選択 (patient_id) で選ぶので、患者名には当てない (PO 2026-12-05)。
+    """
     staff, user = staff_user  # name = "録音 花子"
     patient = await _make_patient(db, "VR-Q")  # name = "利用者VR-Q"
     visit = await _make_visit(db, patient.id, staff.id)
@@ -1264,8 +1267,14 @@ async def test_list_q_matches_patient_staff_summary_and_transcript(
         assert body["total"] == len(body["items"])
         return sorted(i["id"] for i in body["items"])
 
-    # 患者名 → 紐付いた 1 件だけ。
-    assert await _ids(admin_user, "利用者VR-Q") == [linked["id"]]
+    # 患者名には当てない (患者様は patient_id で選ぶ)。
+    assert await _ids(admin_user, "利用者VR-Q") == []
+    res = await client.get(
+        "/api/v1/visit-recordings",
+        headers=_bearer(admin_user),
+        params={"patient_id": str(patient.id)},
+    )
+    assert [i["id"] for i in res.json()["items"]] == [linked["id"]]
     # スタッフ名 → 録音者が同じなので 2 件とも。
     assert await _ids(admin_user, "花子") == sorted([linked["id"], unlinked["id"]])
     # 要約 / 文字起こし。

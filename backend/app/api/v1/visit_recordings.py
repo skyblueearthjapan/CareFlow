@@ -702,8 +702,9 @@ async def list_visit_recordings(
     if to is not None:
         conditions.append(VisitRecording.recorded_at < _jst_day_start_utc(to + timedelta(days=1)))
     if q:
-        # 画面の検索窓は 1 本しか無いので、人が打ちそうな 4 つを同時に見る:
-        # 患者名・スタッフ名・要約・文字起こし全文。名前は別テーブルなので
+        # 検索窓は スタッフ名・要約・文字起こし全文 を同時に見る。患者様は画面の
+        # 患者の選択 (``patient_id``) 1 つで選ぶので、患者名には当てない (PO 2026-12-05・
+        # search-ui-unify-design-2026-12-05 §2-5)。スタッフ名は別テーブルなので
         # join ではなく ``IN (subquery)`` にする — join を足すと ``total`` の
         # count で行が増える (1 録音が複数行に化ける) 事故が起きる。
         pattern = f"%{q}%"
@@ -711,9 +712,6 @@ async def list_visit_recordings(
             or_(
                 VisitRecording.summary_text.ilike(pattern),
                 VisitRecording.transcript.ilike(pattern),
-                VisitRecording.patient_id.in_(
-                    select(Patient.id).where(Patient.name.ilike(pattern))
-                ),
                 VisitRecording.staff_id.in_(select(Staff.id).where(Staff.name.ilike(pattern))),
             )
         )

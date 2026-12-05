@@ -10,9 +10,7 @@
  */
 
 import * as React from 'react';
-import { Search } from 'lucide-react';
-
-import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { PatientCombobox } from '@/components/master/PatientCombobox';
 import { RECORD_STATUS_OPTIONS } from '@/components/records/recordFormat';
 import { useOffices } from '@/lib/queries/offices';
@@ -185,6 +183,19 @@ export function RecordsFilterBar({
   return (
     <div className="space-y-2" data-testid="records-filter-bar">
       <div className="flex flex-wrap items-center gap-2">
+        {/* 検索 (左端・PO 12/5)。患者様は下の選択 1 つで選ぶので、患者名には当てない。 */}
+        <SearchInput
+          size="sm"
+          // 待ちと 2 文字の決まりは上の text の effect が持つので、ここではすぐ流す。
+          debounceMs={0}
+          aria-label="訪問記録を検索"
+          placeholder="要約・スタッフ名で探す"
+          maxLength={SEARCH_MAX_LEN}
+          value={text}
+          onChange={(v) => setText(v.slice(0, SEARCH_MAX_LEN))}
+          className="max-w-sm"
+        />
+
         {/* 期間タブ */}
         <div
           role="tablist"
@@ -210,23 +221,6 @@ export function RecordsFilterBar({
             </button>
           ))}
         </div>
-
-        {/* 検索 */}
-        <div className="relative min-w-[220px] flex-1">
-          <Search
-            aria-hidden="true"
-            className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted"
-          />
-          <Input
-            type="search"
-            aria-label="訪問記録を検索"
-            placeholder="要約・患者名・スタッフ名で検索"
-            className="h-8 pl-8 text-[13px]"
-            maxLength={SEARCH_MAX_LEN}
-            value={text}
-            onChange={(e) => setText(e.target.value.slice(0, SEARCH_MAX_LEN))}
-          />
-        </div>
       </div>
 
       {tooShort && (
@@ -240,6 +234,8 @@ export function RecordsFilterBar({
           value={value.patientId}
           onChange={(id) => patch({ patientId: id })}
           includeInactive
+          clearable
+          clearLabel="患者: すべて"
           placeholder="患者: すべて"
           className="h-8 w-56 text-[13px]"
         />

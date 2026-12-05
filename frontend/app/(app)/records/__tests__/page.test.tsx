@@ -231,6 +231,16 @@ describe('RecordsPage — 音声記録タブ', () => {
     expect(screen.queryByTestId('records-search-hint')).not.toBeInTheDocument();
   });
 
+  it('患者様を選ぶ部品は 1 つ・探す欄は左端で患者名を勧めない (PO 12/5)', () => {
+    render(<RecordsPage />);
+    expect(screen.getAllByText('患者: すべて')).toHaveLength(1);
+    const box = screen.getByLabelText('訪問記録を検索') as HTMLInputElement;
+    expect(box.placeholder).toBe('要約・スタッフ名で探す');
+    const bar = screen.getByTestId('records-filter-bar');
+    // 1 段目の先頭が探す欄 (期間タブより前)。
+    expect(bar.firstElementChild?.firstElementChild?.contains(box)).toBe(true);
+  });
+
   it('検索欄は 100 文字で切る (M-1)', () => {
     render(<RecordsPage />);
     const box = screen.getByLabelText('訪問記録を検索') as HTMLInputElement;
