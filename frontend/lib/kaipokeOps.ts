@@ -66,6 +66,7 @@ export const INBOUND_HISTORY_OP_LABELS: Readonly<Record<string, string>> = {
   'smart-apply': '取り込み',
   'replace-inbound': '入れ替えて取り込み',
   'apply-inbound': '取り込み（変わった分）',
+  'apply-events': 'イベントの取り込み',
 };
 
 /** 連携結果レポートを出せる op (実書込の 6 op)。 */
@@ -98,14 +99,6 @@ export function opLabel(
 ): string | null {
   if (!op) return null;
   return overrides?.[op] ?? KAIPOKE_OP_LABELS[op] ?? op;
-}
-
-/** ジョブの表示ラベル。op が無ければ null (呼び出し側で job_type にフォールバック)。 */
-export function jobOpLabel(
-  job: KaipokeJobLike | null | undefined,
-  overrides?: Readonly<Record<string, string>>,
-): string | null {
-  return opLabel(jobOp(job), overrides);
 }
 
 /** 予実比較 (月) の op。レポートは専用エンドポイント (…/plan-actual-report) を持つため

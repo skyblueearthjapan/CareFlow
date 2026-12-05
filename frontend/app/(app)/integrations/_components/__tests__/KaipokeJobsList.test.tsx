@@ -40,11 +40,46 @@ function job(over: Record<string, unknown>) {
   };
 }
 
+const USERS = {
+  items: [
+    {
+      id: '00000000-0000-4000-8000-0000000000u1',
+      display_name: '事務A',
+      username: 'jimu-a',
+      role: 'admin',
+    },
+  ],
+  total: 1,
+  limit: 500,
+  offset: 0,
+};
+
+/** 記録の一覧と、押した人の名前の一覧を、道で分けて返す。 */
+function serve(jobs: unknown) {
+  fetcherMock.mockImplementation((url: string) =>
+    Promise.resolve(String(url).startsWith('/api/v1/admin/users') ? USERS : jobs),
+  );
+}
+
+function item(over: Record<string, unknown>) {
+  return {
+    id: `00000000-0000-4000-8000-0000000001${String(over.seq ?? 0).padStart(2, '0')}`,
+    job_id: '00000000-0000-4000-8000-000000000001',
+    seq: 1,
+    status: 'success',
+    content: {},
+    error_msg: null,
+    created_at: '2026-12-04T00:00:00Z',
+    updated_at: '2026-12-04T00:00:00Z',
+    ...over,
+  };
+}
+
 describe('KaipokeJobsList — 最近やったことの記録', () => {
   beforeEach(() => fetcherMock.mockReset());
 
   it('ふつうの言葉で出し、完了 × 対象の行だけ A4 を出す・登録のボタンと英語の状態は出さない', async () => {
-    fetcherMock.mockResolvedValue({
+    serve({
       items: [
         job({
           id: '00000000-0000-4000-8000-00000000000a',
@@ -71,13 +106,21 @@ describe('KaipokeJobsList — 最近やったことの記録', () => {
 
     render(wrap(<KaipokeJobsList />));
 
-    expect(await screen.findByText('⇧ カイポケへ送る')).toBeInTheDocument();
+    expect(await screen.findAllByText('⇧ カイポケへ送る')).not.toHaveLength(0);
     expect(screen.getByText('⇩ カイポケから取り込む')).toBeInTheDocument();
     expect(screen.getByText('カイポケを読んで確かめる（取り込む前）')).toBeInTheDocument();
     expect(screen.getByText('カイポケを読む')).toBeInTheDocument();
     expect(screen.getByText('済み 172 件・失敗 2 件')).toBeInTheDocument();
     expect(screen.getByText('動いています')).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: 'やったこと' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: '押した人' })).toBeInTheDocument();
+    // どの週の操作か
+    expect(screen.getAllByText('（8/31 の週）').length).toBeGreaterThan(0);
+    // ［詳しく］で 1 回の操作の詳しい記録へ
+    expect(screen.getAllByRole('link', { name: '詳しく' })[0]).toHaveAttribute(
+      'href',
+      '/integrations/kaipoke/00000000-0000-4000-8000-00000000000a',
+    );
 
     await waitFor(() => expect(screen.getAllByTestId('sync-report-button')).toHaveLength(1));
     expect(screen.getByTestId('sync-report-button')).toHaveTextContent('A4');
@@ -91,7 +134,7 @@ describe('KaipokeJobsList — 最近やったことの記録', () => {
   });
 
   it('失敗した対象の行にも A4 を出し、20 件より多ければ［もっと見る］', async () => {
-    fetcherMock.mockResolvedValue({
+    serve({
       items: [job({ status: 'failed', params: { op: 'events-outbound' } })],
       total: 30,
       limit: 20,
@@ -102,5 +145,89 @@ describe('KaipokeJobsList — 最近やったことの記録', () => {
     expect(screen.getByText('⇧ イベントをカイポケへ送る')).toBeInTheDocument();
     expect(screen.getByText('失敗')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'もっと見る' })).toBeInTheDocument();
+    // 行の結果が無い失敗は、記録の理由を 1 行で出す (英語の理由は［詳しく］へ)
+    expect(screen.getByTestId('record-problems')).toHaveTextContent(
+      '失敗の理由：理由は［詳しく］で見られます。',
+    );
+  });
+
+  it('押した人の名前と、月の操作は月を出す', async () => {
+    serve({
+      items: [
+        job({
+          params: { op: 'expand', month: '2027-01' },
+          job_type: 'fetch',
+          created_by_user_id: '00000000-0000-4000-8000-0000000000u1',
+        }),
+      ],
+      total: 1,
+      limit: 20,
+      offset: 0,
+    });
+    render(wrap(<KaipokeJobsList />));
+    expect(await screen.findByText('（1月）')).toBeInTheDocument();
+    expect(await screen.findByText('事務A')).toBeInTheDocument();
+  });
+
+  it('うまくいかなかった行を理由つきで出し、書けたか分からない行は失敗と分けて「結果不明（要目視）」にする', async () => {
+    serve({
+      items: [
+        job({
+          items: [
+            item({ seq: 1, status: 'success' }),
+            item({
+              seq: 2,
+              status: 'failed',
+              content: {
+                date: '2026-12-08',
+                start: '09:00',
+                user_name: '山田花子',
+                reason: 'user_not_found',
+              },
+              error_msg: 'カイポケに利用者が見つからない（氏名表記の違い等）',
+            }),
+            item({
+              seq: 3,
+              status: 'unknown',
+              content: {
+                date: '2026-12-09',
+                start: '10:30',
+                user_name: '佐藤一郎',
+                reason: 'verify_failed',
+              },
+            }),
+            item({
+              seq: 4,
+              status: 'skipped',
+              content: { date: '2026-12-05', user_name: '鈴木', reason: 'past' },
+            }),
+            item({
+              seq: 5,
+              status: 'failed',
+              content: { reason: 'no_rpa_result' },
+              error_msg: 'RPA から結果が返らなかった（要目視）',
+            }),
+          ],
+        }),
+      ],
+      total: 1,
+      limit: 20,
+      offset: 0,
+    });
+    render(wrap(<KaipokeJobsList />));
+    expect(
+      await screen.findByText('済み 1 件・失敗 2 件・結果不明 1 件（要目視）・飛ばした 1 件'),
+    ).toBeInTheDocument();
+    const problems = screen.getByTestId('record-problems');
+    const lines = within(problems).getAllByRole('listitem');
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toHaveTextContent(
+      '失敗12/8 09:00 山田花子 様カイポケで利用者の名前が見つかりません',
+    );
+    expect(lines[1]).toHaveTextContent('結果不明（要目視）12/9 10:30 佐藤一郎 様');
+    expect(lines[1]).not.toHaveTextContent('失敗');
+    expect(lines[2]).toHaveTextContent('飛ばした12/5 鈴木 様今日と過ぎた日なので、送っていません');
+    expect(problems).toHaveTextContent('ほかに 1 行あります。［詳しく］で全部を見られます。');
+    expect(problems.textContent).not.toMatch(/RPA/);
   });
 });

@@ -10,7 +10,6 @@ import {
   isReportableJob,
   jobMonth,
   jobOp,
-  jobOpLabel,
   opLabel,
   recordOpLabel,
 } from '../kaipokeOps';
@@ -24,18 +23,21 @@ describe('kaipokeOps', () => {
     expect(jobOp(null)).toBeNull();
   });
 
-  it('jobOpLabel は辞書のラベル・未知の op は op 名・op 無しは null', () => {
-    expect(jobOpLabel({ params: { op: 'apply' } })).toBe('訪問をカイポケへ送信');
-    expect(jobOpLabel({ params: { op: 'smart-apply' } })).toBe('カイポケから取込（自動判別）');
-    expect(jobOpLabel({ params: { op: 'unknown-op' } })).toBe('unknown-op');
-    expect(jobOpLabel({ job_type: 'push', params: {} })).toBeNull();
+  it('opLabel は辞書のラベル・未知の op は op 名・op 無しは null', () => {
+    expect(opLabel('apply')).toBe('訪問をカイポケへ送信');
+    expect(opLabel('smart-apply')).toBe('カイポケから取込（自動判別）');
+    expect(opLabel('unknown-op')).toBe('unknown-op');
+    expect(opLabel(undefined)).toBeNull();
   });
 
   it('画面ごとの override が正典より優先され、正典は override の影響を受けない', () => {
     expect(opLabel('smart-apply', INBOUND_HISTORY_OP_LABELS)).toBe('取り込み');
     expect(opLabel('replace-inbound', INBOUND_HISTORY_OP_LABELS)).toBe('入れ替えて取り込み');
     expect(opLabel('apply-inbound', INBOUND_HISTORY_OP_LABELS)).toBe('取り込み（変わった分）');
-    expect(opLabel('apply-events', INBOUND_HISTORY_OP_LABELS)).toBe('イベントを取込');
+    expect(opLabel('apply-events', INBOUND_HISTORY_OP_LABELS)).toBe('イベントの取り込み');
+    for (const label of Object.values(INBOUND_HISTORY_OP_LABELS)) {
+      expect(label).not.toMatch(/取込|反映|置換/);
+    }
     expect(opLabel('smart-apply')).toBe('カイポケから取込（自動判別）');
     expect(opLabel(null)).toBeNull();
   });
@@ -74,7 +76,7 @@ describe('kaipokeOps', () => {
   });
 
   it('予実比較のラベルは正典「予実比較（月）」・最近やったことは「予定と実績を見比べる」', () => {
-    expect(jobOpLabel({ params: { op: PLAN_ACTUAL_OP } })).toBe('予実比較（月）');
+    expect(opLabel(jobOp({ params: { op: PLAN_ACTUAL_OP } }))).toBe('予実比較（月）');
     expect(recordOpLabel({ params: { op: PLAN_ACTUAL_OP } })).toBe('予定と実績を見比べる');
   });
 

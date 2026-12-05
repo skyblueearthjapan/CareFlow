@@ -19,12 +19,16 @@ export const KAIPOKE_JOB_STATUSES = [
   'failed',
   'cancelled',
 ] as const;
+// 連携結果レポートの明細 (backend sync_report_items) は outcome をそのまま status に入れる
+// (success / failed / skipped / unknown = 書けたか分からない・要目視 / pending)。
 export const KAIPOKE_JOB_ITEM_STATUSES = [
   'pending',
   'running',
   'completed',
+  'success',
   'failed',
   'skipped',
+  'unknown',
 ] as const;
 
 export const KaipokeJobTypeSchema = z.enum(KAIPOKE_JOB_TYPES);
@@ -114,8 +118,6 @@ export const LiveSnapshotSchema = z.object({
   success: z.number().int().nullable().optional(),
   failed: z.number().int().nullable().optional(),
   skipped: z.number().int().nullable().optional(),
-  logs: z.array(z.string()).default([]),
-  monitorUrl: z.string().nullable().optional(),
   latestJob: KaipokeJobReadSchema.nullable().optional(),
   error: z.string().nullable().optional(),
 });

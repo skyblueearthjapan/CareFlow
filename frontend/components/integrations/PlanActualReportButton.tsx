@@ -44,7 +44,7 @@ export function planActualReportErrorMessage(e: unknown, month: string): string 
       `${monthLabel(month)}の実績データがまだありません。先に「実績を取得して比較」を実行してください`
     );
   }
-  if (e instanceof ApiError && e.status === 403) return '管理者のみ開けます';
+  if (e instanceof ApiError && e.status === 403) return '管理者だけが開けます';
   return e instanceof Error ? e.message : '不明なエラー';
 }
 
