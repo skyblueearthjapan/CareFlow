@@ -425,22 +425,42 @@ export function excludeCoveredDroppables(
 }
 
 /**
- * 盤面の `DndContext` の当たり判定。既定 (`rectIntersection`) の前に、上に残す見出しに
- * 隠れたセルを外す (`excludeCoveredDroppables`)。見出しが画面に無いときは既定のまま。
+ * 見出しの箱の探索と位置の読み取りは、1 フレームに 1 回だけにする (ポインタの動きは
+ * 1 フレームに何度も来るため)。次のフレームで捨てる。箱が外れたら (`isConnected`) 読み直す。
  */
-export const coverAwareCollisionDetection: CollisionDetection = (args) => {
-  if (typeof document === 'undefined') return rectIntersection(args);
+let coverCache: { els: HTMLElement[]; covers: DndCover[] } | null = null;
+
+function readDndCovers(): DndCover[] {
+  if (coverCache && coverCache.els.every((el) => el.isConnected)) return coverCache.covers;
+  const els = Array.from(document.querySelectorAll<HTMLElement>(`[${DND_COVER_ATTR}]`));
   const covers: DndCover[] = [];
-  document.querySelectorAll<HTMLElement>(`[${DND_COVER_ATTR}]`).forEach((el) => {
+  for (const el of els) {
     const r = el.getBoundingClientRect();
     // 印刷中や display:none で大きさが無いときは隠していない。
-    if (r.width <= 0 || r.height <= 0) return;
+    if (r.width <= 0 || r.height <= 0) continue;
     const root = el.parentElement;
     covers.push({
       rect: r,
       owns: (node) => !!node && !!root && root.contains(node) && !el.contains(node),
     });
-  });
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    const entry = { els, covers };
+    coverCache = entry;
+    requestAnimationFrame(() => {
+      if (coverCache === entry) coverCache = null;
+    });
+  }
+  return covers;
+}
+
+/**
+ * 盤面の `DndContext` の当たり判定。既定 (`rectIntersection`) の前に、上に残す見出しに
+ * 隠れたセルを外す (`excludeCoveredDroppables`)。見出しが画面に無いときは既定のまま。
+ */
+export const coverAwareCollisionDetection: CollisionDetection = (args) => {
+  if (typeof document === 'undefined') return rectIntersection(args);
+  const covers = readDndCovers();
   if (covers.length === 0) return rectIntersection(args);
   const { containers, rects } = excludeCoveredDroppables(
     args.droppableContainers,

@@ -2,7 +2,7 @@
  * 上に残す見出しに隠れたセルへ落とさない当たり判定 (2026-12-05)。
  * `excludeCoveredDroppables` は純粋関数なので、DOM を使わずに位置だけで確かめる。
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ClientRect, DroppableContainer } from '@dnd-kit/core';
 
 import {
@@ -165,6 +165,43 @@ describe('coverAwareCollisionDetection (盤面の DndContext の当たり判定)
   it('見出しが画面に無いときは既定の当たり判定のまま', () => {
     const a = args(rect(0, 90, 176, 80), rect(20, 95, 120, 40), { x: 60, y: 120 });
     a.c.node.current = document.createElement('td');
+    expect(coverAwareCollisionDetection(a as never).map((x) => x.id)).toEqual(['sw-cell:a:0']);
+  });
+
+  it('見出しの箱は 1 フレームに 1 回だけ探して測り、次のフレームで読み直す', async () => {
+    // 前の試験の読み取りが残らないよう、1 フレーム待つ。
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    const { root, cell } = setup();
+    const head = root.firstElementChild as HTMLElement;
+    const measure = vi.fn(() => rect(0, 100, 800, 40) as DOMRect);
+    head.getBoundingClientRect = measure;
+    const qsa = vi.spyOn(document, 'querySelectorAll');
+    try {
+      const a = args(rect(0, 90, 176, 80), rect(20, 95, 120, 40), { x: 60, y: 120 });
+      a.c.node.current = cell;
+      expect(coverAwareCollisionDetection(a as never)).toEqual([]);
+      expect(coverAwareCollisionDetection(a as never)).toEqual([]);
+      expect(qsa).toHaveBeenCalledTimes(1);
+      expect(measure).toHaveBeenCalledTimes(1);
+      await new Promise((r) => requestAnimationFrame(() => r(null)));
+      // 次のフレームでは新しい位置を読む (見出しが下へ動いた = セルは見えている)。
+      measure.mockImplementation(() => rect(0, 0, 800, 40) as DOMRect);
+      expect(coverAwareCollisionDetection(a as never).map((x) => x.id)).toEqual(['sw-cell:a:0']);
+      expect(measure).toHaveBeenCalledTimes(2);
+    } finally {
+      qsa.mockRestore();
+      root.remove();
+    }
+  });
+
+  it('同じフレームでも見出しの箱が外れたら読み直す', async () => {
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    const first = setup();
+    const a = args(rect(0, 90, 176, 80), rect(20, 95, 120, 40), { x: 60, y: 120 });
+    a.c.node.current = first.cell;
+    expect(coverAwareCollisionDetection(a as never)).toEqual([]);
+    first.root.remove();
+    // 見出しが無くなった = 既定の当たり判定に戻る。
     expect(coverAwareCollisionDetection(a as never).map((x) => x.id)).toEqual(['sw-cell:a:0']);
   });
 });
