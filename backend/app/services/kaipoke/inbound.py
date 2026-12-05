@@ -396,6 +396,13 @@ async def _replace_assignments(db: AsyncSession, visit: Visit, staff_ids: list[u
 
 @dataclass
 class InboundItemResult:
+    """取り込み 1 行の結果。
+
+    ``visit_id`` は失敗 (``failed``)・見送り (``skipped``) でも埋まることがある
+    (どの訪問について失敗したかを示すため)。基準を進めるなどで使う側は、必ず
+    ``outcome`` を見てから番号を使うこと (``visit_id`` があるだけで「動かした」とは限らない)。
+    """
+
     item_id: str
     action: str
     outcome: str  # cancelled / updated / added / skipped / failed
@@ -413,6 +420,10 @@ class InboundItemResult:
     # 動かした先の訪問の番号 (日の変更で日付が変わったときだけ)。今の日の変更は同じ行の
     # 日付を書き換えるので、``visit_id`` と同じ番号になる (動かした先の日の基準を引く鍵)。
     moved_visit_id: str = ""
+    # 2 名訪問 (同じ visit_group) で、この行と一緒に取消・時刻・日付・担当の変更をした
+    # 相方の訪問の番号 (``visit_id`` 自身は含めない)。相方の基準も同じく進めるための鍵。
+    # dry_run では予定される番号。
+    partner_visit_ids: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1142,6 +1153,7 @@ async def apply_inbound_items(
             reason: str = "",
             visit_id: uuid.UUID | None = None,
             moved_visit_id: uuid.UUID | None = None,
+            partner_visit_ids: list[uuid.UUID] | None = None,
             _item=item,
             _pname=patient_name,
         ) -> None:
@@ -1156,6 +1168,7 @@ async def apply_inbound_items(
                     reason=reason,
                     visit_id=str(visit_id) if visit_id is not None else "",
                     moved_visit_id=str(moved_visit_id) if moved_visit_id is not None else "",
+                    partner_visit_ids=[str(pid) for pid in partner_visit_ids or []],
                 )
             )
             if outcome == "cancelled":
@@ -1674,6 +1687,7 @@ async def apply_inbound_items(
                 f"{target_date.month}/{target_date.day} {before.get('start_time') or ''} をキャンセル",
                 target_date,
                 visit_id=visit.id,
+                partner_visit_ids=[v.id for v in partners if v.id != visit.id],
             )
             continue
 
@@ -2193,6 +2207,8 @@ async def apply_inbound_items(
             target_date,
             visit_id=visit.id,
             moved_visit_id=visit.id if date_changed else None,
+            # 相方にも同じ時刻・日付・担当の変更を当てた (上の ``for v in partners``)。
+            partner_visit_ids=[v.id for v in partners if v.id != visit.id],
         )
 
     # 最後の循環グループを確定 (または巻き戻し) する。

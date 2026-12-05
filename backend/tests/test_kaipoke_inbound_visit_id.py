@@ -8,11 +8,13 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import date, time
 
 import pytest
 from sqlalchemy import select
 
+from app.models.patient import Patient
 from app.models.staff import Staff
 from app.models.visit import Visit
 from app.schemas.integrations import InboundItemResultRead
@@ -247,3 +249,98 @@ async def test_result_dict_round_trips_to_read_schema(db) -> None:
     read = InboundItemResultRead(**row)
     assert read.moved_visit_id == str(seeded["tue"].id)
     assert read.model_dump(by_alias=True)["visitId"] == str(seeded["tue"].id)
+
+
+async def _group_with_partner(db, seeded, visit: Visit) -> Visit:
+    """``visit`` に同じ visit_group の相方 (同じ建物の別の患者様・同じ時刻) を付ける。"""
+    other = Patient(
+        code="PT-INB-PARTNER",
+        name="相方　花子",
+        status="active",
+        insurance="medical",
+        primary_office_id=seeded["office"].id,
+    )
+    db.add(other)
+    await db.flush()
+    group_id = uuid.uuid4()
+    visit.visit_group_id = group_id
+    partner = Visit(
+        patient_id=other.id,
+        visit_date=visit.visit_date,
+        start_time=visit.start_time,
+        end_time=visit.end_time,
+        type="regular",
+        status="planned",
+        source="auto",
+        required_staff_count=1,
+        primary_staff_id=seeded["staff"].id,
+        visit_group_id=group_id,
+    )
+    db.add(partner)
+    await db.commit()
+    await db.refresh(partner)
+    return partner
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_cancel_returns_partner_visit_ids(db, dry_run: bool) -> None:
+    """2 名訪問の取消は相方も取り消すので、相方の番号も返す (相方の基準も進めるため)。"""
+    seeded = await _seed_week(db)
+    wed = seeded["wed"]
+    partner = await _group_with_partner(db, seeded, wed)
+    items = await _sheet_items(db, [_delete_spec(seeded, wed, "11:00", "11:35")])
+
+    (r,) = (await _run(db, items, dry_run=dry_run)).results
+
+    assert r.outcome == "cancelled"
+    assert r.visit_id == str(wed.id)
+    assert r.partner_visit_ids == [str(partner.id)]
+    if not dry_run:
+        await db.flush()
+        await db.refresh(partner)
+        assert partner.status == "cancelled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_time_change_returns_partner_visit_ids(db, dry_run: bool) -> None:
+    seeded = await _seed_week(db)
+    tue = seeded["tue"]
+    partner = await _group_with_partner(db, seeded, tue)
+    items = await _sheet_items(
+        db, [_edit_spec(seeded, tue, _side(7, "10:00", "10:35"), _side(7, "14:00", "14:35"))]
+    )
+
+    (r,) = (await _run(db, items, dry_run=dry_run)).results
+
+    assert r.outcome == "updated", r.detail
+    assert r.visit_id == str(tue.id)
+    assert r.partner_visit_ids == [str(partner.id)]
+    if not dry_run:
+        await db.flush()
+        await db.refresh(partner)
+        assert partner.start_time == time(14, 0)
+
+
+@pytest.mark.asyncio
+async def test_single_visit_has_no_partner_visit_ids(db) -> None:
+    seeded = await _seed_week(db)
+    items = await _sheet_items(db, [_delete_spec(seeded, seeded["wed"], "11:00", "11:35")])
+
+    (r,) = (await _run(db, items, dry_run=True)).results
+
+    assert r.partner_visit_ids == []
+
+
+@pytest.mark.asyncio
+async def test_partner_visit_ids_round_trip_to_read_schema(db) -> None:
+    seeded = await _seed_week(db)
+    wed = seeded["wed"]
+    partner = await _group_with_partner(db, seeded, wed)
+    items = await _sheet_items(db, [_delete_spec(seeded, wed, "11:00", "11:35")])
+
+    (row,) = (await _run(db, items, dry_run=True)).as_dict()["results"]
+
+    read = InboundItemResultRead(**row)
+    assert read.model_dump(by_alias=True)["partnerVisitIds"] == [str(partner.id)]
