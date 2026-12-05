@@ -1092,9 +1092,10 @@ describe('StaffWeekBoard — 日付の見出しを上に残す (2026-12-05)', ()
     expect(box.contains(head)).toBe(true);
     expect(within(head).getByText('職員氏名')).toBeInTheDocument();
     expect(within(head).getByText('7/20（月）')).toBeInTheDocument();
-    expect(within(head).getAllByRole('columnheader')).toHaveLength(7);
+    // 見える見出しは読み上げない (本体の見えない thead が受け持つ)。
+    expect(head.getAttribute('aria-hidden')).toBe('true');
+    expect(within(head).getAllByRole('columnheader', { hidden: true })).toHaveLength(7);
     const body = screen.getByTestId('staff-week-board').querySelector('table[data-layout]')!;
-    expect(body.querySelector('thead')).toBeNull();
     expect(box.contains(body)).toBe(false);
     // 列の最小幅は本体のセルで持つ (今と同じ幅)。
     expect(screen.getByTestId(`staff-week-cell-${STAFF_1}-0`).className).toContain('min-w-[11rem]');
@@ -1209,7 +1210,12 @@ describe('StaffWeekBoard — 日付の見出しを上に残す (2026-12-05)', ()
       />,
     );
     const head = screen.getByTestId('staff-week-head');
-    expect(within(head).getAllByRole('columnheader')).toHaveLength(2);
+    expect(within(head).getAllByRole('columnheader', { hidden: true })).toHaveLength(2);
+    // 読み上げ用の本体の見出しには、日付と件数が入る。
+    const bodyTable = screen.getByTestId('staff-week-board').querySelector('table[data-layout]')!;
+    expect(within(bodyTable as HTMLElement).getAllByRole('columnheader')[1]).toHaveAccessibleName(
+      /^7\/20（月） 訪問 \d+件 \/ 出勤 \d+人$/,
+    );
     expect(head).toContainElement(screen.getByTestId('staff-week-day-summary-0'));
     // 測れないとき (jsdom) は本体と同じ形 (氏名 200px・残りはその日) で描く。
     expect(head.className).toContain('w-full');
@@ -1218,5 +1224,99 @@ describe('StaffWeekBoard — 日付の見出しを上に残す (2026-12-05)', ()
     expect(screen.getByTestId(`staff-week-cell-${STAFF_1}-0`).className).not.toContain(
       'min-w-[11rem]',
     );
+  });
+
+  it('本体のセルは読み上げ用の見えない見出し (列見出し) を持つ', () => {
+    renderBoard();
+    const body = screen
+      .getByTestId('staff-week-board')
+      .querySelector('table[data-layout]') as HTMLTableElement;
+    const ths = within(body).getAllByRole('columnheader');
+    expect(ths.map((th) => th.getAttribute('aria-label'))).toEqual([
+      '職員氏名',
+      '7/20（月）',
+      '7/21（火）',
+      '7/22（水）',
+      '7/23（木）',
+      '7/24（金）',
+      '7/25（土）',
+    ]);
+    for (const th of ths) {
+      expect(th.getAttribute('scope')).toBe('col');
+      // 見えない (高さ・余白・線が 0・文字を持たない) ので列の幅に効かない。
+      expect(th.className).toContain('h-0');
+      expect(th.className).toContain('p-0');
+      expect(th.className).toContain('border-0');
+      expect(th.textContent).toBe('');
+    }
+    // 各行のセルの数 = 列見出しの数 (どのセルにも列見出しがある)。
+    const row = screen.getByTestId(`staff-week-row-${STAFF_1}`) as HTMLTableRowElement;
+    expect(row.cells).toHaveLength(ths.length);
+    expect(body.tHead!.rows[0].cells[1]).toBe(ths[1]);
+  });
+
+  it('見出しの文字が列より長いときは、本体の列をその幅まで広げる (見出しの表は本体を測る)', () => {
+    // 2 列目 (月曜) の見出しの文字だけ 260px 要る。ほかは 0 (= 当てない)。
+    const spy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.headLabel != null && this.textContent?.startsWith('7/20')) {
+          return { left: 0, right: 260, width: 260, top: 0, bottom: 0, height: 0 } as DOMRect;
+        }
+        return { left: 0, right: 0, width: 0, top: 0, bottom: 0, height: 0 } as DOMRect;
+      });
+    try {
+      renderBoard();
+      const body = screen
+        .getByTestId('staff-week-board')
+        .querySelector('table[data-layout]') as HTMLTableElement;
+      const ths = Array.from(body.tHead!.rows[0].cells);
+      expect(ths[1].style.minWidth).toBe('260px');
+      expect(ths[0].style.minWidth).toBe('');
+      expect(ths[2].style.minWidth).toBe('');
+      // 本体のセルの最小幅 (11rem) はそのまま。列は max(中身, 見出し) になる。
+      expect(screen.getByTestId(`staff-week-cell-${STAFF_1}-0`).className).toContain(
+        'min-w-[11rem]',
+      );
+      // 見える見出しの文字は折り返さない箱で測る。
+      const label = screen.getByTestId('staff-week-head').querySelector('[data-head-label]')!;
+      expect(label.className).toContain('whitespace-nowrap');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('1 日だけのとき、見出しの文字が長ければ氏名の列 (200px) と表の最小幅を広げる', () => {
+    const spy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.headLabel != null) {
+          const w = this.textContent === '職員氏名' ? 230 : 400;
+          return { left: 0, right: w, width: w, top: 0, bottom: 0, height: 0 } as DOMRect;
+        }
+        return { left: 0, right: 0, width: 0, top: 0, bottom: 0, height: 0 } as DOMRect;
+      });
+    try {
+      render(
+        <StaffWeekBoard
+          templates={templates}
+          officeNameById={new Map([[OFFICE_ID, '稲毛']])}
+          visits={visits}
+          assignedStaffByTemplateWeekday={assigned}
+          staffMap={staffMap}
+          staffEventsByStaff={events}
+          weekStart={WEEK_START}
+          onPatientClick={vi.fn()}
+          onlyWeekday={0}
+        />,
+      );
+      expect(screen.getByTestId('staff-week-col-name').style.width).toBe('230px');
+      const body = screen
+        .getByTestId('staff-week-board')
+        .querySelector('table[data-layout]') as HTMLTableElement;
+      expect(body.style.minWidth).toBe('630px');
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

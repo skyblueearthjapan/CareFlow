@@ -207,6 +207,13 @@ export interface StaffWeekBoardProps {
 /** 1 日だけを出すときの氏名の列の幅 (px)。 */
 const DAY_NAME_COL_PX = 200;
 
+/** 測った幅の並びが同じか (同じなら state を変えず、描画を繰り返さない)。 */
+function sameWidths(a: number[] | null, b: number[] | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((w, i) => w === b[i]);
+}
+
 /** 「（担当なし）」行のキー (courseDnd の単一ソース)。 */
 const UNASSIGNED_KEY = UNASSIGNED_ROW_KEY;
 
@@ -505,11 +512,38 @@ export function StaffWeekBoard({
   // 縦線が 1px 未満もずれないよう、2 つの表はどちらも border-separate (間 0) にし、
   // 線はセルの右と下にだけ引く (border-collapse は線を隣のセルと分け合うため、
   // 表ごとに幅の配分が変わる)。幅は小数のまま当てる (丸めない)。
+  //
+  // 見出しの文字が列より長いとき: 文字は折り返さない箱 (data-head-label) で測り (列の幅に
+  // 左右されない)、要る幅を本体の見えない見出し (thead の th の min-width・1 日だけのときは
+  // colgroup と表の min-width) へ当てる。本体の列は max(中身, 見出し) に広がり、見出しの表は
+  // その本体を測って当てるので、2 つの表は同じ幅のままそろう。
   const bodyTableRef = React.useRef<HTMLTableElement>(null);
+  const headTableRef = React.useRef<HTMLTableElement>(null);
   const [headLayout, setHeadLayout] = React.useState<{ cols: number[]; width: number } | null>(
     null,
   );
+  /** 見出しの文字が要る幅 (列ごと・余白と線を含む)。測れないときは null。 */
+  const [headNeeds, setHeadNeeds] = React.useState<number[] | null>(null);
   const measureHead = React.useCallback(() => {
+    const headRow = headTableRef.current?.tHead?.rows[0];
+    if (headRow) {
+      const needs = Array.from(headRow.cells).map((th) => {
+        const label = th.querySelector<HTMLElement>('[data-head-label]');
+        const w = label?.getBoundingClientRect().width ?? 0;
+        if (!(w > 0)) return 0;
+        const cs = window.getComputedStyle(th);
+        const px = (v: string) => parseFloat(v) || 0;
+        return Math.ceil(
+          w +
+            px(cs.paddingLeft) +
+            px(cs.paddingRight) +
+            px(cs.borderLeftWidth) +
+            px(cs.borderRightWidth),
+        );
+      });
+      const nextNeeds = needs.some((n) => n > 0) ? needs : null;
+      setHeadNeeds((prev) => (sameWidths(prev, nextNeeds) ? prev : nextNeeds));
+    }
     const table = bodyTableRef.current;
     const row = table?.tBodies[0]?.rows[0];
     if (!table || !row) return;
@@ -519,22 +553,17 @@ export function StaffWeekBoard({
     const next = width > 0 && cols.every((w) => w > 0) ? { cols, width } : null;
     setHeadLayout((prev) => {
       if (prev === next) return prev;
-      if (
-        prev &&
-        next &&
-        prev.width === next.width &&
-        prev.cols.length === next.cols.length &&
-        prev.cols.every((w, i) => w === next.cols[i])
-      ) {
+      if (prev && next && prev.width === next.width && sameWidths(prev.cols, next.cols)) {
         return prev;
       }
       return next;
     });
   }, []);
-  // 中身が変わると列の配分も変わるので、描画のたびに測る (値が同じなら state は変えない)。
+  // 列の配分が変わりうるとき (行・曜日・件数・見出しの要る幅) だけ測る。ほかの中身の
+  // 変化は、下の ResizeObserver が表と 1 行目のセル (列幅は列で共通) で拾う。
   React.useLayoutEffect(() => {
     measureHead();
-  });
+  }, [measureHead, rowKeys, shownWeekdays, isDay, dayCounts, headNeeds]);
   React.useEffect(() => {
     const table = bodyTableRef.current;
     if (!table || typeof ResizeObserver === 'undefined') return;
@@ -542,8 +571,12 @@ export function StaffWeekBoard({
     ro.observe(table);
     const row = table.tBodies[0]?.rows[0];
     if (row) Array.from(row.cells).forEach((c) => ro.observe(c));
+    // 見出しの文字の幅 (字体の読み込み・日付の変化) も拾う。
+    headTableRef.current
+      ?.querySelectorAll<HTMLElement>('[data-head-label]')
+      .forEach((el) => ro.observe(el));
     return () => ro.disconnect();
-  }, [measureHead, rowKeys, shownWeekdays]);
+  }, [measureHead, rowKeys, shownWeekdays, isDay]);
 
   if (rowKeys.length === 0) {
     return (
@@ -553,10 +586,24 @@ export function StaffWeekBoard({
     );
   }
 
+  // 見出しの文字 (見える見出しと、読み上げ用の本体の見出しで同じ文言)。
+  const dayHeadLabel = (wd: number) =>
+    `${format(addDays(weekStart, wd), 'M/d')}（${WEEKDAY_LABELS[wd]}）`;
+  const daySummaryLabel = (wd: number) => `訪問 ${dayTotal(wd)}件 / 出勤 ${workingCount(wd)}人`;
+  const showDaySummary = onlyWeekday != null && !!dayCounts;
+  // 見出しの文字が要る幅を本体へ当てる (列の幅 = max(中身, 見出し))。
+  const needPx = (i: number) => headNeeds?.[i] ?? 0;
+  const dayNameColPx = Math.max(DAY_NAME_COL_PX, needPx(0));
+  const dayTableMinPx = needPx(1) > 0 ? dayNameColPx + needPx(1) : undefined;
+
   // 日付・曜日の見出し。縦にスクロールしても上に残す (PO 決定 2026-12-05)。
   // 本体の表とは別の表なので、列幅は measureHead で測った本体の幅を当てる。
+  // 読み上げは本体の表の見えない thead が受け持つので、こちらは aria-hidden にする
+  // (同じ見出しを 2 度読ませない)。
   const stickyHeader = (
     <table
+      ref={headTableRef}
+      aria-hidden="true"
       className={cn(
         'border-separate border-spacing-0 text-xs',
         headLayout ? 'table-fixed' : isDay ? 'w-full table-fixed' : 'min-w-full',
@@ -572,7 +619,7 @@ export function StaffWeekBoard({
         </colgroup>
       ) : isDay ? (
         <colgroup>
-          <col style={{ width: DAY_NAME_COL_PX }} />
+          <col style={{ width: dayNameColPx }} />
           <col />
         </colgroup>
       ) : null}
@@ -582,7 +629,9 @@ export function StaffWeekBoard({
             scope="col"
             className="sticky left-0 z-[1] border-b border-r border-border-default bg-bg-muted px-3 py-2 text-left font-medium text-text-secondary"
           >
-            職員氏名
+            <span data-head-label className="inline-block whitespace-nowrap align-top">
+              職員氏名
+            </span>
           </th>
           {shownWeekdays.map((wd) => (
             <th
@@ -590,15 +639,18 @@ export function StaffWeekBoard({
               scope="col"
               className="border-b border-r border-border-subtle border-b-border-default px-2 py-2 text-left font-medium text-text-secondary"
             >
-              {format(addDays(weekStart, wd), 'M/d')}（{WEEKDAY_LABELS[wd]}）
-              {onlyWeekday != null && dayCounts ? (
-                <span
-                  className="tnum block text-[11px] font-normal text-text-muted"
-                  data-testid={`staff-week-day-summary-${wd}`}
-                >
-                  訪問 {dayTotal(wd)}件 / 出勤 {workingCount(wd)}人
-                </span>
-              ) : null}
+              {/* 折り返さない箱で文字の幅を測る (列が狭いときは本体の列ごと広げる)。 */}
+              <span data-head-label className="inline-block whitespace-nowrap align-top">
+                {dayHeadLabel(wd)}
+                {showDaySummary ? (
+                  <span
+                    className="tnum block text-[11px] font-normal text-text-muted"
+                    data-testid={`staff-week-day-summary-${wd}`}
+                  >
+                    {daySummaryLabel(wd)}
+                  </span>
+                ) : null}
+              </span>
             </th>
           ))}
         </tr>
@@ -616,15 +668,41 @@ export function StaffWeekBoard({
             : 'min-w-full border-separate border-spacing-0 text-xs'
         }
         data-layout={isDay ? 'day' : 'week'}
+        style={isDay && dayTableMinPx ? { minWidth: dayTableMinPx } : undefined}
       >
         {/* 1 日だけのとき: 氏名の列は 200px に固め、残りの幅はすべてその日の列へ
-            (PO 指摘 2026-10-21: 1:1 で広がって氏名の列が半分空いていた)。 */}
+            (PO 指摘 2026-10-21: 1:1 で広がって氏名の列が半分空いていた)。
+            見出しの文字がそれより長いときだけ、その幅まで広げる。 */}
         {isDay ? (
           <colgroup>
-            <col style={{ width: DAY_NAME_COL_PX }} data-testid="staff-week-col-name" />
+            <col style={{ width: dayNameColPx }} data-testid="staff-week-col-name" />
             <col data-testid="staff-week-col-day" />
           </colgroup>
         ) : null}
+        {/* 読み上げ用の見出し (見た目は上の sticky の見出し)。高さ・余白・線を 0 にし、
+            文字は aria-label に持たせて列の幅に効かせない。週のときは見出しの文字が
+            要る幅を min-width で当て、列を max(中身, 見出し) にする。 */}
+        <thead data-testid="staff-week-body-head">
+          <tr>
+            <th
+              scope="col"
+              aria-label="職員氏名"
+              className="h-0 border-0 p-0"
+              style={!isDay && needPx(0) > 0 ? { minWidth: needPx(0) } : undefined}
+            />
+            {shownWeekdays.map((wd, i) => (
+              <th
+                key={wd}
+                scope="col"
+                aria-label={
+                  showDaySummary ? `${dayHeadLabel(wd)} ${daySummaryLabel(wd)}` : dayHeadLabel(wd)
+                }
+                className="h-0 border-0 p-0"
+                style={!isDay && needPx(i + 1) > 0 ? { minWidth: needPx(i + 1) } : undefined}
+              />
+            ))}
+          </tr>
+        </thead>
         <tbody>
           {rowKeys.map((rowKey) => {
             const staff = rowKey === UNASSIGNED_KEY ? null : staffMap.get(rowKey);
