@@ -66,7 +66,34 @@ export interface StaffDeepViewProps {
   onBack: () => void;
 }
 
+/** 全員のカードへ戻るボタン。上と下の両方に置き、探さなくても押せるようにする。 */
+function BackToCardsButton({ onBack, className }: { onBack: () => void; className?: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onBack}
+      className={cn(
+        'inline-flex h-10 items-center gap-1.5 rounded-md border-2 border-brand-primary bg-bg-base px-4 text-[15px] font-bold text-brand-primary hover:bg-brand-primary hover:text-bg-base',
+        className,
+      )}
+    >
+      <span aria-hidden="true">←</span>
+      全員のカードに戻る
+    </button>
+  );
+}
+
 export function StaffDeepView({ data, staffId, onSelect, onBack }: StaffDeepViewProps) {
+  // Esc でも戻れる (入力欄にいるときは何もしない)。
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (e.key !== 'Escape' || (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      onBack();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onBack]);
   const row = data.staff.find((s) => s.staff_id === staffId);
   if (!row) return null;
   const labels = data.weeks.map((w) => monthDay(w.start));
@@ -92,13 +119,7 @@ export function StaffDeepView({ data, staffId, onSelect, onBack }: StaffDeepView
   return (
     <div className="space-y-3" data-testid="perf-deep-view">
       <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={onBack}
-          className="rounded-md border border-border-default bg-bg-base px-3 py-1 text-sm text-text-secondary hover:bg-bg-muted"
-        >
-          ← 全員のカードに戻る
-        </button>
+        <BackToCardsButton onBack={onBack} />
         <span className="ml-2 text-xs text-text-secondary">職員</span>
         <div className="flex flex-wrap gap-1.5">
           {data.staff.map((s) => (
@@ -336,6 +357,9 @@ export function StaffDeepView({ data, staffId, onSelect, onBack }: StaffDeepView
           </tbody>
         </table>
       </Card>
+      <div className="flex justify-center pt-1">
+        <BackToCardsButton onBack={onBack} />
+      </div>
     </div>
   );
 }

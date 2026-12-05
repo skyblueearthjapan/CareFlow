@@ -332,9 +332,18 @@ describe('管理者', () => {
     expect(rows[1]).toHaveTextContent('2 件');
     expect(rows[1]).toHaveTextContent('複 1・新人 1');
 
-    fireEvent.click(screen.getByRole('button', { name: /全員のカードに戻る/ }));
+    // 戻るボタンは上と下の 2 か所にある。
+    const backs = screen.getAllByRole('button', { name: /全員のカードに戻る/ });
+    expect(backs).toHaveLength(2);
+    fireEvent.click(backs[1]!);
     expect(screen.queryByTestId('perf-deep-view')).not.toBeInTheDocument();
     expect(screen.getAllByTestId('perf-staff-card')).toHaveLength(2);
+
+    // Esc キーでも戻れる。
+    fireEvent.click(screen.getByRole('button', { name: '鈴木 次郎の実績をくわしく見る' }));
+    expect(screen.getByTestId('perf-deep-view')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('perf-deep-view')).not.toBeInTheDocument();
   });
 
   describe('期間 (今日 = 2026-10-01 JST)', () => {
