@@ -1214,3 +1214,95 @@ async def test_unsent_summary_without_snapshot_reports_zero_residue(client, db) 
     assert body["snapshot"] is None
     assert body["inactive_residue"] == 0
     assert body["inactive_groups"] == []
+
+
+@pytest.mark.asyncio
+async def test_correction_items_carry_send_exclusion_flags(client, db) -> None:
+    """一覧の行に apply と同じ「送れない」印が載る (准看・一般 / 担当なし・ペアの道連れ)。
+
+    カイポケの帯の月ごとの「送れない」件数を、apply の除外とそろえるために使う。
+    """
+    from app.models.correction_sheet import CorrectionSheet, CorrectionSheetItem
+
+    admin = await _make_user(db, email="p3-send-flags@example.com")
+    sheet = CorrectionSheet(
+        target_month=f"{WEEK_MONDAY.year:04d}-{WEEK_MONDAY.month:02d}",
+        status="ready",
+        direction="outbound",
+        origin="test",
+        week_start=WEEK_MONDAY,
+        week_end=WEEK_MONDAY + timedelta(days=6),
+    )
+    db.add(sheet)
+    await db.flush()
+    day = str(WEEK_MONDAY.day)
+    junkan_add = CorrectionSheetItem(
+        sheet_id=sheet.id,
+        action="add",
+        before={},
+        after={
+            "date": day,
+            "start_time": "10:00",
+            "user_name": "准看　太郎",
+            "staff1": "看護A",
+            "service_type": "精神基本療養費Ⅰ・准看",
+        },
+        include=True,
+    )
+    # 上の add と同じ訪問の delete = ペアとして道連れに外れる。
+    junkan_pair_delete = CorrectionSheetItem(
+        sheet_id=sheet.id,
+        action="delete",
+        before={
+            "date": day,
+            "start_time": "10:00",
+            "user_name": "准看　太郎",
+            "staff1": "看護A",
+            "service_type": "精神基本療養費Ⅰ・正看",
+        },
+        after={},
+        include=True,
+    )
+    unassigned_add = CorrectionSheetItem(
+        sheet_id=sheet.id,
+        action="add",
+        before={},
+        after={
+            "date": day,
+            "start_time": "13:00",
+            "user_name": "担当　無子",
+            "staff1": "-",
+            "service_type": "精神基本療養費Ⅰ・正看",
+        },
+        include=True,
+    )
+    normal_add = CorrectionSheetItem(
+        sheet_id=sheet.id,
+        action="add",
+        before={},
+        after={
+            "date": day,
+            "start_time": "15:00",
+            "user_name": "普通　花子",
+            "staff1": "看護A",
+            "service_type": "精神基本療養費Ⅰ・正看",
+        },
+        include=True,
+    )
+    db.add_all([junkan_add, junkan_pair_delete, unassigned_add, normal_add])
+    await db.commit()
+
+    # 1 ページに 1 行ずつでも、判定はシート全体で行う (ペアの相方が別ページでも外れる)。
+    flags: dict[str, tuple[bool, bool]] = {}
+    for offset in range(4):
+        res = await client.get(
+            f"/api/v1/integrations/correction-sheets/{sheet.id}/items?limit=1&offset={offset}",
+            headers=_bearer(admin),
+        )
+        assert res.status_code == 200, res.text
+        for it in res.json()["items"]:
+            flags[it["id"]] = (it["rpa_unsupported"], it["unassigned"])
+    assert flags[str(junkan_add.id)] == (True, False)
+    assert flags[str(junkan_pair_delete.id)] == (True, False)
+    assert flags[str(unassigned_add.id)] == (False, True)
+    assert flags[str(normal_add.id)] == (False, False)

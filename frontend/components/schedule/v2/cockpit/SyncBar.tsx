@@ -1,27 +1,31 @@
 'use client';
 
 /**
- * SyncBar — カイポケ同期ストリップ (方向性A・docs/mockups/sync-strip-mock.html)。
+ * SyncBar — スケジュールの画面の上の「カイポケ」の帯 (すべての拠点で 1 行だけ)。
+ * 設計: docs/plans/renkei-page-redesign-design-2026-12-05.md §16 (連携の段階 3)。
  *
  * 普段は **1 行だけ**:
- *   「カイポケ同期」+ 状態バッジ (✓カイポケと同じ / ⚠差分あり / ?未確認) +
- *   件数チップ (カイポケから N・らく助から M・要確認 K) +
- *   [⇩ カイポケから取り込む N] [⇧ カイポケへ送る M] [🔄 同期確認]
+ *   「カイポケ」+ 状態 (✓カイポケと同じ / ⚠違いがあります / ?まだ読んでいません) +
+ *   [⇩ カイポケから取り込む N] [⇧ カイポケへ送る M] [確かめる] [詳しく K ▾]
  *
- * ボタンを押した時だけ、その作業のパネルが直下に開く (同時に 1 つ):
- *   ⇩取り込む … 🔄同期確認で見つかった「カイポケ側が違う」差分をカード行で並べる。
- *                行を選ぶと「何から何へ」表 + 盤面ゴースト。未確認なら開いた時に自動開始。
- *   ⇧送る     … ●未送信 (らく助で変えた分) をカード行で並べる。当日以前は非表示、
- *                自動送信不可 (RPA 未対応) は薄く + 理由。
- *   🔄同期確認 … 押すと実行 → らく助の作業中演出 → 完了後はサマリ 3 カード +
- *                「要確認」(サービス内容のズレ / 資格) + 👥名簿の詳細。
+ * ボタンを押した時だけ、その作業の欄が直下に開く (同時に 1 つ):
+ *   ⇩取り込む … ［確かめる］で見つかった「カイポケ側が違う」予定をカード行で並べる。
+ *                行を選ぶと「何から何へ」表 + 盤面ゴースト。まだ読んでいなければ開いた時に自動で読む。
+ *   ⇧送る     … ●未送信 (らく助で変えた分) をカード行で並べる。今日と過去の日は出さない。
+ *                送れない行 (准看/一般・担当なし) は薄く + 理由。月をまたぐ週は月ごとに分けて送る。
+ *   確かめる   … 押すとカイポケを読む → らく助の作業中演出 → 3 つのまとめ。
+ *   詳しく     … 名簿を確かめる・職種とサービス内容の違い・この週の記録。
+ *
+ * 今日の同期の旗が ON の拠点では、⇩・⇧ の欄に「今日の同期の一覧（見るだけ）」の入口を足す
+ * (同じ名前のボタンは作らない・§16-2)。
  *
  * ロジックは従来どおり:
  *   ●未送信 = `useUnsentSummary` (RPA なし・保存済み CSV との差分)
- *   🔄同期確認 = `useKaipokeReconcile` (イベント → 訪問 → 全曜日差分の直列)
+ *   確かめる = `useKaipokeReconcile` (イベント → 訪問 → 全曜日差分の直列)
  * 当日以前 (JST) は実績が付いている可能性があるため送信対象外 (BE も 422)。
  */
 import * as React from 'react';
+import Link from 'next/link';
 import { toast } from 'sonner';
 
 import { RakusukeWorking } from '@/components/brand/Rakusuke';
@@ -34,8 +38,22 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import {
+  DailySyncDialog,
+  OfficePicker,
+  useDailySyncBand,
+} from '@/components/daily-sync/DailySyncBar';
+import { ApiError } from '@/lib/api-client';
+import { buildMonthGroups, looksUnexpanded } from '@/lib/kaipoke/monthGroups';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
-import { useSendEventsOutbound, useStartApply } from '@/lib/queries/integrations';
+import {
+  useCorrectionItems,
+  useExpandStatus,
+  useSendEventsOutbound,
+  useStartApply,
+  useStartDiffLocal,
+} from '@/lib/queries/integrations';
+import { useMonthSend } from '@/lib/queries/monthSend';
 import { useUnsentSummary, useVisitServiceOverride } from '@/lib/queries/cockpit';
 import { useUpdateStaff } from '@/lib/queries/staff';
 import type { MasterReconcileQualification } from '@/lib/schemas/integration';
@@ -67,8 +85,18 @@ export function todayIsoJst(): string {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(new Date());
 }
 
-/** 開いているパネル (同時に 1 つ)。 */
-type PanelKey = 'in' | 'out' | 'check';
+/** 開いている欄 (同時に 1 つ)。 */
+type PanelKey = 'in' | 'out' | 'check' | 'more';
+
+/** "YYYY-MM-DD" に日数を足す (ローカル日付・時差の影響を受けない)。 */
+function addDaysIso(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const x = new Date(y as number, (m as number) - 1, (d as number) + days);
+  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+}
+
+/** "YYYY-MM" → 「12」(月の数だけ)。 */
+const monthNo = (m: string) => String(Number(m.slice(5, 7)));
 
 type DiffAction = 'add' | 'update' | 'delete';
 
@@ -99,6 +127,11 @@ const OUT_NOTE: Record<DiffAction, string> = {
  */
 const RPA_UNSUPPORTED_NOTE =
   '准看護師／一般の登録は、らく助からはまだ送れません。カイポケで直接登録してください';
+
+/** 連携の画面の場所 (帯から飛ぶ先)。 */
+const RENKEI_TROUBLE_HREF = '/integrations/kaipoke#trouble';
+const RENKEI_PREP_SEND_HREF = '/integrations/kaipoke#prep-step-2';
+const RENKEI_SYSTEM_HREF = '/integrations/kaipoke#system';
 
 /**
  * 担当なしの行に付ける理由 (2026-09-03 の事故)。カイポケのスケジュール表CSVは
@@ -163,8 +196,13 @@ export interface SyncBarProps {
   onUnsentChange?: (keys: Set<string>) => void;
   /** 値が変わると未送信を数え直す (盤面を操作した直後など)。 */
   reloadKey?: number;
-  /** RPA が空いていれば自動で 1 回だけ同期確認を始める。 */
+  /** RPA が空いていれば自動で 1 回だけ［確かめる］を始める。 */
   autoStartReconcile?: boolean;
+  /**
+   * スケジュールで選んでいる拠点 (null = 全拠点)。今日の同期の旗の判定に使う
+   * (選んだ拠点の旗だけで決める・§16-2)。
+   */
+  officeId?: string | null;
   className?: string;
   /**
    * 帯と同じ行の右に並べる道具 (職員の表示の「職員の道具」・
@@ -286,7 +324,7 @@ function progressSteps(
     { label: 'ログイン', state: st(false, started) },
     { label: 'イベント', state: st(phase === 'events', phase === 'visits' || ready) },
     { label: '訪問', state: st(phase === 'visits', ready) },
-    { label: '差分計算', state: st(diffing, ready && !diffing) },
+    { label: '違いを数える', state: st(diffing, ready && !diffing) },
   ];
 }
 
@@ -305,10 +343,18 @@ export function SyncBar({
   onUnsentChange,
   reloadKey = 0,
   autoStartReconcile = false,
+  officeId = null,
   className,
   extra,
 }: SyncBarProps) {
   const todayIso = todayIsoJst();
+  // 今日の同期 (旗が ON の拠点だけ・見るだけの一覧の入口)。
+  const daily = useDailySyncBand(officeId);
+  const [dailyOpen, setDailyOpen] = React.useState<'plan_import' | 'plan_send' | null>(null);
+  // 旗が OFF になったら (拠点を切り替えたなど) 開いていた一覧の窓も閉じる。
+  React.useEffect(() => {
+    if (!daily.on) setDailyOpen(null);
+  }, [daily.on]);
 
   // ─── ⇧ 送る: ●未送信 ───
   const unsentMut = useUnsentSummary();
@@ -330,8 +376,6 @@ export function SyncBar({
   const [armedKey, setArmedKey] = React.useState<string | null>(null);
   /** 開いているパネル (押した時だけ・同時に 1 つ)。 */
   const [openPanel, setOpenPanel] = React.useState<PanelKey | null>(null);
-  /** 👥名簿の詳細 (普段は畳んでおく)。 */
-  const [rosterOpen, setRosterOpen] = React.useState(false);
   // 資格の「カイポケの職種を採用」(👥名簿の詳細)。突合は ~1 分かかるので
   // 採用済みは結果を取り直さず、FE 側で行を消す。
   const updateStaffMut = useUpdateStaff();
@@ -363,7 +407,7 @@ export function SyncBar({
         if (!keepSent) setSentKeys(new Set());
       } catch (err) {
         toast.error(
-          `未送信の確認に失敗しました: ${err instanceof Error ? err.message : String(err)}`,
+          `まだ送っていない予定を数えられませんでした: ${err instanceof Error ? err.message : String(err)}`,
         );
       } finally {
         setBusy(null);
@@ -387,6 +431,8 @@ export function SyncBar({
   React.useEffect(() => {
     if (!canEdit || reloadKey === 0) return;
     void loadUnsent();
+    // 盤面が変わった = 月をまたぐ週で読んだ結果はもう古い。そのまま送らせない。
+    invalidateCrossRef.current();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadKey]);
 
@@ -396,8 +442,12 @@ export function SyncBar({
     canEdit,
     staffIdByName,
     autoStart: autoStartReconcile,
-    // 同期確認＝カイポケの現況を見直した後なので、ここでだけ送信済みの印を落とす。
-    onReady: () => void loadUnsent({ keepSent: false }),
+    // 確かめる＝カイポケの現況を見直した後なので、ここでだけ送信済みの印を落とす。
+    // 月をまたぐ週で読んだ結果も、読み直した後は古いので捨てる。
+    onReady: () => {
+      void loadUnsent({ keepSent: false });
+      invalidateCrossRef.current();
+    },
   });
   const [inId, setInId] = React.useState<string | null>(null);
 
@@ -660,7 +710,7 @@ export function SyncBar({
       if (visitIds.length > 0) {
         if (!summary?.sheet_id) {
           throw new Error(
-            '送信用の差分シートがありません（🔄同期確認でカイポケ現況を取得してください）',
+            '送る準備ができていません。［確かめる］でカイポケを読んでから、もう一度押してください',
           );
         }
         await startApplyMut.mutateAsync({
@@ -679,7 +729,7 @@ export function SyncBar({
           'そのまま見守っていて大丈夫です',
       );
     } catch (err) {
-      toast.error(`送信に失敗しました: ${apiErrorMessage(err)}`);
+      toast.error(`送れませんでした: ${apiErrorMessage(err)}`);
     } finally {
       setBusy(null);
     }
@@ -708,6 +758,139 @@ export function SyncBar({
     }, ARM_MS);
   };
 
+  // ─── 月をまたぐ週の ⇧ (段階 3 §16-3) ───
+  // ●未送信の数え (unsent-summary) は、月をまたぐ週を安全のため空で返す (嘘の未送信を出さない)。
+  // そのままだと ⇧ が「送るものはありません」に見えるので、連携の画面の 2 と同じ口で
+  // カイポケを読んでから (diff-local)、月ごとに送る (apply の month)。
+  const weekEndIso = addDaysIso(weekStartIso, 6);
+  const weekMonth = weekStartIso.slice(0, 7);
+  const weekEndMonth = weekEndIso.slice(0, 7);
+  const monthCross = weekEndMonth !== weekMonth;
+  const diffLocalMut = useStartDiffLocal();
+  // 連携の画面で月をまとめて送っている間は、帯から月ごとに送らせない (BE も 409 で止める・段階 2 §15-5)。
+  const monthSending = useMonthSend(weekMonth).data?.active?.state === 'running';
+  const [crossSheetId, setCrossSheetId] = React.useState<string | null>(null);
+  /** true = 読んだ後に盤面が変わったので、読んだ結果を捨てた (もう一度読んでもらう)。 */
+  const [crossStale, setCrossStale] = React.useState(false);
+  /** 読むたび・捨てるたびに 1 つ進める。読んでいる間に進んだら、届いた結果は使わない。 */
+  const crossGenRef = React.useRef(0);
+  /** 読んだ (または読んでいる) 結果があるか。捨てたときに「もう一度」と伝えるかを決める。 */
+  const crossActiveRef = React.useRef(false);
+  const currentWeekRef = React.useRef(weekStartIso);
+  currentWeekRef.current = weekStartIso;
+  React.useEffect(() => {
+    crossGenRef.current += 1;
+    crossActiveRef.current = false;
+    setCrossSheetId(null);
+    setCrossStale(false);
+  }, [weekStartIso]);
+  /** 盤面が変わった・読み直したときに、月ごとに読んだ結果を捨てる (送れなくする)。 */
+  const invalidateCrossRef = React.useRef(() => {});
+  invalidateCrossRef.current = () => {
+    crossGenRef.current += 1;
+    if (crossActiveRef.current) {
+      crossActiveRef.current = false;
+      setCrossStale(true);
+    }
+    setCrossSheetId(null);
+    setArmedKey((cur) => (cur?.startsWith('__cross__') ? null : cur));
+  };
+  const crossItemsQuery = useCorrectionItems(crossSheetId ?? undefined, { limit: 500 });
+  const crossItems = crossItemsQuery.data?.items;
+  const crossGroups = React.useMemo(() => {
+    if (!crossSheetId || !crossItems) return [];
+    const [y, m, d] = weekStartIso.split('-').map(Number);
+    // 「今日」は BE の過去日ガードと同じ JST で決める (端末の時計の時差に左右されない)。
+    const [ty, tm, td] = todayIso.split('-').map(Number);
+    return buildMonthGroups(
+      crossItems,
+      new Date(y as number, (m as number) - 1, d as number),
+      new Date(ty as number, (tm as number) - 1, td as number),
+    );
+  }, [crossSheetId, crossItems, weekStartIso, todayIso]);
+  const crossRead = monthCross && crossSheetId != null && crossItems != null;
+  const crossPending = crossGroups.reduce((n, g) => n + g.pending, 0);
+  /** 送れない行のうち、カイポケで手で合わせるもの (月の境の移動・准看／一般・担当なし)。 */
+  const crossManual = crossRead
+    ? crossGroups.reduce((n, g) => n + g.boundaryMoves + g.unsupported + g.unassigned, 0)
+    : 0;
+  // その月の展開が済んでいるか (連携の画面 ④ の「展開を忘れていませんか」と同じ見方)。
+  const startExpand = useExpandStatus(crossRead ? weekMonth : null);
+  const endExpand = useExpandStatus(crossRead ? weekEndMonth : null);
+  const monthExpanded = (m: string): boolean | undefined =>
+    m === weekMonth
+      ? startExpand.data?.expanded
+      : m === weekEndMonth
+        ? endExpand.data?.expanded
+        : undefined;
+
+  /** カイポケが前の操作で塞がっているときの 409 を、ふつうの言葉にする。 */
+  const sendErrorMessage = (err: unknown, fallback: string): string => {
+    const detail =
+      err instanceof ApiError &&
+      typeof (err.body as { detail?: unknown } | null)?.detail === 'string'
+        ? (err.body as { detail: string }).detail
+        : '';
+    if (
+      err instanceof ApiError &&
+      err.status === 409 &&
+      (detail === 'kaipoke busy' ||
+        detail === 'apply already in progress' ||
+        /running|実行中/.test(detail))
+    ) {
+      return 'カイポケで前の送信（または読み込み）がまだ動いています。終わってから、もう一度押してください。';
+    }
+    return apiErrorMessage(err, fallback);
+  };
+
+  /** 月をまたぐ週: カイポケを読んで月ごとに分ける (連携の画面の 2 と同じ diff-local)。 */
+  const readCrossMonths = async () => {
+    const week = weekStartIso;
+    crossGenRef.current += 1;
+    const gen = crossGenRef.current;
+    crossActiveRef.current = true;
+    setBusy('__cross_read__');
+    setCrossSheetId(null);
+    setCrossStale(false);
+    try {
+      const res = await diffLocalMut.mutateAsync({
+        month: weekMonth,
+        weekStart: week,
+        weekEnd: weekEndIso,
+      });
+      // 読んでいる間に週を切り替えた・盤面が変わったら、届いた結果は捨てる。
+      if (currentWeekRef.current === week && crossGenRef.current === gen) {
+        setCrossSheetId(res.sheetId);
+      }
+    } catch (err) {
+      // 読めなかったら「読んだ結果」は無い。後で盤面が変わっても「もう一度読んで」と出さない。
+      if (crossGenRef.current === gen) crossActiveRef.current = false;
+      toast.error(sendErrorMessage(err, 'カイポケを読めませんでした'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** 月をまたぐ週: その月の日の分だけを送る (連携の画面の 2 と同じ apply の month)。 */
+  const sendCrossMonth = async (month: string) => {
+    if (!crossSheetId) return;
+    const group = crossGroups.find((g) => g.month === month);
+    setBusy(`__cross_send__${month}`);
+    try {
+      await startApplyMut.mutateAsync({ sheetId: crossSheetId, dryRun: false, month });
+      toast.success(
+        `全拠点の${group?.label ?? `${monthNo(month)} 月分`}をカイポケへ送り始めました（1件あたり約30〜60秒）。` +
+          'そのまま見守っていて大丈夫です',
+      );
+      // 送った行は送信済みになる。月ごとの件数を読み直す。
+      void crossItemsQuery.refetch();
+    } catch (err) {
+      toast.error(sendErrorMessage(err, '送れませんでした'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const fetching = rec.phase === 'events' || rec.phase === 'visits';
   // busy = らく助が何かしている間。同期確認系も送信系もこの間は押させない。
   const running = fetching || busy != null || rec.busyKey != null;
@@ -717,12 +900,14 @@ export function SyncBar({
       : rec.phase === 'visits'
         ? 'らく助がカイポケの訪問を読んでいます'
         : rec.busyKey === '__in_diff__'
-          ? 'らく助が全曜日の差分を数えています'
+          ? 'らく助が全曜日の違いを数えています'
           : rec.busyKey === '__master__'
             ? 'らく助が名簿を見比べています'
             : busy === '__unsent_load__'
-              ? 'らく助が未送信を数えています'
-              : 'らく助がカイポケに入力しています';
+              ? 'らく助がまだ送っていない予定を数えています'
+              : busy === '__cross_read__'
+                ? 'らく助がカイポケのこの週の予定を読んでいます'
+                : 'らく助がカイポケに入力しています';
 
   // ─── ストリップの状態バッジ・件数 ───
   // absorb (引き継ぎ) は盤面の見た目が変わらないためゴースト行にしないが、取り込む
@@ -742,25 +927,71 @@ export function SyncBar({
   const checkedAt = rec.fetchedAt
     ? `${rec.fetchedAt.getHours()}:${String(rec.fetchedAt.getMinutes()).padStart(2, '0')}`
     : null;
-  const statusText = running
-    ? 'らく助が確認中…'
-    : noSnapshot && rec.phase !== 'ready'
-      ? '? 未確認（カイポケ側の控えがありません）'
-      : inCount + outCount + needsCheckCount > 0
-        ? '⚠ 差分あり'
-        : '✓ カイポケと同じ';
-  const statusCls = running
-    ? 'bg-brand-primary-50 text-brand-primary-hover'
-    : noSnapshot && rec.phase !== 'ready'
-      ? 'bg-bg-muted text-text-secondary'
-      : inCount + outCount + needsCheckCount > 0
-        ? 'bg-warning-bg text-warning-strong'
-        : 'bg-success-bg text-success';
+  // 月をまたぐ週は、読んだ後なら月ごとの「送れる」件数も ⇧ に足す。読む前は分からない (?)。
+  const outTotal = outCount + (crossRead ? crossPending : 0);
+  const outUnknown = monthCross && !crossRead;
+  // 送っている間 (読む・数える・サービス内容を合わせる以外) は「送っています」と言う。
+  const sending =
+    busy != null &&
+    busy !== '__unsent_load__' &&
+    busy !== '__cross_read__' &&
+    !busy.startsWith('__svc__');
+  // 取り込む・詳しくの違いがあれば、月をまたぐ週で送る分が分からなくても ⚠ を先に出す。
+  const otherDiffs = inCount + needsCheckCount > 0;
+  const statusKind:
+    | 'sending'
+    | 'running'
+    | 'diffCross'
+    | 'cross'
+    | 'unknown'
+    | 'diff'
+    | 'manual'
+    | 'same' = sending
+    ? 'sending'
+    : running
+      ? 'running'
+      : outUnknown
+        ? otherDiffs
+          ? 'diffCross'
+          : 'cross'
+        : !monthCross && noSnapshot && rec.phase !== 'ready'
+          ? 'unknown'
+          : inCount + outTotal + needsCheckCount > 0
+            ? 'diff'
+            : crossManual > 0
+              ? 'manual'
+              : 'same';
+  const statusText = {
+    sending: 'らく助が送っています…',
+    running: 'らく助が読んでいます…',
+    diffCross: '⚠ 違いがあります・? 月をまたぐ週です',
+    cross: '? 月をまたぐ週です',
+    unknown: '? まだ読んでいません',
+    diff: '⚠ 違いがあります',
+    manual: `⚠ カイポケで手で合わせる予定が ${crossManual} 件あります`,
+    same: '✓ カイポケと同じ',
+  }[statusKind];
+  const statusTitle =
+    statusKind === 'manual'
+      ? '月の境をまたぐ日の移動・准看護師／一般・担当なしの予定は、らく助から送れません。［⇧ カイポケへ送る］の欄で中身を見て、カイポケで手で合わせてください'
+      : statusKind === 'diffCross'
+        ? 'カイポケから取り込む違いがあります。送る分は、月をまたぐ週のため［⇧ カイポケへ送る］の欄で読むまで分かりません'
+        : undefined;
+  const statusCls = {
+    sending: 'bg-brand-primary-50 text-brand-primary-hover',
+    running: 'bg-brand-primary-50 text-brand-primary-hover',
+    diffCross: 'bg-warning-bg text-warning-strong',
+    cross: 'bg-bg-base text-text-secondary',
+    unknown: 'bg-bg-base text-text-secondary',
+    diff: 'bg-warning-bg text-warning-strong',
+    manual: 'bg-warning-bg text-warning-strong',
+    same: 'bg-success-bg text-success',
+  }[statusKind];
 
   const stripBtnCls = 'h-8 gap-1.5 px-3 text-[13px] font-bold';
   const actionsDisabled = !canEdit || running || rec.rpaRunning;
 
-  /** ストリップの 3 ボタン: 押した時だけパネルを開く (同時に 1 つ)。 */
+  /** 帯のボタン: 押した時だけ欄を開く (同時に 1 つ)。 */
   const togglePanel = (key: PanelKey) => {
     const next = openPanel === key ? null : key;
     setOpenPanel(next);
@@ -771,23 +1002,29 @@ export function SyncBar({
   };
 
   /** らく助の作業中演出 (同期確認/取り込む/送る の各パネル共通)。 */
+  // 月をまたぐ週を読んでいる間は、確かめるの段 (イベント・訪問…) と関係が無いので段を出さない。
+  const crossReading = busy === '__cross_read__';
   const workingBlock = running ? (
     <div className="mt-2 space-y-2" data-testid="sync-working">
       <RakusukeWorking
         message={workingLabel}
-        sub="約2〜3分。その間も盤面は見られます"
+        sub={
+          crossReading ? '約 1 分。その間も盤面は見られます' : '約2〜3分。その間も盤面は見られます'
+        }
         pose="calendar"
       />
-      <div className="flex flex-wrap gap-1.5" data-testid="sync-progress">
-        {progressSteps(rec.phase, rec.busyKey).map((s) => (
-          <span
-            key={s.label}
-            className={cn('rounded-full border px-2.5 py-0.5 text-[12px]', STEP_CLS[s.state])}
-          >
-            {s.label}
-          </span>
-        ))}
-      </div>
+      {crossReading ? null : (
+        <div className="flex flex-wrap gap-1.5" data-testid="sync-progress">
+          {progressSteps(rec.phase, rec.busyKey).map((s) => (
+            <span
+              key={s.label}
+              className={cn('rounded-full border px-2.5 py-0.5 text-[12px]', STEP_CLS[s.state])}
+            >
+              {s.label}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   ) : null;
 
@@ -806,55 +1043,72 @@ export function SyncBar({
     </Button>
   );
 
+  /**
+   * 今日の同期の一覧の入口 (旗が ON の拠点だけ・§16-2)。帯のボタンと同じ名前にしない。
+   * 一覧は見るだけ (段階 1)。取り込む・送るは、この欄の今のボタンで行う。
+   */
+  const dailyEntry = (kind: 'plan_import' | 'plan_send') =>
+    daily.on ? (
+      <div
+        className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-border-subtle bg-bg-muted px-2.5 py-1.5 text-[13px]"
+        data-testid={`sync-daily-entry-${kind === 'plan_import' ? 'in' : 'out'}`}
+      >
+        <span className="font-bold text-text-primary">今日の同期の一覧</span>
+        <span className="text-[12px] text-text-muted">
+          {kind === 'plan_import'
+            ? '見るだけ。今日・明日・今週のカイポケの変わった予定を読みます'
+            : '見るだけ。日・週・月の範囲で、まだ送っていない予定を読みます'}
+        </span>
+        <span className="flex-1" />
+        <OfficePicker
+          offices={daily.offices}
+          value={daily.officeId}
+          onChange={daily.setOfficeId}
+          label="一覧の拠点"
+          compact
+        />
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-8 px-3 text-[13px]"
+          data-testid={`sync-daily-open-${kind === 'plan_import' ? 'in' : 'out'}`}
+          onClick={() => setDailyOpen(kind)}
+        >
+          一覧を開く
+        </Button>
+      </div>
+    ) : null;
+
   return (
     <section
       className={cn('rounded-lg border border-border-default bg-bg-muted', className)}
       data-testid="sync-bar"
-      aria-label="カイポケとの同期"
+      data-daily-sync={daily.on ? 'on' : 'off'}
+      aria-label="カイポケ"
     >
-      {/* ── ストリップ (常時 1 行) ── */}
+      {/* ── 帯 (常に 1 行・すべての拠点で 1 つだけ・§16-1) ── */}
       <div
         className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-3 py-2"
         data-testid="sync-strip"
       >
-        <span className="text-[13px] font-bold text-text-primary">カイポケ同期</span>
+        <span className="text-[13px] font-bold text-text-primary">カイポケ</span>
         <span
           className={cn(
             'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[13px] font-bold',
             statusCls,
           )}
           data-testid="sync-status"
+          title={statusTitle}
         >
           {statusText}
           {checkedAt ? (
             <small className="font-normal text-text-muted">
-              最終確認 {checkedAt}
-              {rec.stale ? '（古い可能性）' : ''}
+              最後に読んだ {checkedAt}
+              {rec.stale ? '（少し前の結果です）' : ''}
             </small>
           ) : null}
         </span>
-        <span
-          className="flex flex-wrap items-center gap-2 text-[12px] text-text-secondary"
-          data-testid="sync-counts"
-        >
-          <span>
-            カイポケから{' '}
-            <b className="tnum rounded-full bg-brand-primary-50 px-1.5 text-brand-primary-hover">
-              {inCount}
-            </b>
-          </span>
-          <span>
-            らく助から{' '}
-            <b className="tnum rounded-full bg-info-bg px-1.5 text-info-strong">{outCount}</b>
-          </span>
-          <span>
-            要確認{' '}
-            <b className="tnum rounded-full bg-warning-bg px-1.5 text-warning-strong">
-              {needsCheckCount}
-            </b>
-          </span>
-        </span>
-
         <span className="flex-1" />
 
         <Button
@@ -865,7 +1119,7 @@ export function SyncBar({
           disabled={running || rec.rpaRunning}
           aria-expanded={openPanel === 'in'}
           data-testid="sync-open-in"
-          title="カイポケ側で変わっている予定をらく助へ取り込みます"
+          title="カイポケで変わった予定を、らく助へ取り込みます"
           onClick={() => togglePanel('in')}
         >
           ⇩ カイポケから取り込む <span className="tnum">{inCount}</span>
@@ -878,10 +1132,22 @@ export function SyncBar({
           disabled={running || rec.rpaRunning}
           aria-expanded={openPanel === 'out'}
           data-testid="sync-open-out"
-          title="らく助で変えた予定をカイポケへ送ります（明日以降のみ）"
+          title={
+            outUnknown
+              ? 'この週は月をまたぎます。開くと、月ごとに分けて送れます（明日から先だけ）'
+              : 'らく助で変えた予定をカイポケへ送ります（明日から先だけ）'
+          }
           onClick={() => togglePanel('out')}
         >
-          ⇧ カイポケへ送る <span className="tnum">{outCount}</span>
+          ⇧ カイポケへ送る{' '}
+          {outUnknown ? (
+            <span className="tnum" title="まだ数えていません">
+              <span aria-hidden="true">?</span>
+              <span className="sr-only">まだ数えていません</span>
+            </span>
+          ) : (
+            <span className="tnum">{outTotal}</span>
+          )}
         </Button>
         <Button
           type="button"
@@ -894,11 +1160,11 @@ export function SyncBar({
           title={
             rec.rpaRunning
               ? 'カイポケとのやり取りが動いています。終わってから押してください'
-              : 'カイポケのこの週の予定を読んで、らく助と見比べます（2〜3 分）'
+              : 'カイポケのこの週の予定を読んで、らく助と見比べます（見るだけ・2〜3 分）'
           }
           onClick={() => {
-            // 折りたたみ: 結果があれば開閉だけ (再実行はパネル内の「再確認」)。
-            // 未実行 (idle/error) のときだけ、開くと同時に実行する。
+            // 結果があれば開閉だけ (もう一度読むのは欄の中の［もう一度読む］)。
+            // まだ読んでいない (idle/error) ときだけ、開くと同時に読む。
             const next = openPanel === 'check' ? null : 'check';
             setOpenPanel(next);
             if (next === 'check' && (rec.phase === 'idle' || rec.phase === 'error')) {
@@ -906,7 +1172,28 @@ export function SyncBar({
             }
           }}
         >
-          🔄 同期確認
+          確かめる
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={openPanel === 'more' ? 'default' : 'ghost'}
+          className={stripBtnCls}
+          aria-expanded={openPanel === 'more'}
+          data-testid="sync-open-more"
+          title="名簿を確かめる・職種とサービス内容の違い・この週の記録"
+          onClick={() => setOpenPanel(openPanel === 'more' ? null : 'more')}
+        >
+          詳しく
+          {needsCheckCount > 0 ? (
+            <span
+              className="tnum rounded-full bg-warning-bg px-1.5 text-warning-strong"
+              data-testid="sync-more-count"
+            >
+              {needsCheckCount}
+            </span>
+          ) : null}
+          <span aria-hidden>{openPanel === 'more' ? '▴' : '▾'}</span>
         </Button>
         {extra ? (
           <>
@@ -916,7 +1203,8 @@ export function SyncBar({
         ) : null}
       </div>
 
-      {rec.error ? (
+      {/* 取り込み済みの知らせは ⇩ の欄に出すので、帯の下には重ねて出さない。 */}
+      {rec.error && !(rec.sheetApplied && openPanel === 'in') ? (
         <p className="px-3 pb-2 text-[12px] text-error" data-testid="sync-error">
           {rec.error}
         </p>
@@ -936,6 +1224,8 @@ export function SyncBar({
             {closeButton}
           </h3>
 
+          {dailyEntry('plan_import')}
+
           {rec.sheetApplied ? (
             // 適用済みシートに ⇩ を押すと BE が 409 を返す。押させ続けても直らないので
             // ここで止めて再突合へ誘導する (2026-08-24 本番の実録)。
@@ -943,10 +1233,7 @@ export function SyncBar({
               className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-warning-bg px-2.5 py-2 text-[13px] text-warning-strong"
               data-testid="sync-in-sheet-applied"
             >
-              <span>
-                この差分は既に取り込み済みです。🔄 同期確認
-                をもう一度実行して最新の差分を取得してください
-              </span>
+              <span>この違いはもう取り込みました。［確かめる］でもう一度読んでください</span>
               <Button
                 type="button"
                 size="sm"
@@ -956,7 +1243,7 @@ export function SyncBar({
                 data-testid="sync-in-refetch"
                 onClick={() => void rec.runFetch()}
               >
-                🔄 同期確認をもう一度
+                もう一度読む
               </Button>
             </div>
           ) : null}
@@ -975,7 +1262,7 @@ export function SyncBar({
             <p className="mt-2 text-[13px] text-text-muted" data-testid="sync-in-empty">
               {rec.phase === 'ready'
                 ? 'カイポケ側で変わっている予定はありません。'
-                : '🔄 同期確認を実行すると、カイポケ側の変更がここに並びます。'}
+                : '［確かめる］でカイポケを読むと、カイポケで変わった予定がここに並びます。'}
             </p>
           ) : rec.diffs.length === 0 ? null : (
             <ul className="mt-2 space-y-1.5">
@@ -1015,10 +1302,10 @@ export function SyncBar({
                       ...(d.kind === 'visit'
                         ? [
                             {
-                              label: 'らく助を正にして上書き',
+                              label: '⇧ らく助の予定を送る',
                               disabled: actionsDisabled,
                               testId: 'sync-in-over',
-                              title: 'カイポケをらく助に合わせます（上書き送信）',
+                              title: 'カイポケのほうを、らく助の予定に合わせて送ります',
                               onClick: () => void rec.overwriteDiff(d),
                             },
                           ]
@@ -1041,7 +1328,14 @@ export function SyncBar({
 
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
             <small className="text-[12px] text-text-muted">
-              行を選ぶと盤面に「今ここ → こう変わる」のゴーストが出ます
+              行を選ぶと盤面に「今ここ → こう変わる」のゴーストが出ます。
+              <Link
+                href={RENKEI_TROUBLE_HREF}
+                className="ml-1 text-brand-primary underline underline-offset-2"
+                data-testid="sync-in-trouble-link"
+              >
+                入れ替えて取り込むは連携の［困ったとき］へ
+              </Link>
             </small>
             <span className="flex-1" />
             <Button
@@ -1051,12 +1345,14 @@ export function SyncBar({
               className="h-8 px-3 text-[13px]"
               disabled={actionsDisabled || inCount === 0}
               data-testid="sync-in-apply-all"
-              title="差分をすべてらく助へ取り込む（カイポケが正）"
+              title="違いをすべて、らく助へ取り込みます（カイポケに合わせる）"
               onClick={() => arm('__in_all__', () => void rec.applyAllDiffs())}
             >
-              {armedKey === '__in_all__'
-                ? `${inCount}件すべて取り込む？もう一度押す`
-                : `⇩ ${inCount}件すべて取り込む`}
+              <span aria-live="polite">
+                {armedKey === '__in_all__'
+                  ? `${inCount}件すべて取り込む？もう一度押す`
+                  : `⇩ ${inCount}件すべて取り込む`}
+              </span>
             </Button>
           </div>
         </div>
@@ -1071,10 +1367,140 @@ export function SyncBar({
           <h3 className={panelTitleCls}>
             ⇧ カイポケへ送る
             <small className="text-[12px] font-normal text-text-muted">
-              らく助で変えた予定（明日以降のみ）
+              らく助で変えた予定（明日から先だけ）
             </small>
             {closeButton}
           </h3>
+
+          {dailyEntry('plan_send')}
+
+          {/* 月をまたぐ週 (§16-3): 「送るものはありません」に見せず、月ごとに分けて送る。 */}
+          {monthCross ? (
+            <div
+              className="mt-2 space-y-2 rounded-md border border-border-subtle bg-bg-muted px-3 py-2.5"
+              data-testid="sync-out-cross"
+            >
+              <p className="text-[13px] text-text-primary">
+                この週は {monthNo(weekMonth)} 月と {monthNo(weekEndMonth)}{' '}
+                月にまたがります。カイポケを読んでから、月ごとに分けて送ります（すべての拠点の分をまとめて読み、送ります）。
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 px-3 text-[13px]"
+                  disabled={actionsDisabled}
+                  data-testid="sync-out-cross-read"
+                  title="カイポケのこの週の予定を読んで、らく助と見比べます（見るだけ・約 1 分）"
+                  onClick={() => void readCrossMonths()}
+                >
+                  {crossSheetId ? 'もう一度読む' : 'カイポケを読んで月ごとに分ける（約 1 分）'}
+                </Button>
+                <Link
+                  href={RENKEI_PREP_SEND_HREF}
+                  className="text-[12px] text-brand-primary underline underline-offset-2"
+                  data-testid="sync-out-cross-renkei-link"
+                >
+                  連携の画面の［月末の準備］の 2 からも送れます
+                </Link>
+              </div>
+              {busy === '__cross_read__' ? workingBlock : null}
+              {monthSending ? (
+                <p
+                  className="rounded bg-warning-bg px-2 py-1 text-[13px] text-warning-strong"
+                  role="status"
+                  data-testid="sync-out-cross-month-sending"
+                >
+                  いま連携の画面で、月の予定をまとめてカイポケへ送っています。終わってから送ってください。
+                </p>
+              ) : null}
+              {crossStale && !crossSheetId && busy !== '__cross_read__' ? (
+                <p
+                  className="rounded bg-warning-bg px-2 py-1 text-[13px] font-bold text-warning-strong"
+                  role="status"
+                  data-testid="sync-out-cross-stale"
+                >
+                  盤面が変わりました。もう一度読んでください
+                </p>
+              ) : null}
+              {crossSheetId && !crossItems ? (
+                <p className="text-[12px] text-text-muted">読んだ結果を数えています…</p>
+              ) : null}
+              {crossRead ? (
+                <ul className="space-y-1.5">
+                  {crossGroups.map((g) => {
+                    const key = `__cross__${g.month}`;
+                    const breakdown = [
+                      g.adds > 0 ? `追加 ${g.adds}` : '',
+                      g.updates > 0 ? `変更 ${g.updates}` : '',
+                      g.deletes > 0 ? `取消 ${g.deletes}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join('・');
+                    const pastBlocked = g.blocked - g.boundaryMoves - g.unsupported - g.unassigned;
+                    const blockedReasons = [
+                      pastBlocked > 0 ? `今日と過去の日 ${pastBlocked}` : '',
+                      g.boundaryMoves > 0 ? `月の境をまたぐ日の移動 ${g.boundaryMoves}` : '',
+                      g.unsupported > 0 ? `准看・一般 ${g.unsupported}` : '',
+                      g.unassigned > 0 ? `担当なし ${g.unassigned}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join('・');
+                    const unexpanded = looksUnexpanded(g, monthExpanded(g.month));
+                    return (
+                      <li
+                        key={g.month}
+                        className="flex flex-wrap items-center gap-2 rounded-md border border-border-subtle bg-bg-base px-2.5 py-1.5 text-[13px]"
+                        data-testid={`sync-out-cross-month-${g.month}`}
+                      >
+                        <span className="font-bold text-text-primary">{g.label}</span>
+                        <span className="text-text-secondary" data-testid="sync-out-cross-counts">
+                          送れる <b className="tnum">{g.pending}</b> 件
+                          {breakdown ? `（${breakdown}）` : ''}
+                          {g.blocked > 0 ? `・送れない ${g.blocked} 件（${blockedReasons}）` : ''}
+                          {g.sent > 0 ? `・送った ${g.sent} 件` : ''}
+                        </span>
+                        <span className="flex-1" />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={armedKey === key ? 'default' : 'outline'}
+                          className="h-8 px-3 text-[13px]"
+                          disabled={actionsDisabled || monthSending || g.pending === 0}
+                          data-testid={`sync-out-cross-send-${g.month}`}
+                          title={`すべての拠点の ${monthNo(g.month)} 月分をまとめて送ります（連携の画面の［月末の準備］の 2 と同じ）`}
+                          onClick={() => arm(key, () => void sendCrossMonth(g.month))}
+                        >
+                          <span aria-live="polite">
+                            {armedKey === key
+                              ? `全拠点の ${monthNo(g.month)} 月分 ${g.pending}件を送ります。もう一度押す`
+                              : `⇧ ${monthNo(g.month)} 月分を送る ${g.pending}`}
+                          </span>
+                        </Button>
+                        {g.blocked > 0 ? (
+                          <small className="w-full text-[12px] text-text-muted">
+                            送れない行（{blockedReasons}）は、カイポケで手で合わせてください。
+                          </small>
+                        ) : null}
+                        {unexpanded ? (
+                          <p
+                            className="w-full rounded bg-warning-bg px-2 py-1 text-[12px] text-warning-strong"
+                            role="alert"
+                            data-testid={`sync-out-cross-unexpanded-${g.month}`}
+                          >
+                            <b>展開を忘れていませんか</b>　{monthNo(g.month)}{' '}
+                            月分は送る行がすべて「追加」です。カイポケにこの月の予定がまだ無いのかもしれません。連携の画面の［月末の準備］の
+                            1（展開）が済んでいるかを確かめてください。
+                          </p>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
 
           {/* 非稼働患者の取消まとめ (§3-5)。1 患者 1 行に束ねて「なぜ大量の取消が
               出ているのか」を先に伝える。残骸 (取消漏れ) があれば警告も出す。 */}
@@ -1091,7 +1517,7 @@ export function SyncBar({
                   {/* 過去日は実績保護で送れない (§3-5)。総数との差をそのまま書く。 */}
                   {g.count > g.sendable_count ? (
                     <small className="ml-1 text-[12px] text-text-muted">
-                      （うち過去 {g.count - g.sendable_count} 件は送信対象外）
+                      （うち過去の日 {g.count - g.sendable_count} 件は送れません）
                     </small>
                   ) : null}
                 </p>
@@ -1109,13 +1535,17 @@ export function SyncBar({
           ) : null}
 
           {running && outRows.length === 0 ? (
-            workingBlock
+            monthCross ? null : (
+              workingBlock
+            )
           ) : outRows.length === 0 ? (
-            <p className="mt-2 text-[13px] text-text-muted" data-testid="sync-out-empty">
-              {noSnapshot
-                ? 'カイポケ側の控えがまだありません。🔄 同期確認で最新を読み込んでください。'
-                : '送るものはありません（カイポケと同じ状態です）。'}
-            </p>
+            monthCross ? null : (
+              <p className="mt-2 text-[13px] text-text-muted" data-testid="sync-out-empty">
+                {noSnapshot
+                  ? 'カイポケの控えがまだありません。［確かめる］でカイポケを読んでください。'
+                  : '送るものはありません（カイポケと同じです）。'}
+              </p>
+            )
           ) : (
             <ul className="mt-2 space-y-1.5">
               {outRows.map((r) => {
@@ -1128,7 +1558,7 @@ export function SyncBar({
                     kindLabel={r.kind === 'visit' ? '訪問' : 'イベント'}
                     tag={
                       r.rpaUnsupported
-                        ? { label: '自動送信不可', tone: 'na' }
+                        ? { label: '送れない', tone: 'na' }
                         : r.unassigned
                           ? { label: '担当なし', tone: 'na' }
                           : ACTION_TAG[r.action]
@@ -1179,39 +1609,46 @@ export function SyncBar({
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
             <small className="text-[12px] text-text-muted" data-testid="sync-out-past-note">
               {pastRows.length > 0
-                ? `当日以前の予定は実績保護のため送れません（${pastRows.length}件・非表示）`
+                ? `今日と過去の日は送れません（${pastRows.length}件・出していません）。カイポケで手で合わせてください`
                 : ''}
             </small>
             <span className="flex-1" />
-            <Button
-              type="button"
-              size="sm"
-              variant={armedKey === '__unsent_all__' ? 'default' : 'outline'}
-              className="h-8 px-3 text-[13px]"
-              disabled={actionsDisabled || sendableRows.length === 0}
-              data-testid="sync-unsent-send-all"
-              onClick={() =>
-                arm('__unsent_all__', () => void sendUnsent(sendableRows, '__unsent_all__'))
-              }
-            >
-              {armedKey === '__unsent_all__'
-                ? `${sendableRows.length}件すべて送信？もう一度押す`
-                : `⇧ ${sendableRows.length}件すべて送る`}
-            </Button>
+            {/* 月をまたぐ週で、イベントも無いときは出さない (送るのは上の月ごとのボタン)。 */}
+            {monthCross && sendableRows.length === 0 ? null : (
+              <Button
+                type="button"
+                size="sm"
+                variant={armedKey === '__unsent_all__' ? 'default' : 'outline'}
+                className="h-8 px-3 text-[13px]"
+                disabled={actionsDisabled || sendableRows.length === 0}
+                data-testid="sync-unsent-send-all"
+                onClick={() =>
+                  arm('__unsent_all__', () => void sendUnsent(sendableRows, '__unsent_all__'))
+                }
+              >
+                <span aria-live="polite">
+                  {armedKey === '__unsent_all__'
+                    ? `${sendableRows.length}件すべて送る？もう一度押す`
+                    : `⇧ ${sendableRows.length}件すべて送る`}
+                </span>
+              </Button>
+            )}
           </div>
         </div>
       ) : null}
 
-      {/* ── 🔄 同期確認 パネル ── */}
+      {/* ── 確かめる 欄 ── */}
       {openPanel === 'check' ? (
         <div
           className="border-t border-border-subtle bg-bg-base px-3.5 py-3"
           data-testid="sync-panel-check"
         >
           <h3 className={panelTitleCls}>
-            🔄 同期確認
+            確かめる
             {checkedAt ? (
-              <small className="text-[12px] font-normal text-text-muted">{checkedAt} に確認</small>
+              <small className="text-[12px] font-normal text-text-muted">
+                {checkedAt} に読みました
+              </small>
             ) : null}
             {!running ? (
               <Button
@@ -1221,10 +1658,10 @@ export function SyncBar({
                 className="ml-auto h-7 px-2 text-[12px]"
                 disabled={!canEdit || rec.rpaRunning}
                 data-testid="sync-check-rerun"
-                title="カイポケのこの週の予定をもう一度読んで見比べます（2〜3分）"
+                title="カイポケのこの週の予定をもう一度読んで見比べます（見るだけ・2〜3 分）"
                 onClick={() => void rec.runFetch()}
               >
-                🔄 再確認
+                もう一度読む
               </Button>
             ) : null}
             {closeButton}
@@ -1234,12 +1671,16 @@ export function SyncBar({
             workingBlock
           ) : (
             <>
-              {/* サマリ 3 カード: どこへ進むかを 1 目で。 */}
+              {/* 3 つのまとめ: どこへ進むかを 1 目で。 */}
               <div className="mt-2 grid gap-2 sm:grid-cols-3" data-testid="sync-summary">
                 {[
-                  { k: 'カイポケ側で変わっている', v: inCount, s: '件 → ⇩取り込む' },
-                  { k: 'らく助で変えた（未送信）', v: outCount, s: '件 → ⇧送る' },
-                  { k: '要確認（サービス内容のズレ・資格）', v: needsCheckCount, s: '件' },
+                  { k: 'カイポケで変わっている', v: String(inCount), s: '件 → ⇩ 取り込む' },
+                  {
+                    k: 'らく助で変えた（まだ送っていない）',
+                    v: outUnknown ? '?' : String(outTotal),
+                    s: outUnknown ? '月をまたぐ週は ⇧ の欄で月ごとに読みます' : '件 → ⇧ 送る',
+                  },
+                  { k: '職種とサービス内容の違い', v: String(needsCheckCount), s: '件 → 詳しく' },
                 ].map((c) => (
                   <div
                     key={c.k}
@@ -1254,86 +1695,6 @@ export function SyncBar({
                 ))}
               </div>
 
-              {/* 要確認: サービス内容のズレ + 資格。普段は出さない (ここだけ)。 */}
-              {needsCheckCount > 0 ? (
-                <div
-                  className="mt-3 border-t border-dashed border-border-subtle pt-2.5"
-                  data-testid="sync-needs-check"
-                >
-                  <h4 className="mb-1.5 text-[13px] font-bold text-text-secondary">要確認</h4>
-                  <ul className="space-y-1.5" data-testid="sync-service-mismatch">
-                    {serviceMismatches.map((p) => (
-                      <SyncStripRow
-                        key={p.key}
-                        testId="sync-service-mismatch-row"
-                        dateLabel={p.dateIso ? fmtMd(p.dateIso) : '日付不明'}
-                        kindLabel="訪問"
-                        tag={{ label: 'サービス内容', tone: 'update' }}
-                        headline={`${p.patientName} 様 ${p.startTime}`}
-                        note={`らく助: ${p.rakusuke} ／ カイポケ: ${p.kaipoke}`}
-                        actions={[
-                          {
-                            label: 'この訪問だけカイポケに合わせる',
-                            primary: true,
-                            disabled: actionsDisabled,
-                            testId: 'sync-service-mismatch-apply',
-                            title:
-                              'この訪問だけカイポケのサービス内容に合わせます（マスタは変えません）',
-                            onClick: () => void applyServiceContent(p),
-                          },
-                        ]}
-                      />
-                    ))}
-                    {qualificationMismatches.map((q) => (
-                      <SyncStripRow
-                        key={`mm-${q.name}`}
-                        testId="sync-master-qual-mismatch"
-                        dateLabel="スタッフ"
-                        kindLabel="資格"
-                        tag={{ label: 'ズレ', tone: 'update' }}
-                        headline={`${q.name} さん`}
-                        note={`カイポケ「${q.kaipokeQualification}」⇔ らく助「${q.rakusukeQualification}」（どちらが正しいかご確認ください）`}
-                      />
-                    ))}
-                    {qualificationMissing.map((q) => (
-                      <SyncStripRow
-                        key={`ms-${q.staffId ?? q.name}`}
-                        testId="sync-master-qual-missing"
-                        dateLabel="スタッフ"
-                        kindLabel="資格"
-                        tag={{ label: '未設定', tone: 'na' }}
-                        headline={`${q.name} さん`}
-                        note={`カイポケ: ${q.kaipokeQualification} ／ らく助: 未設定`}
-                        actions={[
-                          {
-                            label: 'カイポケの職種を採用',
-                            primary: true,
-                            disabled:
-                              !canEdit ||
-                              adoptingStaffId != null ||
-                              q.staffId == null ||
-                              !isKnownQualification(q.kaipokeQualification),
-                            testId: 'sync-master-qual-adopt',
-                            onClick: () => setAdoptTarget(q),
-                          },
-                        ]}
-                      />
-                    ))}
-                    {qualificationAmbiguous.map((q) => (
-                      <SyncStripRow
-                        key={`am-${q.name}`}
-                        testId="sync-master-qual-ambiguous"
-                        dateLabel="スタッフ"
-                        kindLabel="資格"
-                        tag={{ label: '判別不可', tone: 'na' }}
-                        headline={`${q.name} さん`}
-                        note={`同じ名前の在職スタッフが複数います（カイポケ「${q.kaipokeQualification}」）。スタッフマスタで表記を分けてから設定してください`}
-                      />
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-
               {/* 実績のない日の案内 (全曜日の取込差分をまだ計算できていないとき)。 */}
               {rec.inSheetId == null && (rec.visitsPlan?.replaceDays.length ?? 0) > 0 ? (
                 <div
@@ -1341,8 +1702,8 @@ export function SyncBar({
                   data-testid="sync-replace-days"
                 >
                   <p className="text-[12px] text-text-muted">
-                    🗓 実績のない日（{rec.visitsPlan!.replaceDays.map((d) => fmtMd(d)).join('・')}
-                    ）の差分は「⇩ 取込差分を計算」で 1
+                    🗓 打刻のない日（{rec.visitsPlan!.replaceDays.map((d) => fmtMd(d)).join('・')}
+                    ）の違いは、［打刻のない日も確かめる］で 1
                     件ずつ取り込めます。打刻のない日を丸ごと入れ替えるときは、連携の画面の［困ったとき］へ
                     {rec.visitsPlan!.replace
                       ? `（入れ替える予定 ${rec.visitsPlan!.replace.inserted} 件）`
@@ -1356,141 +1717,232 @@ export function SyncBar({
                     className="h-7 px-2.5 text-[12px]"
                     disabled={actionsDisabled}
                     data-testid="sync-in-diff-button"
-                    title="実績のない日も含めた全曜日の取込差分を計算します（約1分）"
+                    title="打刻のない日も含めて、全曜日の違いを数えます（見るだけ・約 1 分）"
                     onClick={() => void rec.fetchInboundDiff()}
                   >
-                    ⇩ 取込差分を計算（全曜日・1件ずつ）
+                    打刻のない日も確かめる（約 1 分）
                   </Button>
                 </div>
               ) : null}
-
-              {/* 👥 名簿の突合 (Phase M)。普段は畳んでおく。 */}
-              <div
-                className="mt-3 border-t border-dashed border-border-subtle pt-2.5"
-                data-testid="sync-master"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <small className="text-[12px] text-text-muted">
-                    {rec.masterResult
-                      ? `名簿（患者・スタッフの氏名）の見比べ: 一致 ${
-                          rec.masterResult.patients.matched + rec.masterResult.staff.matched
-                        } / 表記ズレ ${
-                          rec.masterResult.patients.notationDiff.length +
-                          rec.masterResult.staff.notationDiff.length
-                        }`
-                      : '名簿（患者・スタッフの氏名）の見比べはまだです'}
-                  </small>
-                  <span className="flex-1" />
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 px-2.5 text-[12px]"
-                    aria-expanded={rosterOpen}
-                    data-testid="sync-master-toggle"
-                    onClick={() => setRosterOpen((v) => !v)}
-                  >
-                    👥 名簿の詳細
-                  </Button>
-                </div>
-
-                {rosterOpen ? (
-                  <div className="mt-2 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-7 px-2.5 text-[12px]"
-                        disabled={actionsDisabled}
-                        data-testid="sync-master-button"
-                        title="カイポケのこの月の予定に出てくる名前と、らく助の患者様・職員の登録の名前を見比べます（約 1 分）"
-                        onClick={() => void rec.runMasterReconcile()}
-                      >
-                        名簿を見比べる（約 1 分）
-                      </Button>
-                    </div>
-                    {rec.masterResult == null ? (
-                      <p className="text-[12px] text-text-muted">
-                        患者・スタッフの登録の有無と表記ズレ（スペース・異体字）を診断します。
-                        取込・送信がうまくマッチしないときの原因調査に。
-                      </p>
-                    ) : (
-                      <div className="space-y-1.5" data-testid="sync-master-result">
-                        {(
-                          [
-                            { label: '患者', g: rec.masterResult.patients },
-                            { label: 'スタッフ', g: rec.masterResult.staff },
-                          ] as const
-                        ).map(({ label, g }) => (
-                          <div
-                            key={label}
-                            className="rounded border border-border-subtle px-2 py-1.5"
-                          >
-                            <p className="text-[12px] font-bold text-text-primary">
-                              {label}: 一致 {g.matched} ・ 表記ズレ {g.notationDiff.length} ・
-                              カイポケのみ {g.kaipokeOnly.length} ・ らく助のみ{' '}
-                              {g.rakusukeOnly.length}
-                            </p>
-                            {g.notationDiff.length > 0 ? (
-                              <p className="mt-0.5 text-[12px] text-amber-800">
-                                🟡
-                                表記ズレ（同期では自動で合わせています。らく助の登録の名前をカイポケにそろえると安心です）:{' '}
-                                {g.notationDiff
-                                  .map((d) => `カイポケ「${d.kaipoke}」⇔らく助「${d.rakusuke}」`)
-                                  .join(' / ')}
-                              </p>
-                            ) : null}
-                            {g.kaipokeOnly.length > 0 ? (
-                              <p className="mt-0.5 text-[12px] text-violet-800">
-                                🟣 カイポケのみ（らく助未登録）:{' '}
-                                {g.kaipokeOnly
-                                  .map((n) =>
-                                    // スタッフ側だけ、カイポケの職種を氏名に添える (資格未登録の
-                                    // 人を新規登録するとき、何の資格で作ればよいかが分かる)。
-                                    label === 'スタッフ' && kaipokeQualificationByName.get(n)
-                                      ? `${n}（${kaipokeQualificationByName.get(n)}）`
-                                      : n,
-                                  )
-                                  .join('、')}
-                              </p>
-                            ) : null}
-                            {g.rakusukeOnly.length > 0 ? (
-                              <p className="mt-0.5 text-[12px] text-sky-800">
-                                🔵 らく助のみ（当月のカイポケスケジュールに未出現）:{' '}
-                                {g.rakusukeOnly.join('、')}
-                              </p>
-                            ) : null}
-                          </div>
-                        ))}
-                        <div
-                          className="rounded border border-border-subtle px-2 py-1.5"
-                          data-testid="sync-master-qualifications"
-                        >
-                          <p className="text-[12px] font-bold text-text-primary">
-                            資格: ズレ {qualificationMismatches.length} ・ 未設定{' '}
-                            {qualificationMissing.length}
-                            {qualificationAmbiguous.length > 0
-                              ? ` ・ 同名で判別不可 ${qualificationAmbiguous.length}`
-                              : ''}
-                          </p>
-                          <p className="mt-0.5 text-[12px] text-text-muted">
-                            {needsCheckCount > 0
-                              ? '内容は上の「要確認」に出しています。'
-                              : 'カイポケの職種と一致しています（正看/准看の判定は正しく出ます）。'}
-                          </p>
-                        </div>
-                        <p className="text-[11px] text-text-muted">
-                          ※ カイポケ側は「当月のスケジュールに現れた氏名」で判定します
-                          （予定の無い方は判定できません）。
-                        </p>
-                      </div>
-                    )}
-                  </div>
-                ) : null}
-              </div>
             </>
           )}
+        </div>
+      ) : null}
+
+      {/* ── 詳しく 欄 (§16-1: 名簿・職種とサービス内容の違い・この週の記録) ── */}
+      {openPanel === 'more' ? (
+        <div
+          className="border-t border-border-subtle bg-bg-base px-3.5 py-3"
+          data-testid="sync-panel-more"
+        >
+          <h3 className={panelTitleCls}>
+            詳しく
+            {closeButton}
+          </h3>
+
+          {running ? workingBlock : null}
+
+          <h4 className="mt-2 text-[13px] font-bold text-text-secondary">
+            職種とサービス内容の違い
+          </h4>
+          {/* 職種とサービス内容の違い (今までの「要確認」)。 */}
+          {needsCheckCount > 0 ? (
+            <div className="mt-2" data-testid="sync-needs-check">
+              <ul className="space-y-1.5" data-testid="sync-service-mismatch">
+                {serviceMismatches.map((p) => (
+                  <SyncStripRow
+                    key={p.key}
+                    testId="sync-service-mismatch-row"
+                    dateLabel={p.dateIso ? fmtMd(p.dateIso) : '日付不明'}
+                    kindLabel="訪問"
+                    tag={{ label: 'サービス内容', tone: 'update' }}
+                    headline={`${p.patientName} 様 ${p.startTime}`}
+                    note={`らく助: ${p.rakusuke} ／ カイポケ: ${p.kaipoke}`}
+                    actions={[
+                      {
+                        label: 'この訪問だけカイポケに合わせる',
+                        primary: true,
+                        disabled: actionsDisabled,
+                        testId: 'sync-service-mismatch-apply',
+                        title:
+                          'この訪問だけカイポケのサービス内容に合わせます（マスタは変えません）',
+                        onClick: () => void applyServiceContent(p),
+                      },
+                    ]}
+                  />
+                ))}
+                {qualificationMismatches.map((q) => (
+                  <SyncStripRow
+                    key={`mm-${q.name}`}
+                    testId="sync-master-qual-mismatch"
+                    dateLabel="スタッフ"
+                    kindLabel="資格"
+                    tag={{ label: 'ズレ', tone: 'update' }}
+                    headline={`${q.name} さん`}
+                    note={`カイポケ「${q.kaipokeQualification}」⇔ らく助「${q.rakusukeQualification}」（どちらが正しいかご確認ください）`}
+                  />
+                ))}
+                {qualificationMissing.map((q) => (
+                  <SyncStripRow
+                    key={`ms-${q.staffId ?? q.name}`}
+                    testId="sync-master-qual-missing"
+                    dateLabel="スタッフ"
+                    kindLabel="資格"
+                    tag={{ label: '未設定', tone: 'na' }}
+                    headline={`${q.name} さん`}
+                    note={`カイポケ: ${q.kaipokeQualification} ／ らく助: 未設定`}
+                    actions={[
+                      {
+                        label: 'カイポケの職種を採用',
+                        primary: true,
+                        disabled:
+                          !canEdit ||
+                          adoptingStaffId != null ||
+                          q.staffId == null ||
+                          !isKnownQualification(q.kaipokeQualification),
+                        testId: 'sync-master-qual-adopt',
+                        onClick: () => setAdoptTarget(q),
+                      },
+                    ]}
+                  />
+                ))}
+                {qualificationAmbiguous.map((q) => (
+                  <SyncStripRow
+                    key={`am-${q.name}`}
+                    testId="sync-master-qual-ambiguous"
+                    dateLabel="スタッフ"
+                    kindLabel="資格"
+                    tag={{ label: '判別不可', tone: 'na' }}
+                    headline={`${q.name} さん`}
+                    note={`同じ名前の在職スタッフが複数います（カイポケ「${q.kaipokeQualification}」）。スタッフマスタで表記を分けてから設定してください`}
+                  />
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <p className="mt-2 text-[12px] text-text-muted" data-testid="sync-needs-check-empty">
+              違いはありません。職種の違いは、下の［名簿を確かめる］で読むと出ます。
+            </p>
+          )}
+
+          {/* 名簿を確かめる (Phase M・master-reconcile)。 */}
+          <div
+            className="mt-3 border-t border-dashed border-border-subtle pt-2.5"
+            data-testid="sync-master"
+          >
+            <h4 className="mb-1 text-[13px] font-bold text-text-secondary">名簿を確かめる</h4>
+            <small className="text-[12px] text-text-muted" data-testid="sync-master-summary">
+              {rec.masterResult
+                ? `名簿（患者・スタッフの氏名）の見比べ: 一致 ${
+                    rec.masterResult.patients.matched + rec.masterResult.staff.matched
+                  } / 表記ズレ ${
+                    rec.masterResult.patients.notationDiff.length +
+                    rec.masterResult.staff.notationDiff.length
+                  }`
+                : '名簿（患者・スタッフの氏名）の見比べはまだです'}
+            </small>
+
+            <div className="mt-2 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2.5 text-[12px]"
+                  disabled={actionsDisabled}
+                  data-testid="sync-master-button"
+                  title="カイポケのこの月の予定に出てくる名前と、らく助の患者様・職員の登録の名前を見比べます（約 1 分）"
+                  onClick={() => void rec.runMasterReconcile()}
+                >
+                  名簿を確かめる（約 1 分）
+                </Button>
+              </div>
+              {rec.masterResult == null ? (
+                <p className="text-[12px] text-text-muted">
+                  利用者・職員の名前の書き方を、カイポケと見比べます（見るだけ）。
+                  取り込む・送るで名前が結び付かないときに使います。
+                </p>
+              ) : (
+                <div className="space-y-1.5" data-testid="sync-master-result">
+                  {(
+                    [
+                      { label: '患者', g: rec.masterResult.patients },
+                      { label: 'スタッフ', g: rec.masterResult.staff },
+                    ] as const
+                  ).map(({ label, g }) => (
+                    <div key={label} className="rounded border border-border-subtle px-2 py-1.5">
+                      <p className="text-[12px] font-bold text-text-primary">
+                        {label}: 一致 {g.matched} ・ 表記ズレ {g.notationDiff.length} ・
+                        カイポケのみ {g.kaipokeOnly.length} ・ らく助のみ {g.rakusukeOnly.length}
+                      </p>
+                      {g.notationDiff.length > 0 ? (
+                        <p className="mt-0.5 text-[12px] text-amber-800">
+                          🟡
+                          表記ズレ（同期では自動で合わせています。らく助の登録の名前をカイポケにそろえると安心です）:{' '}
+                          {g.notationDiff
+                            .map((d) => `カイポケ「${d.kaipoke}」⇔らく助「${d.rakusuke}」`)
+                            .join(' / ')}
+                        </p>
+                      ) : null}
+                      {g.kaipokeOnly.length > 0 ? (
+                        <p className="mt-0.5 text-[12px] text-violet-800">
+                          🟣 カイポケのみ（らく助未登録）:{' '}
+                          {g.kaipokeOnly
+                            .map((n) =>
+                              // スタッフ側だけ、カイポケの職種を氏名に添える (資格未登録の
+                              // 人を新規登録するとき、何の資格で作ればよいかが分かる)。
+                              label === 'スタッフ' && kaipokeQualificationByName.get(n)
+                                ? `${n}（${kaipokeQualificationByName.get(n)}）`
+                                : n,
+                            )
+                            .join('、')}
+                        </p>
+                      ) : null}
+                      {g.rakusukeOnly.length > 0 ? (
+                        <p className="mt-0.5 text-[12px] text-sky-800">
+                          🔵 らく助のみ（当月のカイポケスケジュールに未出現）:{' '}
+                          {g.rakusukeOnly.join('、')}
+                        </p>
+                      ) : null}
+                    </div>
+                  ))}
+                  <div
+                    className="rounded border border-border-subtle px-2 py-1.5"
+                    data-testid="sync-master-qualifications"
+                  >
+                    <p className="text-[12px] font-bold text-text-primary">
+                      資格: ズレ {qualificationMismatches.length} ・ 未設定{' '}
+                      {qualificationMissing.length}
+                      {qualificationAmbiguous.length > 0
+                        ? ` ・ 同名で判別不可 ${qualificationAmbiguous.length}`
+                        : ''}
+                    </p>
+                    <p className="mt-0.5 text-[12px] text-text-muted">
+                      {needsCheckCount > 0
+                        ? '内容は上の「職種とサービス内容の違い」に出しています。'
+                        : 'カイポケの職種と一致しています（正看/准看の判定は正しく出ます）。'}
+                    </p>
+                  </div>
+                  <p className="text-[11px] text-text-muted">
+                    ※ カイポケ側は「当月のスケジュールに現れた氏名」で判定します
+                    （予定の無い方は判定できません）。
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <p className="mt-3 border-t border-dashed border-border-subtle pt-2.5 text-[12px] text-text-muted">
+            この週の記録（送った・取り込んだ結果の A4）は、
+            <Link
+              href={RENKEI_SYSTEM_HREF}
+              className="text-brand-primary underline underline-offset-2"
+              data-testid="sync-more-system-link"
+            >
+              連携の画面の［仕組みのようす］
+            </Link>
+            で見られます。
+          </p>
         </div>
       ) : null}
 
@@ -1534,6 +1986,14 @@ export function SyncBar({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {daily.on ? (
+        <DailySyncDialog
+          kind={dailyOpen}
+          officeId={daily.officeId}
+          onClose={() => setDailyOpen(null)}
+        />
+      ) : null}
     </section>
   );
 }

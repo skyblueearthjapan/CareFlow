@@ -87,10 +87,10 @@ const msg = (err: unknown): string => (err instanceof Error ? err.message : Stri
  *
  * シートは 1 回の適用で applied になるため、失敗行が画面に残ったまま「取り込む」を
  * 再押下すると必ずこれになる。生の `API 409 (...)` を見せても手の打ちようがないので、
- * 「🔄 同期確認 をやり直す」へ誘導する文言に翻訳する (2026-08-24 本番の実録)。
+ * ［確かめる］でもう一度読むよう誘導する文言に翻訳する (2026-08-24 本番の実録)。
  */
 export const SHEET_APPLIED_MESSAGE =
-  'この差分は既に取り込み済みです。🔄 同期確認 をもう一度実行して最新の差分を取得してください';
+  'この違いはもう取り込みました。［確かめる］でもう一度読んでください';
 
 const isSheetAlreadyApplied = (err: unknown): boolean =>
   err instanceof ApiError &&
@@ -152,12 +152,13 @@ export function useKaipokeReconcile({
         setInSheetId(res.sheetId);
         setAppliedItemIds(new Set());
         setSheetApplied(false);
-        if (!silent) toast.success(`取込差分を計算しました（${res.summary.total ?? 0} 件）`);
+        if (!silent)
+          toast.success(`打刻のない日も確かめました（違い ${res.summary.total ?? 0} 件）`);
         return res.sheetId;
       } catch (err) {
         // 全曜日差分は「あると嬉しい」もの。失敗しても突合結果そのものは残す。
-        setError(`取込差分（全曜日）の計算に失敗しました: ${msg(err)}`);
-        toast.error(`取込差分の計算に失敗しました: ${msg(err)}`);
+        setError(`打刻のない日を確かめられませんでした: ${msg(err)}`);
+        toast.error(`打刻のない日を確かめられませんでした: ${msg(err)}`);
         return null;
       } finally {
         setBusyKey(null);
@@ -274,7 +275,7 @@ export function useKaipokeReconcile({
         // 何も適用済みにせず、次の再突合で判定させる。
         .filter(() => !(res.failed > 0 && res.results.length === 0));
       if (res.failed > 0) {
-        const m = `一部の取込に失敗しました（成功 ${ok} / 失敗 ${res.failed}）`;
+        const m = `一部を取り込めませんでした（取り込めた ${ok} 件・取り込めなかった ${res.failed} 件）`;
         setError(m);
         toast.error(m);
       } else {
@@ -292,8 +293,8 @@ export function useKaipokeReconcile({
         });
       }
     } catch (err) {
-      setError(`取込に失敗しました: ${msg(err)}`);
-      toast.error(`取込に失敗しました: ${msg(err)}`);
+      setError(`取り込めませんでした: ${msg(err)}`);
+      toast.error(`取り込めませんでした: ${msg(err)}`);
     } finally {
       setBusyKey(null);
     }
@@ -318,7 +319,7 @@ export function useKaipokeReconcile({
       ),
     ];
     if (days.length === 0) {
-      const m = 'この差分の日付を特定できませんでした';
+      const m = 'この違いの日付が分かりませんでした';
       setError(m);
       toast.error(m);
       return;
@@ -345,12 +346,12 @@ export function useKaipokeReconcile({
         .filter((id) => !failedIds.has(id))
         .filter(() => !(res.failed > 0 && res.results.length === 0));
       if (res.failed > 0) {
-        const m = `一部の取込に失敗しました（成功 ${ok} / 失敗 ${res.failed}）`;
+        const m = `一部を取り込めませんでした（取り込めた ${ok} 件・取り込めなかった ${res.failed} 件）`;
         setError(m);
         toast.error(m);
       } else {
         setError(null);
-        toast.success(`カイポケの差分を取り込みました（${targetIds.length} 件）`);
+        toast.success(`カイポケの違いを取り込みました（${targetIds.length} 件）`);
       }
       if (doneIds.length > 0) {
         setAppliedItemIds((prev) => {
@@ -367,8 +368,8 @@ export function useKaipokeReconcile({
         setError(SHEET_APPLIED_MESSAGE);
         toast.error(SHEET_APPLIED_MESSAGE);
       } else {
-        setError(`取込に失敗しました: ${msg(err)}`);
-        toast.error(`取込に失敗しました: ${msg(err)}`);
+        setError(`取り込めませんでした: ${msg(err)}`);
+        toast.error(`取り込めませんでした: ${msg(err)}`);
       }
     } finally {
       setBusyKey(null);
@@ -413,12 +414,12 @@ export function useKaipokeReconcile({
       });
       setError(null);
       toast.success(
-        `らく助を正としてカイポケへ上書き送信を始めました（${reversed.item_count} 件・` +
-          '1件あたり約30〜60秒）。終わったら 🔄 同期確認をもう一度押すと安心です',
+        `らく助の予定をカイポケへ送り始めました（${reversed.item_count} 件・` +
+          '1件あたり約30〜60秒）。終わったら［確かめる］でもう一度読むと安心です',
       );
     } catch (err) {
-      setError(`上書き送信に失敗しました: ${apiErrorMessage(err)}`);
-      toast.error(`上書き送信に失敗しました: ${apiErrorMessage(err)}`);
+      setError(`らく助の予定を送れませんでした: ${apiErrorMessage(err)}`);
+      toast.error(`らく助の予定を送れませんでした: ${apiErrorMessage(err)}`);
     } finally {
       setBusyKey(null);
     }

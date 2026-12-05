@@ -1,17 +1,15 @@
 'use client';
 
 /**
- * DailySyncBar — スケジュールの画面の上の帯に置く「今日の同期」のボタン 2 つ (§3-1)。
+ * 今日の同期の、帯まわりの部品 (§3-1・連携の段階 3 §16-2)。
  *
- *   ［⇩ カイポケから取り込む］(今日／明日／今週) ［⇧ カイポケへ送る］(日／週／月)
- *
- * 押すと確かめの一覧の窓が開き、カイポケを読む (見るだけ・段階 1)。
- * 管理者で、旗 `kaipoke_daily_sync` が ON の拠点があるときだけ出す (既定は何も出さない)。
+ * 帯そのものは `SyncBar` の 1 行だけ (同じ名前のボタンを 2 行並べない)。ここには
+ * 旗の判定 (`useDailySyncBand`)・拠点を選ぶ欄 (`OfficePicker`)・確かめの一覧の窓
+ * (`DailySyncDialog`) を置く。窓を開くとカイポケを読む (見るだけ・段階 1)。
  */
 import * as React from 'react';
 import { useSession } from 'next-auth/react';
 
-import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
@@ -41,18 +39,27 @@ export function OfficePicker({
   offices,
   value,
   onChange,
+  label = '拠点',
+  compact = false,
 }: {
   offices: ReadonlyArray<{ id: string; name: string }>;
   value: string;
   onChange: (id: string) => void;
+  /** 欄の名前 (帯の中では「一覧の拠点」)。 */
+  label?: string;
+  /** 帯の中に置くとき (高さ h-8・文字 13px で帯のボタンにそろえる)。 */
+  compact?: boolean;
 }) {
   if (offices.length < 2) return null;
   return (
-    <label className="flex items-center gap-2 text-sm">
-      <span>拠点</span>
+    <label className={cn('flex items-center gap-2', compact ? 'text-[13px]' : 'text-sm')}>
+      <span>{label}</span>
       <select
-        aria-label="拠点"
-        className="h-9 rounded-md border border-border-default px-2 text-sm"
+        aria-label={label}
+        className={cn(
+          'rounded-md border border-border-default px-2',
+          compact ? 'h-8 text-[13px]' : 'h-9 text-sm',
+        )}
         value={value}
         onChange={(e) => onChange(e.target.value)}
       >
@@ -66,48 +73,54 @@ export function OfficePicker({
   );
 }
 
-export function DailySyncBar({ className }: { className?: string }) {
+/**
+ * 帯 (スケジュールの画面の上の 1 行) で使う、今日の同期の拠点。
+ *
+ * 管理者で、旗 `kaipoke_daily_sync` が ON の拠点があるときだけ `on` になる。
+ * スケジュールで拠点を 1 つ選んでいるときは、その拠点の旗だけで決める (段階 3 §16-2)。
+ * 「全拠点」のときは旗が ON の拠点を並べ、2 つ以上なら帯に拠点を選ぶ欄を出す。
+ */
+export function useDailySyncBand(scheduleOfficeId: string | null = null) {
   const { data: session, status } = useSession();
   const isAdmin = status === 'authenticated' && isAdminRole(session?.user?.role);
-  const offices = useDailySyncOffices(isAdmin);
-  const [officeId, setOfficeId] = React.useState<string>('');
-  const [open, setOpen] = React.useState<Exclude<DailySyncKind, 'actual_send'> | null>(null);
+  const flagged = useDailySyncOffices(isAdmin);
+  const offices = scheduleOfficeId ? flagged.filter((o) => o.id === scheduleOfficeId) : flagged;
+  const [picked, setPicked] = React.useState<string>('');
+  const officeId = offices.find((o) => o.id === picked)?.id ?? offices[0]?.id ?? '';
+  return {
+    on: isAdmin && offices.length > 0,
+    offices,
+    officeId,
+    setOfficeId: setPicked,
+  };
+}
 
-  const current = offices.find((o) => o.id === officeId)?.id ?? offices[0]?.id ?? '';
-  if (!isAdmin || offices.length === 0) return null;
-
+/**
+ * 今日の同期の確かめの一覧の窓 (見るだけ・段階 1)。帯の ⇩・⇧ の欄の［一覧を開く］から開く。
+ * `kind` が null の間は閉じている。
+ */
+export function DailySyncDialog({
+  kind,
+  officeId,
+  onClose,
+}: {
+  kind: Exclude<DailySyncKind, 'actual_send'> | null;
+  officeId: string;
+  onClose: () => void;
+}) {
   return (
-    <div
-      className={cn(
-        'flex flex-wrap items-center gap-2 rounded-md border border-border-default bg-bg-base px-3 py-2 text-sm',
-        className,
-      )}
-      role="group"
-      aria-label="今日の同期"
-      data-testid="daily-sync-bar"
-    >
-      <span className="font-bold">今日の同期</span>
-      <span className="text-xs text-text-secondary">確かめの一覧（見るだけ）</span>
-      <OfficePicker offices={offices} value={current} onChange={setOfficeId} />
-      <Button type="button" variant="outline" onClick={() => setOpen('plan_import')}>
-        ⇩ カイポケから取り込む
-      </Button>
-      <Button type="button" variant="outline" onClick={() => setOpen('plan_send')}>
-        ⇧ カイポケへ送る
-      </Button>
-      <Dialog open={open !== null} onOpenChange={(v) => (v ? undefined : setOpen(null))}>
-        <DialogContent className="max-h-[90vh] max-w-5xl">
-          {open ? (
-            <>
-              <DialogHeader>
-                <DialogTitle>{TITLES[open].title}</DialogTitle>
-                <DialogDescription className="text-sm">{TITLES[open].desc}</DialogDescription>
-              </DialogHeader>
-              <DailySyncPanel key={`${open}-${current}`} kind={open} officeId={current} autoRead />
-            </>
-          ) : null}
-        </DialogContent>
-      </Dialog>
-    </div>
+    <Dialog open={kind !== null} onOpenChange={(v) => (v ? undefined : onClose())}>
+      <DialogContent className="max-h-[90vh] max-w-5xl" data-testid="daily-sync-dialog">
+        {kind ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>{TITLES[kind].title}（今日の同期の一覧）</DialogTitle>
+              <DialogDescription className="text-sm">{TITLES[kind].desc}</DialogDescription>
+            </DialogHeader>
+            <DailySyncPanel key={`${kind}-${officeId}`} kind={kind} officeId={officeId} autoRead />
+          </>
+        ) : null}
+      </DialogContent>
+    </Dialog>
   );
 }

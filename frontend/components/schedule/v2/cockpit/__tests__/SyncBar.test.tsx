@@ -18,6 +18,23 @@ const serviceOverrideMutateAsync = vi.fn();
 const updateStaffMutateAsync = vi.fn();
 const startApplyMutateAsync = vi.fn();
 const sendEventsMutateAsync = vi.fn();
+const diffLocalMutateAsync = vi.fn();
+const crossItemsRefetch = vi.fn();
+/** 月をまたぐ週で、diff-local のシートから読んだ行 (useCorrectionItems の中身)。 */
+let crossItems: unknown[] | null = null;
+/** 連携の画面で月をまとめて送る 1 回の状態 (null = 動いていない)。 */
+let monthSendState: string | null = null;
+/** 月ごとの展開の状態 (useExpandStatus の中身)。無い月は「分からない」。 */
+let expandedByMonth: Record<string, boolean> = {};
+/** 今日の同期の旗 (useDailySyncBand の戻り値)。 */
+const dailyBand = {
+  on: false,
+  offices: [] as { id: string; name: string }[],
+  officeId: '',
+  setOfficeId: vi.fn(),
+};
+/** useDailySyncBand に渡された拠点 (スケジュールで選んでいる拠点)。 */
+let dailyBandArg: string | null | undefined;
 const reconcileStub = {
   phase: 'idle' as string,
   error: null as string | null,
@@ -55,6 +72,31 @@ vi.mock('@/lib/queries/staff', () => ({
 vi.mock('@/lib/queries/integrations', () => ({
   useStartApply: () => ({ mutateAsync: startApplyMutateAsync }),
   useSendEventsOutbound: () => ({ mutateAsync: sendEventsMutateAsync }),
+  useStartDiffLocal: () => ({ mutateAsync: diffLocalMutateAsync }),
+  useExpandStatus: (month: string | null) => ({
+    data: month && month in expandedByMonth ? { expanded: expandedByMonth[month] } : undefined,
+  }),
+  useCorrectionItems: (sheetId: string | undefined) => ({
+    data: sheetId && crossItems ? { items: crossItems } : undefined,
+    refetch: crossItemsRefetch,
+  }),
+}));
+vi.mock('@/lib/queries/monthSend', () => ({
+  useMonthSend: () => ({
+    data: monthSendState ? { active: { state: monthSendState } } : undefined,
+  }),
+}));
+vi.mock('@/components/daily-sync/DailySyncBar', () => ({
+  useDailySyncBand: (officeId: string | null) => {
+    dailyBandArg = officeId;
+    return dailyBand;
+  },
+  OfficePicker: ({ offices, label }: { offices: unknown[]; label?: string }) =>
+    offices.length >= 2 ? (
+      <select aria-label={label ?? '拠点'} data-testid="office-picker" />
+    ) : null,
+  DailySyncDialog: ({ kind, officeId }: { kind: string | null; officeId: string }) =>
+    kind ? <div data-testid="daily-sync-dialog" data-kind={kind} data-office={officeId} /> : null,
 }));
 vi.mock('../useKaipokeReconcile', () => ({
   useKaipokeReconcile: (opts: { onReady?: () => void }) => {
@@ -81,6 +123,13 @@ const DIFF_EVENT = '00000000-0000-4000-8000-00000000d002';
 const today = new Date();
 const nextMonday = new Date(today);
 nextMonday.setDate(today.getDate() + ((8 - today.getDay()) % 7 || 7));
+// 月をまたぐ週 (§16-3) は別の形になるので、ふつうの試験は月の中に収まる週を使う。
+if (
+  new Date(nextMonday.getFullYear(), nextMonday.getMonth(), nextMonday.getDate() + 6).getMonth() !==
+  nextMonday.getMonth()
+) {
+  nextMonday.setDate(nextMonday.getDate() + 7);
+}
 const iso = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const WEEK_START = iso(nextMonday);
@@ -322,7 +371,15 @@ async function openInPanel() {
   return screen.getByTestId('sync-panel-in');
 }
 
-/** 🔄 同期確認 パネルを開く。 */
+/** ［詳しく］の欄を開く (名簿・職種とサービス内容の違い)。 */
+async function openMorePanel() {
+  // まだ送っていない予定の数え (未送信) が終わってから開く。
+  await waitFor(() => expect(screen.getByTestId('sync-open-out')).toBeEnabled());
+  fireEvent.click(screen.getByTestId('sync-open-more'));
+  return screen.getByTestId('sync-panel-more');
+}
+
+/** ［確かめる］の欄を開く。 */
 async function openCheckPanel() {
   await waitFor(() => expect(screen.getByTestId('sync-open-check')).toBeEnabled());
   fireEvent.click(screen.getByTestId('sync-open-check'));
@@ -334,6 +391,11 @@ beforeEach(() => {
   Object.assign(reconcileStub, RECONCILE_DEFAULTS);
   reconcileStub.diffs = [];
   startApplyMutateAsync.mockResolvedValue({ jobId: 'j1' });
+  crossItems = null;
+  monthSendState = null;
+  expandedByMonth = {};
+  Object.assign(dailyBand, { on: false, offices: [], officeId: '' });
+  dailyBandArg = undefined;
 });
 
 describe('SyncBar — ストリップ (常時1行)', () => {
@@ -344,13 +406,13 @@ describe('SyncBar — ストリップ (常時1行)', () => {
     await waitFor(() =>
       expect(screen.getByTestId('sync-status')).toHaveTextContent('✓ カイポケと同じ'),
     );
-    const counts = screen.getByTestId('sync-counts');
-    expect(counts).toHaveTextContent('カイポケから 0');
-    expect(counts).toHaveTextContent('らく助から 0');
-    expect(counts).toHaveTextContent('要確認 0');
+    expect(screen.getByTestId('sync-open-in')).toHaveTextContent('⇩ カイポケから取り込む 0');
+    expect(screen.getByTestId('sync-open-out')).toHaveTextContent('⇧ カイポケへ送る 0');
+    // 職種とサービス内容の違いが無ければ［詳しく］に数を出さない。
+    expect(screen.queryByTestId('sync-more-count')).toBeNull();
   });
 
-  it('差分があれば ⚠ 差分あり + 件数チップ + ボタンの件数が揃う', async () => {
+  it('違いがあれば ⚠ 違いがあります + ボタンの件数が揃う', async () => {
     unsentMutateAsync.mockResolvedValue({
       ...EMPTY_SUMMARY,
       items: [item(ITEM_FUTURE, FUTURE_DAY), item(ITEM_PAST, '2020-01-06')],
@@ -359,22 +421,20 @@ describe('SyncBar — ストリップ (常時1行)', () => {
     });
     reconcileStub.diffs = [visitDiff(), eventDiff()];
     renderBar();
-    await waitFor(() => expect(screen.getByTestId('sync-status')).toHaveTextContent('⚠ 差分あり'));
-    const counts = screen.getByTestId('sync-counts');
-    // カイポケから = 取込差分 / らく助から = 送れる未送信 (当日以前は数えない)
-    expect(counts).toHaveTextContent('カイポケから 2');
-    expect(counts).toHaveTextContent('らく助から 1');
+    await waitFor(() =>
+      expect(screen.getByTestId('sync-status')).toHaveTextContent('⚠ 違いがあります'),
+    );
+    // ⇩ = 取り込む違い / ⇧ = 送れる未送信 (今日と過去の日は数えない)
+    expect(screen.queryByTestId('sync-counts')).toBeNull();
     expect(screen.getByTestId('sync-open-in')).toHaveTextContent('⇩ カイポケから取り込む 2');
     expect(screen.getByTestId('sync-open-out')).toHaveTextContent('⇧ カイポケへ送る 1');
   });
 
-  it('カイポケ側の控えが無ければ ? 未確認', async () => {
+  it('カイポケの控えが無ければ ? まだ読んでいません', async () => {
     unsentMutateAsync.mockResolvedValue({ ...EMPTY_SUMMARY, snapshot: null, sheet_id: null });
     renderBar();
     await waitFor(() =>
-      expect(screen.getByTestId('sync-status')).toHaveTextContent(
-        '? 未確認（カイポケ側の控えがありません）',
-      ),
+      expect(screen.getByTestId('sync-status')).toHaveTextContent('? まだ読んでいません'),
     );
   });
 
@@ -383,7 +443,7 @@ describe('SyncBar — ストリップ (常時1行)', () => {
     reconcileStub.busyKey = '__in_diff__';
     renderBar();
     await waitFor(() => expect(unsentMutateAsync).toHaveBeenCalled());
-    expect(screen.getByTestId('sync-status')).toHaveTextContent('らく助が確認中');
+    expect(screen.getByTestId('sync-status')).toHaveTextContent('らく助が読んでいます');
     for (const id of ['sync-open-in', 'sync-open-out', 'sync-open-check']) {
       expect(screen.getByTestId(id)).toBeDisabled();
     }
@@ -554,7 +614,7 @@ describe('SyncBar — ⇧ カイポケへ送る', () => {
     expect(rows[0]).toHaveTextContent('田中 様 10:00');
     expect(rows[0]).toHaveTextContent('時刻 10:00〜11:00 → 10:30〜11:30');
     expect(screen.getByTestId('sync-out-past-note')).toHaveTextContent(
-      '当日以前の予定は実績保護のため送れません（1件・非表示）',
+      '今日と過去の日は送れません（1件・出していません）',
     );
 
     fireEvent.click(within(rows[0]!).getByTestId('sync-out-send'));
@@ -594,11 +654,11 @@ describe('SyncBar — ⇧ カイポケへ送る', () => {
     renderBar();
     await openOutPanel();
 
-    // 「らく助から」は送れる分だけ数える
-    expect(screen.getByTestId('sync-counts')).toHaveTextContent('らく助から 1');
+    // ⇧ の数は送れる分だけ数える
+    expect(screen.getByTestId('sync-open-out')).toHaveTextContent('⇧ カイポケへ送る 1');
     const rows = screen.getAllByTestId('sync-out-row');
     expect(rows).toHaveLength(2);
-    const blocked = rows.find((r) => r.textContent?.includes('自動送信不可'))!;
+    const blocked = rows.find((r) => r.textContent?.includes('送れない'))!;
     expect(blocked).toHaveTextContent('准看護師／一般の登録は、らく助からはまだ送れません');
     expect(within(blocked).getByTestId('sync-out-send')).toBeDisabled();
     const ok = rows.find((r) => r !== blocked)!;
@@ -615,8 +675,8 @@ describe('SyncBar — ⇧ カイポケへ送る', () => {
     renderBar();
     await openOutPanel();
 
-    // 「らく助から」は送れる分だけ数える
-    expect(screen.getByTestId('sync-counts')).toHaveTextContent('らく助から 1');
+    // ⇧ の数は送れる分だけ数える
+    expect(screen.getByTestId('sync-open-out')).toHaveTextContent('⇧ カイポケへ送る 1');
     const rows = screen.getAllByTestId('sync-out-row');
     expect(rows).toHaveLength(2);
     const blocked = rows.find((r) => r.textContent?.includes('担当なし'))!;
@@ -685,7 +745,7 @@ describe('SyncBar — ⇧ カイポケへ送る', () => {
     const all = screen.getByTestId('sync-unsent-send-all');
     expect(all).toHaveTextContent('⇧ 1件すべて送る');
     fireEvent.click(all);
-    expect(all).toHaveTextContent('1件すべて送信？もう一度押す');
+    expect(all).toHaveTextContent('1件すべて送る？もう一度押す');
     expect(startApplyMutateAsync).not.toHaveBeenCalled();
 
     fireEvent.click(all);
@@ -698,11 +758,13 @@ describe('SyncBar — ⇧ カイポケへ送る', () => {
     );
   });
 
-  it('控えが無いときは「🔄 同期確認で最新を読み込んで」と案内する', async () => {
+  it('控えが無いときは「［確かめる］でカイポケを読んで」と案内する', async () => {
     unsentMutateAsync.mockResolvedValue({ ...EMPTY_SUMMARY, snapshot: null, sheet_id: null });
     renderBar();
     await openOutPanel();
-    expect(screen.getByTestId('sync-out-empty')).toHaveTextContent('🔄 同期確認');
+    expect(screen.getByTestId('sync-out-empty')).toHaveTextContent(
+      '［確かめる］でカイポケを読んで',
+    );
   });
 
   // ── 送信済みの印は訪問キー基準 / 再計算では消えない (M1) ──
@@ -743,8 +805,8 @@ describe('SyncBar — ⇧ カイポケへ送る', () => {
   });
 });
 
-describe('SyncBar — 🔄 同期確認', () => {
-  it('結果がある状態では 🔄同期確認 は再実行せず開閉だけ (たたんでも結果は残る)。再実行は「再確認」', async () => {
+describe('SyncBar — 確かめる・詳しく', () => {
+  it('結果がある状態では［確かめる］は読み直さず開閉だけ (たたんでも結果は残る)。読み直しは［もう一度読む］', async () => {
     unsentMutateAsync.mockResolvedValue(EMPTY_SUMMARY);
     reconcileStub.phase = 'ready';
     renderBar();
@@ -771,7 +833,7 @@ describe('SyncBar — 🔄 同期確認', () => {
     expect(screen.getByTestId('sync-working')).toBeInTheDocument();
     const steps = screen.getByTestId('sync-progress');
     expect(steps).toHaveTextContent('ログイン');
-    expect(steps).toHaveTextContent('差分計算');
+    expect(steps).toHaveTextContent('違いを数える');
     // 作業中はサマリを出さない
     expect(screen.queryByTestId('sync-summary')).toBeNull();
   });
@@ -787,18 +849,19 @@ describe('SyncBar — 🔄 同期確認', () => {
     renderBar();
     await openCheckPanel();
     const summary = screen.getByTestId('sync-summary');
-    expect(summary).toHaveTextContent('カイポケ側で変わっている');
-    expect(summary).toHaveTextContent('らく助で変えた（未送信）');
-    expect(summary).toHaveTextContent('要確認');
+    expect(summary).toHaveTextContent('カイポケで変わっている');
+    expect(summary).toHaveTextContent('らく助で変えた（まだ送っていない）');
+    expect(summary).toHaveTextContent('職種とサービス内容の違い');
   });
 
-  it('実績のない日があれば「取込差分を計算」の案内を出す', async () => {
+  it('打刻のない日があれば［打刻のない日も確かめる］の案内を出す', async () => {
     unsentMutateAsync.mockResolvedValue(EMPTY_SUMMARY);
     reconcileStub.phase = 'ready';
     reconcileStub.visitsPlan = { replaceDays: ['2026-08-19'], replace: { inserted: 4 } };
     renderBar();
     await openCheckPanel();
-    expect(screen.getByTestId('sync-replace-days')).toHaveTextContent('実績のない日');
+    expect(screen.getByTestId('sync-replace-days')).toHaveTextContent('打刻のない日');
+    expect(screen.getByTestId('sync-in-diff-button')).toHaveTextContent('打刻のない日も確かめる');
     fireEvent.click(screen.getByTestId('sync-in-diff-button'));
     expect(reconcileStub.fetchInboundDiff).toHaveBeenCalled();
   });
@@ -817,7 +880,7 @@ describe('SyncBar — 🔄 同期確認', () => {
     });
     reconcileStub.phase = 'ready';
     renderBar();
-    await openCheckPanel();
+    await openMorePanel();
 
     const row = screen.getByTestId('sync-service-mismatch-row');
     expect(row).toHaveTextContent('田中');
@@ -844,7 +907,7 @@ describe('SyncBar — 🔄 同期確認', () => {
     });
     reconcileStub.phase = 'ready';
     renderBar();
-    await openCheckPanel();
+    await openMorePanel();
     expect(screen.queryByTestId('sync-service-mismatch-row')).toBeNull();
   });
 
@@ -900,7 +963,7 @@ describe('SyncBar — 🔄 同期確認', () => {
       ],
     };
     renderBar();
-    await openCheckPanel();
+    await openMorePanel();
 
     // 一致は出さない
     expect(screen.getByTestId('sync-needs-check')).not.toHaveTextContent('一致 太郎');
@@ -946,16 +1009,16 @@ describe('SyncBar — 🔄 同期確認', () => {
       ],
     };
     renderBar();
-    await openCheckPanel();
+    await openMorePanel();
     expect(screen.getByTestId('sync-master-qual-ambiguous')).toHaveTextContent(
       '同じ名前の在職スタッフが複数います',
     );
     expect(screen.queryByTestId('sync-master-qual-adopt')).toBeNull();
   });
 
-  // ── 👥 名簿の詳細 (折りたたみ) ──
+  // ── 名簿を確かめる (［詳しく］の中) ──
 
-  it('👥名簿の詳細を開くと突合結果を出す', async () => {
+  it('［詳しく］の名簿を確かめるに見比べの結果を出す', async () => {
     unsentMutateAsync.mockResolvedValue(EMPTY_SUMMARY);
     reconcileStub.phase = 'ready';
     reconcileStub.masterResult = {
@@ -969,11 +1032,7 @@ describe('SyncBar — 🔄 同期確認', () => {
       staff: { matched: 5, notationDiff: [], kaipokeOnly: [], rakusukeOnly: ['職員L'] },
     };
     renderBar();
-    await openCheckPanel();
-
-    // 畳んでいる間は一覧を出さない
-    expect(screen.queryByTestId('sync-master-result')).toBeNull();
-    fireEvent.click(screen.getByTestId('sync-master-toggle'));
+    await openMorePanel();
 
     const res = screen.getByTestId('sync-master-result');
     expect(res).toHaveTextContent('患者: 一致 12');
@@ -1004,8 +1063,7 @@ describe('SyncBar — 🔄 同期確認', () => {
       ],
     };
     renderBar();
-    await openCheckPanel();
-    fireEvent.click(screen.getByTestId('sync-master-toggle'));
+    await openMorePanel();
 
     const res = screen.getByTestId('sync-master-result');
     // スタッフ側だけ職種を添える (患者側はそのまま)。
@@ -1072,11 +1130,11 @@ describe('SyncBar — 非稼働患者', () => {
 
     const line = screen.getByTestId('sync-out-inactive-group');
     expect(line).toHaveTextContent('利用者B 様 入院中の取消 4 件');
-    expect(line).not.toHaveTextContent('送信対象外');
+    expect(line).not.toHaveTextContent('送れません');
     expect(screen.queryByTestId('sync-out-inactive-residue')).toBeNull();
   });
 
-  it('過去日を含むときは「（うち過去 M 件は送信対象外）」を添える', async () => {
+  it('過去の日を含むときは「（うち過去の日 M 件は送れません）」を添える', async () => {
     unsentMutateAsync.mockResolvedValue({
       ...EMPTY_SUMMARY,
       inactive_groups: [
@@ -1096,7 +1154,7 @@ describe('SyncBar — 非稼働患者', () => {
 
     const line = screen.getByTestId('sync-out-inactive-group');
     expect(line).toHaveTextContent('利用者B 様 入院中の取消 1 件');
-    expect(line).toHaveTextContent('（うち過去 3 件は送信対象外）');
+    expect(line).toHaveTextContent('（うち過去の日 3 件は送れません）');
   });
 
   it('inactive_residue > 0 なら「非稼働患者の予定が N 件残っています（要確認）」を出す', async () => {
@@ -1174,5 +1232,403 @@ describe('SyncBar — 非稼働患者', () => {
       '非稼働患者（取り込まない）',
     );
     expect(row).toHaveTextContent('非稼働患者の行（取り込むと予定が復活します）');
+  });
+});
+
+describe('SyncBar — 1 行の帯 (連携の段階 3 §16)', () => {
+  it('旗 OFF: 帯は 1 つ・同じ名前のボタンは 1 つずつ・今日の同期の入口は出さない', async () => {
+    unsentMutateAsync.mockResolvedValue(EMPTY_SUMMARY);
+    reconcileStub.phase = 'ready';
+    render(
+      <SyncBar weekStartIso={WEEK_START} canEdit officeId="office-1" onSelectDiff={vi.fn()} />,
+    );
+    // スケジュールで選んでいる拠点で旗を決める。
+    expect(dailyBandArg).toBe('office-1');
+    expect(screen.getAllByTestId('sync-bar')).toHaveLength(1);
+    expect(screen.getByTestId('sync-bar')).toHaveAttribute('data-daily-sync', 'off');
+    expect(screen.getByTestId('sync-strip')).toHaveTextContent('カイポケ');
+    expect(screen.getAllByRole('button', { name: /⇩ カイポケから取り込む/ })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /⇧ カイポケへ送る/ })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /^確かめる$/ })).toHaveLength(1);
+    expect(screen.queryByTestId('office-picker')).toBeNull();
+
+    await openInPanel();
+    expect(screen.queryByTestId('sync-daily-entry-in')).toBeNull();
+    // 入れ替えて取り込むは帯に置かず、連携の［困ったとき］へ案内する。
+    expect(screen.getByTestId('sync-in-trouble-link')).toHaveAttribute(
+      'href',
+      '/integrations/kaipoke#trouble',
+    );
+    expect(screen.getByTestId('sync-in-trouble-link')).toHaveTextContent(
+      '入れ替えて取り込むは連携の［困ったとき］へ',
+    );
+    fireEvent.click(screen.getByTestId('sync-open-out'));
+    expect(screen.queryByTestId('sync-daily-entry-out')).toBeNull();
+    expect(screen.queryByTestId('daily-sync-dialog')).toBeNull();
+  });
+
+  it('旗 ON: 帯は 1 つのまま・⇩⇧ の欄の［一覧を開く］で今日の同期の窓を開く', async () => {
+    unsentMutateAsync.mockResolvedValue(EMPTY_SUMMARY);
+    reconcileStub.phase = 'ready';
+    Object.assign(dailyBand, {
+      on: true,
+      offices: [
+        { id: 'o1', name: '本店' },
+        { id: 'o2', name: '支店' },
+      ],
+      officeId: 'o1',
+    });
+    renderBar();
+    expect(screen.getAllByTestId('sync-bar')).toHaveLength(1);
+    expect(screen.getByTestId('sync-bar')).toHaveAttribute('data-daily-sync', 'on');
+    // 拠点を選ぶ欄は帯には置かず、今日の同期の一覧の行に置く (一覧の拠点を選ぶ欄)。
+    expect(screen.queryByTestId('office-picker')).toBeNull();
+
+    await openInPanel();
+    // 帯のボタンと同じ名前のボタンは作らない。
+    expect(screen.getAllByRole('button', { name: /⇩ カイポケから取り込む/ })).toHaveLength(1);
+    const entryIn = screen.getByTestId('sync-daily-entry-in');
+    expect(entryIn).toHaveTextContent('今日の同期の一覧');
+    // 全拠点で、旗が ON の拠点が 2 つあれば「一覧の拠点」を出す。
+    expect(within(entryIn).getByRole('combobox', { name: '一覧の拠点' })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('sync-daily-open-in'));
+    const dialog = screen.getByTestId('daily-sync-dialog');
+    expect(dialog).toHaveAttribute('data-kind', 'plan_import');
+    expect(dialog).toHaveAttribute('data-office', 'o1');
+
+    // 今の帯の取り込む働きは残る (今日の同期はまだ見るだけ)。
+    expect(screen.getByTestId('sync-in-apply-all')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('sync-open-out'));
+    expect(screen.getAllByRole('button', { name: /⇧ カイポケへ送る/ })).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('sync-daily-open-out'));
+    expect(screen.getByTestId('daily-sync-dialog')).toHaveAttribute('data-kind', 'plan_send');
+  });
+
+  it('旗 ON の拠点が 1 つだけなら「一覧の拠点」は出さない', async () => {
+    unsentMutateAsync.mockResolvedValue(EMPTY_SUMMARY);
+    reconcileStub.phase = 'ready';
+    Object.assign(dailyBand, { on: true, offices: [{ id: 'o1', name: '本店' }], officeId: 'o1' });
+    renderBar();
+    const panel = await openInPanel();
+    expect(within(panel).getByTestId('sync-daily-entry-in')).toBeInTheDocument();
+    expect(screen.queryByTestId('office-picker')).toBeNull();
+  });
+
+  it('旗が OFF になったら、開いていた今日の同期の窓を閉じる', async () => {
+    unsentMutateAsync.mockResolvedValue(EMPTY_SUMMARY);
+    reconcileStub.phase = 'ready';
+    Object.assign(dailyBand, { on: true, offices: [{ id: 'o1', name: '本店' }], officeId: 'o1' });
+    const { refresh } = renderBar();
+    await openInPanel();
+    fireEvent.click(screen.getByTestId('sync-daily-open-in'));
+    expect(screen.getByTestId('daily-sync-dialog')).toBeInTheDocument();
+    // 拠点を切り替えて旗が OFF の拠点になった。
+    Object.assign(dailyBand, { on: false, offices: [], officeId: '' });
+    refresh();
+    expect(screen.queryByTestId('daily-sync-dialog')).toBeNull();
+    // もう一度 ON に戻っても、勝手に窓は開かない。
+    Object.assign(dailyBand, { on: true, offices: [{ id: 'o1', name: '本店' }], officeId: 'o1' });
+    refresh();
+    expect(screen.queryByTestId('daily-sync-dialog')).toBeNull();
+  });
+
+  it('［詳しく］に名簿を確かめる・職種とサービス内容の違い・この週の記録を出す', async () => {
+    unsentMutateAsync.mockResolvedValue({
+      ...EMPTY_SUMMARY,
+      items: [servicePairAdd(), servicePairDelete()],
+      sendable_count: 0,
+      rpa_unsupported_count: 2,
+    });
+    renderBar();
+    await waitFor(() => expect(screen.getByTestId('sync-more-count')).toHaveTextContent('1'));
+    const more = await openMorePanel();
+    expect(more).toHaveTextContent('職種とサービス内容の違い');
+    expect(more).toHaveTextContent('名簿を確かめる');
+    expect(screen.getByTestId('sync-service-mismatch-row')).toBeInTheDocument();
+    expect(screen.getByTestId('sync-master-button')).toHaveTextContent('名簿を確かめる（約 1 分）');
+    expect(screen.getByTestId('sync-more-system-link')).toHaveAttribute(
+      'href',
+      '/integrations/kaipoke#system',
+    );
+    // 帯の中の言葉: 「修正」「突合」「差分」「同期確認」は出さない。
+    expect(screen.getByTestId('sync-bar').textContent).not.toMatch(/修正|突合|差分|同期確認/);
+  });
+});
+
+describe('SyncBar — 月をまたぐ週の ⇧ (段階 3 §16-3)', () => {
+  /** 来週から先で、月をまたぐ最初の週の月曜。 */
+  const crossMonday = (() => {
+    const d = new Date(nextMonday);
+    while (new Date(d.getFullYear(), d.getMonth(), d.getDate() + 6).getMonth() === d.getMonth()) {
+      d.setDate(d.getDate() + 7);
+    }
+    return d;
+  })();
+  const CROSS_WEEK = iso(crossMonday);
+  const CROSS_END = iso(
+    new Date(crossMonday.getFullYear(), crossMonday.getMonth(), crossMonday.getDate() + 6),
+  );
+  const M1 = CROSS_WEEK.slice(0, 7);
+  const M2 = CROSS_END.slice(0, 7);
+  const n1 = String(Number(M1.slice(5)));
+  const n2 = String(Number(M2.slice(5)));
+
+  /** diff-local のシートの行 (週の 1 日目 = 前の月・7 日目 = 次の月)。 */
+  function crossItem(id: string, dateIso: string, include = true) {
+    return { ...item(id, dateIso), include };
+  }
+
+  function renderCross() {
+    // 未送信の数えは、月をまたぐ週を安全のため空で返す (BE の今の動き)。
+    unsentMutateAsync.mockResolvedValue({
+      ...EMPTY_SUMMARY,
+      week_start: CROSS_WEEK,
+      snapshot: null,
+      sheet_id: null,
+      warnings: ['月をまたぐ週の未送信は判定できません。'],
+    });
+    return render(<SyncBar weekStartIso={CROSS_WEEK} canEdit onSelectDiff={vi.fn()} />);
+  }
+
+  it('読む前は「送るものはありません」を出さず、月ごとに分ける案内を出す', async () => {
+    renderCross();
+    await waitFor(() =>
+      expect(screen.getByTestId('sync-status')).toHaveTextContent('? 月をまたぐ週です'),
+    );
+    expect(screen.getByTestId('sync-open-out')).toHaveTextContent('⇧ カイポケへ送る ?');
+    await openOutPanel();
+    expect(screen.queryByTestId('sync-out-empty')).toBeNull();
+    expect(screen.queryByTestId('sync-unsent-send-all')).toBeNull();
+    const cross = screen.getByTestId('sync-out-cross');
+    expect(cross).toHaveTextContent(`この週は ${n1} 月と ${n2} 月にまたがります`);
+    expect(screen.getByTestId('sync-out-cross-renkei-link')).toHaveAttribute(
+      'href',
+      '/integrations/kaipoke#prep-step-2',
+    );
+  });
+
+  it('［カイポケを読んで月ごとに分ける］→ 月ごとの［⇧ N 月分を送る］は連携の画面の 2 と同じ口と中身で送る', async () => {
+    diffLocalMutateAsync.mockResolvedValue({ jobId: 'j-diff', sheetId: SHEET_ID, summary: {} });
+    const view = renderCross();
+    await openOutPanel();
+
+    fireEvent.click(screen.getByTestId('sync-out-cross-read'));
+    await waitFor(() =>
+      expect(diffLocalMutateAsync).toHaveBeenCalledWith({
+        month: M1,
+        weekStart: CROSS_WEEK,
+        weekEnd: CROSS_END,
+      }),
+    );
+    // 読んだシートの行: 前の月 1 件 (送った 1 件)・次の月 2 件。
+    crossItems = [
+      crossItem('00000000-0000-4000-8000-0000000000f1', CROSS_WEEK),
+      crossItem('00000000-0000-4000-8000-0000000000f2', CROSS_WEEK, false),
+      crossItem('00000000-0000-4000-8000-0000000000f3', CROSS_END),
+      crossItem('00000000-0000-4000-8000-0000000000f4', CROSS_END),
+    ];
+    view.rerender(<SyncBar weekStartIso={CROSS_WEEK} canEdit onSelectDiff={vi.fn()} />);
+
+    const row1 = await screen.findByTestId(`sync-out-cross-month-${M1}`);
+    expect(row1).toHaveTextContent('送れる 1 件');
+    expect(row1).toHaveTextContent('送った 1 件');
+    const row2 = screen.getByTestId(`sync-out-cross-month-${M2}`);
+    expect(row2).toHaveTextContent('送れる 2 件（変更 2）');
+    // 読んだ後は ⇧ の数に、月ごとの送れる件数を足す。
+    expect(screen.getByTestId('sync-open-out')).toHaveTextContent('⇧ カイポケへ送る 3');
+    expect(screen.getByTestId('sync-status')).toHaveTextContent('⚠ 違いがあります');
+
+    const send2 = screen.getByTestId(`sync-out-cross-send-${M2}`);
+    expect(send2).toHaveTextContent(`⇧ ${n2} 月分を送る 2`);
+    // 2 段の確かめ (1 回目は確かめ・2 回目で送る)。
+    fireEvent.click(send2);
+    // 送るのは全拠点のその月の分 (連携の画面の 2 と同じ) とはっきり言う。
+    expect(send2).toHaveTextContent(`全拠点の ${n2} 月分 2件を送ります。もう一度押す`);
+    expect(startApplyMutateAsync).not.toHaveBeenCalled();
+    fireEvent.click(send2);
+    await waitFor(() =>
+      expect(startApplyMutateAsync).toHaveBeenCalledWith({
+        sheetId: SHEET_ID,
+        dryRun: false,
+        month: M2,
+      }),
+    );
+    // 送った後は月ごとの件数を読み直す。
+    await waitFor(() => expect(crossItemsRefetch).toHaveBeenCalled());
+  });
+
+  /** 読んで、月ごとの行が出るところまで進める。 */
+  async function readCross(items: unknown[], reloadKey = 0) {
+    diffLocalMutateAsync.mockResolvedValue({ jobId: 'j-diff', sheetId: SHEET_ID, summary: {} });
+    unsentMutateAsync.mockResolvedValue({
+      ...EMPTY_SUMMARY,
+      week_start: CROSS_WEEK,
+      snapshot: null,
+      sheet_id: null,
+    });
+    const onSelectDiff = vi.fn();
+    const view = render(
+      <SyncBar
+        weekStartIso={CROSS_WEEK}
+        canEdit
+        reloadKey={reloadKey}
+        onSelectDiff={onSelectDiff}
+      />,
+    );
+    await openOutPanel();
+    fireEvent.click(screen.getByTestId('sync-out-cross-read'));
+    await waitFor(() => expect(diffLocalMutateAsync).toHaveBeenCalled());
+    crossItems = items;
+    const rerender = (key: number) =>
+      view.rerender(
+        <SyncBar weekStartIso={CROSS_WEEK} canEdit reloadKey={key} onSelectDiff={onSelectDiff} />,
+      );
+    rerender(reloadKey);
+    await screen.findByTestId(`sync-out-cross-month-${M2}`);
+    return rerender;
+  }
+
+  it('連携の画面で月をまとめて送っている間は、帯から月ごとに送らせない', async () => {
+    monthSendState = 'running';
+    await readCross([crossItem('00000000-0000-4000-8000-0000000000f3', CROSS_END)]);
+    expect(screen.getByTestId('sync-out-cross-month-sending')).toHaveTextContent(
+      'いま連携の画面で、月の予定をまとめてカイポケへ送っています',
+    );
+    expect(screen.getByTestId(`sync-out-cross-send-${M2}`)).toBeDisabled();
+  });
+
+  it('月をまとめて送る予約中 (まだ送っていない) は、帯から月ごとに送れる', async () => {
+    monthSendState = 'scheduled';
+    await readCross([crossItem('00000000-0000-4000-8000-0000000000f3', CROSS_END)]);
+    expect(screen.queryByTestId('sync-out-cross-month-sending')).toBeNull();
+    expect(screen.getByTestId(`sync-out-cross-send-${M2}`)).not.toBeDisabled();
+  });
+
+  it('読んだ後に盤面が変わったら (reloadKey)、読んだ結果を捨てて送れなくし「もう一度読んで」と出す', async () => {
+    const rerender = await readCross([
+      crossItem('00000000-0000-4000-8000-0000000000f3', CROSS_END),
+    ]);
+    const send2 = screen.getByTestId(`sync-out-cross-send-${M2}`);
+    // 1 回目 (確かめ) を押した後に盤面が変わる。
+    fireEvent.click(send2);
+    rerender(1);
+    await waitFor(() =>
+      expect(screen.getByTestId('sync-out-cross-stale')).toHaveTextContent(
+        '盤面が変わりました。もう一度読んでください',
+      ),
+    );
+    expect(screen.queryByTestId(`sync-out-cross-send-${M2}`)).toBeNull();
+    expect(screen.queryByTestId(`sync-out-cross-month-${M2}`)).toBeNull();
+    expect(screen.getByTestId('sync-open-out')).toHaveTextContent('⇧ カイポケへ送る ?');
+    expect(startApplyMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('［確かめる］で読み直したときも、月ごとに読んだ結果を捨てる', async () => {
+    await readCross([crossItem('00000000-0000-4000-8000-0000000000f3', CROSS_END)]);
+    act(() => reconcileOnReady?.());
+    await waitFor(() => expect(screen.getByTestId('sync-out-cross-stale')).toBeInTheDocument());
+    expect(screen.queryByTestId(`sync-out-cross-send-${M2}`)).toBeNull();
+  });
+
+  it('読んでいる間は、確かめるの段 (イベント・訪問…) を出さず、約 1 分と出す', async () => {
+    diffLocalMutateAsync.mockReturnValue(new Promise(() => {}));
+    renderCross();
+    await openOutPanel();
+    fireEvent.click(screen.getByTestId('sync-out-cross-read'));
+    await waitFor(() => expect(screen.getByTestId('sync-working')).toBeInTheDocument());
+    expect(screen.getByTestId('sync-working')).toHaveTextContent('約 1 分');
+    expect(screen.queryByTestId('sync-progress')).toBeNull();
+  });
+
+  it('読む前の ? は「まだ数えていません」と読み上げる', async () => {
+    renderCross();
+    // 役割のない span に aria-label は付けず、読み上げ用の文を中に置く。
+    const hidden = await screen.findByText('まだ数えていません');
+    expect(hidden).toHaveClass('sr-only');
+    expect(screen.getByTestId('sync-open-out')).toContainElement(hidden);
+  });
+
+  it('読めなかった後に盤面が変わっても「盤面が変わりました」と出さない', async () => {
+    diffLocalMutateAsync.mockRejectedValue(new Error('boom'));
+    const onSelectDiff = vi.fn();
+    unsentMutateAsync.mockResolvedValue({
+      ...EMPTY_SUMMARY,
+      week_start: CROSS_WEEK,
+      snapshot: null,
+      sheet_id: null,
+    });
+    const view = render(
+      <SyncBar weekStartIso={CROSS_WEEK} canEdit reloadKey={0} onSelectDiff={onSelectDiff} />,
+    );
+    await openOutPanel();
+    fireEvent.click(screen.getByTestId('sync-out-cross-read'));
+    await waitFor(() => expect(diffLocalMutateAsync).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByTestId('sync-out-cross-read')).not.toBeDisabled());
+    view.rerender(
+      <SyncBar weekStartIso={CROSS_WEEK} canEdit reloadKey={1} onSelectDiff={onSelectDiff} />,
+    );
+    await waitFor(() => expect(screen.getByTestId('sync-out-cross-read')).toBeInTheDocument());
+    expect(screen.queryByTestId('sync-out-cross-stale')).toBeNull();
+  });
+
+  it('取り込む違いがあれば、月をまたぐ週でも ⚠ を先に出す', async () => {
+    reconcileStub.phase = 'ready';
+    reconcileStub.diffs = [visitDiff()];
+    renderCross();
+    await waitFor(() =>
+      expect(screen.getByTestId('sync-status')).toHaveTextContent(
+        '⚠ 違いがあります・? 月をまたぐ週です',
+      ),
+    );
+  });
+
+  it('送れる行が無くても、月の境の移動・准看／一般・担当なしが残れば「カイポケと同じ」と言わない', async () => {
+    const moveOut = {
+      ...crossItem('00000000-0000-4000-8000-0000000000f5', CROSS_WEEK),
+      action: 'date_change',
+      after: {
+        ...crossItem('00000000-0000-4000-8000-0000000000f5', CROSS_END).after,
+      },
+    };
+    const junkan = {
+      ...crossItem('00000000-0000-4000-8000-0000000000f6', CROSS_END),
+      action: 'add',
+      rpa_unsupported: true,
+    };
+    const noStaff = {
+      ...crossItem('00000000-0000-4000-8000-0000000000f7', CROSS_END),
+      unassigned: true,
+    };
+    await readCross([moveOut, junkan, noStaff]);
+    expect(screen.getByTestId('sync-status')).toHaveTextContent(
+      '⚠ カイポケで手で合わせる予定が 3 件あります',
+    );
+    expect(screen.getByTestId('sync-status')).not.toHaveTextContent('カイポケと同じ');
+    const row1 = screen.getByTestId(`sync-out-cross-month-${M1}`);
+    expect(row1).toHaveTextContent('送れない 1 件（月の境をまたぐ日の移動 1）');
+    const row2 = screen.getByTestId(`sync-out-cross-month-${M2}`);
+    expect(row2).toHaveTextContent('送れる 0 件');
+    expect(row2).toHaveTextContent('送れない 2 件（准看・一般 1・担当なし 1）');
+    expect(screen.getByTestId(`sync-out-cross-send-${M2}`)).toBeDisabled();
+  });
+
+  it('その月の展開が済んでいなくて送る行がすべて追加なら「展開を忘れていませんか」と出す', async () => {
+    expandedByMonth = { [M1]: true, [M2]: false };
+    const add = (id: string, dateIso: string) => {
+      const base = crossItem(id, dateIso);
+      return { ...base, action: 'add', before: {} };
+    };
+    await readCross([
+      add('00000000-0000-4000-8000-0000000000f8', CROSS_WEEK),
+      add('00000000-0000-4000-8000-0000000000f9', CROSS_END),
+    ]);
+    const row2 = screen.getByTestId(`sync-out-cross-month-${M2}`);
+    expect(row2).toHaveTextContent('送れる 1 件（追加 1）');
+    expect(screen.getByTestId(`sync-out-cross-unexpanded-${M2}`)).toHaveTextContent(
+      '展開を忘れていませんか',
+    );
+    // 展開が済んでいる月には出さない。
+    expect(screen.queryByTestId(`sync-out-cross-unexpanded-${M1}`)).toBeNull();
   });
 });

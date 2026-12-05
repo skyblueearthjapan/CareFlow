@@ -1,10 +1,10 @@
 /**
  * 今日の同期の確かめの一覧 (見るだけ・段階 1): まとまり・印・向き・「昨日見送った」・
  * 押すボタンはまだ使えない、一覧を読めなかったときの［もう一度読む］、開き直したときの
- * 読みの使い回し、と、スケジュールの帯は管理者・旗 ON のときだけ出ること。
+ * 読みの使い回し、と、帯の今日の同期は管理者・旗 ON のときだけ on になること (連携の段階 3 §16-2)。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, renderHook, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { QueryClient } from '@tanstack/react-query';
@@ -54,7 +54,7 @@ vi.mock('@tanstack/react-query', async (importOriginal) => ({
   useQueryClient: () => qc,
 }));
 
-import { DailySyncBar } from '../DailySyncBar';
+import { DailySyncDialog, useDailySyncBand } from '../DailySyncBar';
 import { DailySyncPanel, canCheck, describeItem, groupsFor } from '../DailySyncPanel';
 
 function item(over: Partial<DailySyncItem>): DailySyncItem {
@@ -260,27 +260,54 @@ describe('DailySyncPanel', () => {
   });
 });
 
-describe('DailySyncBar', () => {
-  it('旗が ON の拠点が無ければ何も出さない', () => {
-    const { container } = render(<DailySyncBar />);
-    expect(container).toBeEmptyDOMElement();
+describe('useDailySyncBand・DailySyncDialog (帯の今日の同期)', () => {
+  it('旗が ON の拠点が無ければ off', () => {
+    const { result } = renderHook(() => useDailySyncBand(null));
+    expect(result.current.on).toBe(false);
   });
 
-  it('管理者でなければ出さない', () => {
+  it('管理者でなければ off', () => {
     state.role = 'staff';
     state.offices = [{ id: 'o1', name: '稲毛' }];
-    const { container } = render(<DailySyncBar />);
-    expect(container).toBeEmptyDOMElement();
+    const { result } = renderHook(() => useDailySyncBand(null));
+    expect(result.current.on).toBe(false);
   });
 
-  it('押すと確かめの一覧が開く', async () => {
-    const user = userEvent.setup();
+  it('全拠点のときは旗が ON の拠点を並べ、拠点を選ぶときはその拠点の旗だけで決める', () => {
+    state.offices = [
+      { id: 'o1', name: '稲毛' },
+      { id: 'o2', name: '幕張' },
+    ];
+    const all = renderHook(() => useDailySyncBand(null));
+    expect(all.result.current.on).toBe(true);
+    expect(all.result.current.offices).toHaveLength(2);
+    expect(all.result.current.officeId).toBe('o1');
+
+    const picked = renderHook(() => useDailySyncBand('o2'));
+    expect(picked.result.current.on).toBe(true);
+    expect(picked.result.current.offices).toEqual([{ id: 'o2', name: '幕張' }]);
+    expect(picked.result.current.officeId).toBe('o2');
+
+    const other = renderHook(() => useDailySyncBand('o9'));
+    expect(other.result.current.on).toBe(false);
+  });
+
+  it('窓を開くと確かめの一覧を読む', () => {
     state.offices = [{ id: 'o1', name: '稲毛' }];
     state.view = view([]);
-    render(<DailySyncBar />);
-    await user.click(screen.getByRole('button', { name: '⇧ カイポケへ送る' }));
+    render(<DailySyncDialog kind="plan_send" officeId="o1" onClose={vi.fn()} />);
     const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('今日の同期の一覧');
     expect(within(dialog).getByTestId('daily-sync-panel-plan_send')).toBeInTheDocument();
-    expect(state.startMutate.mock.calls[0]?.[0]).toMatchObject({ kind: 'plan_send', range: 'day' });
+    expect(state.startMutate.mock.calls[0]?.[0]).toMatchObject({
+      kind: 'plan_send',
+      officeId: 'o1',
+      range: 'day',
+    });
+  });
+
+  it('kind が null の間は何も出さない', () => {
+    render(<DailySyncDialog kind={null} officeId="o1" onClose={vi.fn()} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

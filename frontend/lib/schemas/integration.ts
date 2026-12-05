@@ -320,6 +320,12 @@ export const CorrectionItemReadSchema = z.object({
    */
   patient_status: z.string().nullable().catch(null),
   inactive_patient: z.boolean().catch(false),
+  /**
+   * ⇧送信で BE が外す行の印 (准看・一般 / 担当なし・ペアの道連れを含む)。
+   * 判定は BE の apply と同じ (rpa_capability)。旧 BE は返さないので既定 false。
+   */
+  rpa_unsupported: z.boolean().catch(false),
+  unassigned: z.boolean().catch(false),
 });
 export type CorrectionItem = z.infer<typeof CorrectionItemReadSchema>;
 

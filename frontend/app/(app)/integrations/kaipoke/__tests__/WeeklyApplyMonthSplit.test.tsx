@@ -102,6 +102,40 @@ describe('buildMonthGroups', () => {
     expect(groups[1]).toMatchObject({ pending: 1, blocked: 0 });
   });
 
+  it('送れない理由は BE の apply と同じ順に 1 つだけ数える (過去 → 准看・一般 → 担当なし → 月の境)', () => {
+    const flagged = (
+      it: CorrectionItem,
+      flags: { rpa_unsupported?: boolean; unassigned?: boolean },
+    ): CorrectionItem => ({ ...it, ...flags });
+    const groups = buildMonthGroups(
+      [
+        // 11/30 は今日: 准看・一般でも「今日と過去の日」に数える
+        flagged(item('add', null, { date: '30' }), { rpa_unsupported: true }),
+        // 准看・一般で担当なし → 准看・一般
+        flagged(item('add', null, { date: '2' }), { rpa_unsupported: true, unassigned: true }),
+        // 担当なしで月の境をまたぐ移動 → 担当なし (12/1 → 11/30 は 12 月の行)
+        flagged(item('date_change', { date: '1' }, { date: '30' }), { unassigned: true }),
+        // 月の境をまたぐ移動だけ → 月の境
+        item('date_change', { date: '3' }, { date: '30' }),
+      ],
+      CROSS_WEEK,
+      new Date(2026, 10, 30),
+    );
+    expect(groups[0]).toMatchObject({
+      blocked: 1,
+      unsupported: 0,
+      unassigned: 0,
+      boundaryMoves: 0,
+    });
+    expect(groups[1]).toMatchObject({
+      pending: 0,
+      blocked: 3,
+      unsupported: 1,
+      unassigned: 1,
+      boundaryMoves: 1,
+    });
+  });
+
   it('月をまたがない週は 1 つだけ', () => {
     const groups = buildMonthGroups(
       [item('add', null, { date: '8' })],
@@ -188,6 +222,35 @@ describe('WeeklyApplyControls の送る行', () => {
     expect(screen.getByText('142 件')).toBeInTheDocument();
     expect(screen.getByText('12 月の展開がまだです')).toBeInTheDocument();
     expect(screen.queryByText('⇧ この週を送る')).not.toBeInTheDocument();
+  });
+
+  it('送れる行が無い月は、送れない理由の内訳を出す', () => {
+    render(
+      <WeeklyApplyControls
+        vm={vmStub({
+          monthGroups: [
+            {
+              month: '2026-12',
+              label: '12 月分（12/1〜12/6）',
+              pending: 0,
+              blocked: 5,
+              sent: 0,
+              boundaryMoves: 1,
+              adds: 0,
+              updates: 0,
+              deletes: 0,
+              unsupported: 2,
+              unassigned: 1,
+              unsentAdds: 0,
+            },
+          ],
+        })}
+      />,
+    );
+    expect(screen.getByTestId('apply-month-2026-12')).toHaveTextContent(
+      '送れる行なし（送れない 5 件：今日と過去の日 1・月の境をまたぐ日の移動 1・准看・一般 2・担当なし 1）',
+    );
+    expect(screen.getByText('⇧ 12 月分を送る')).toBeDisabled();
   });
 
   it('月をまたがない週は今までどおり 1 つのボタン', () => {

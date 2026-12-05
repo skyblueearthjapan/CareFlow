@@ -1893,6 +1893,48 @@ async def test_apply_all_skips_the_whole_unassigned_pair(client, db, stub_kaipok
 
 
 @pytest.mark.asyncio
+async def test_sheet_and_item_endpoints_mark_unassigned_pair(client, db, stub_kaipoke) -> None:
+    """最新シート・1 行の更新・行の一覧のどれでも、送れない印がシート全体で付く。
+
+    相方 delete は自分だけ見ると担当ありなので、シート全体で見ないと印が落ちる。
+    """
+    admin = await _make_user(db, "unsent-na-pair-marks@example.com")
+    week_start = _future_monday()
+    sheet = await _seed_unassigned_pair_sheet(db, admin, week_start)
+
+    latest = await client.get(
+        "/api/v1/integrations/correction-sheets/latest",
+        params={"month": _month_of(week_start)},
+        headers=_bearer(admin),
+    )
+    assert latest.status_code == 200, latest.text
+    by_action = {it["action"]: it for it in latest.json()["items"]}
+    assert by_action["add"]["unassigned"] is True
+    assert by_action["delete"]["unassigned"] is True
+
+    delete_id = by_action["delete"]["id"]
+    patched = await client.patch(
+        f"/api/v1/integrations/correction-items/{delete_id}",
+        json={"include": True},
+        headers=_bearer(admin),
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["unassigned"] is True
+    assert patched.json()["rpa_unsupported"] is False
+
+    # 1 ページに収まる一覧 (読んだ行を使い回す道) と、ページを分けた一覧の両方。
+    for params in ({}, {"limit": 1, "offset": 1}):
+        listed = await client.get(
+            f"/api/v1/integrations/correction-sheets/{sheet.id}/items",
+            params=params,
+            headers=_bearer(admin),
+        )
+        assert listed.status_code == 200, listed.text
+        assert listed.json()["items"], params
+        assert all(it["unassigned"] is True for it in listed.json()["items"]), params
+
+
+@pytest.mark.asyncio
 async def test_unsent_summary_flags_unassigned_visit(client, db, stub_kaipoke) -> None:
     """担当なしの訪問は unassigned=True・sendable から外れる。"""
     admin = await _make_user(db, "unsent-na-c@example.com")

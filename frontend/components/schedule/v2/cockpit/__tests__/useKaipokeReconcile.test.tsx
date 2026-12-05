@@ -7,7 +7,7 @@
  * ③ 訪問差分 1 件の取込 = include 排他 (他を false → 対象を true) + days 指定 apply
  * ④ RPA 実行中 (live.running) が rpaRunning に出る
  * ⑤ 失敗 (例外) は phase='error' + error に出る (握り潰さない)
- * ⑥ res.failed>0 は「一部の取込に失敗しました」+ 失敗項目は適用済みにしない
+ * ⑥ res.failed>0 は「一部を取り込めませんでした」+ 失敗項目は適用済みにしない
  * ⑦ ⇧上書きは reverse → apply の順で、訪問差分のみ
  * ⑧ 409 (sheet already applied) は「取り込み済み・再突合を」の案内へ翻訳する
  */
@@ -244,7 +244,7 @@ describe('useKaipokeReconcile', () => {
     await waitFor(() => expect(h.result.current.diffs.some((d) => d.id === ITEM_1)).toBe(false));
   });
 
-  it('failed>0 は「一部の取込に失敗しました」を出し、失敗項目を適用済みにしない', async () => {
+  it('failed>0 は「一部を取り込めませんでした」を出し、失敗項目を適用済みにしない', async () => {
     applyInboundMutateAsync.mockResolvedValue({
       cancelled: 0,
       updated: 0,
@@ -258,7 +258,7 @@ describe('useKaipokeReconcile', () => {
     await act(async () => {
       await h.result.current.applyDiff(diff);
     });
-    expect(h.result.current.error).toContain('一部の取込に失敗しました');
+    expect(h.result.current.error).toContain('一部を取り込めませんでした');
     expect(toastError).toHaveBeenCalled();
     // 失敗した項目はリストに残る (再試行できる)
     expect(h.result.current.diffs.some((d) => d.id === ITEM_1)).toBe(true);
@@ -297,7 +297,7 @@ describe('useKaipokeReconcile', () => {
     await act(async () => {
       await h.result.current.applyDiff(diff);
     });
-    expect(h.result.current.error).toContain('取込に失敗しました');
+    expect(h.result.current.error).toContain('取り込めませんでした');
     expect(h.result.current.busyKey).toBeNull();
   });
 
@@ -321,6 +321,10 @@ describe('useKaipokeReconcile', () => {
     expect(reverseSheetMutateAsync.mock.invocationCallOrder[0]!).toBeLessThan(
       startApplyMutateAsync.mock.invocationCallOrder[0]!,
     );
+    // 帯の言葉 (§16-4): 「上書き送信」「🔄 同期確認」と言わない。
+    const sent = String(toastSuccess.mock.calls.at(-1)?.[0] ?? '');
+    expect(sent).toContain('らく助の予定をカイポケへ送り始めました');
+    expect(sent).not.toMatch(/上書き|同期確認|差分|取込/);
   });
 
   it('409 sheet already applied は「取り込み済み・再突合を」の案内に翻訳される', async () => {
@@ -336,6 +340,11 @@ describe('useKaipokeReconcile', () => {
     });
     expect(h.result.current.error).toBe(SHEET_APPLIED_MESSAGE);
     expect(h.result.current.error).not.toContain('409');
+    // 帯の言葉 (§16-4): 古い言い方を出さない。
+    expect(SHEET_APPLIED_MESSAGE).toBe(
+      'この違いはもう取り込みました。［確かめる］でもう一度読んでください',
+    );
+    expect(SHEET_APPLIED_MESSAGE).not.toMatch(/同期確認|差分|取込/);
     expect(toastError).toHaveBeenCalledWith(SHEET_APPLIED_MESSAGE);
     // 行ボタンを止めるためのフラグが立ち、差分は残る (再突合で取り直す)。
     expect(h.result.current.sheetApplied).toBe(true);
@@ -388,7 +397,7 @@ describe('useKaipokeReconcile', () => {
     await act(async () => {
       await h.result.current.applyDiff(diff);
     });
-    expect(h.result.current.error).toContain('取込に失敗しました');
+    expect(h.result.current.error).toContain('取り込めませんでした');
     expect(h.result.current.sheetApplied).toBe(false);
   });
 
@@ -454,7 +463,9 @@ describe('useKaipokeReconcile', () => {
     await act(async () => {
       await h.result.current.applyDiff(diff);
     });
-    expect(h.result.current.error).toBe('一部の取込に失敗しました（成功 3 / 失敗 1）');
+    expect(h.result.current.error).toBe(
+      '一部を取り込めませんでした（取り込めた 3 件・取り込めなかった 1 件）',
+    );
   });
 
   it('RPA 実行中は rpaRunning が立つ', () => {
@@ -470,6 +481,6 @@ describe('useKaipokeReconcile', () => {
       await h.result.current.runFetch();
     });
     expect(h.result.current.phase).toBe('ready'); // ①② の結果は残る
-    expect(h.result.current.error).toContain('取込差分');
+    expect(h.result.current.error).toContain('打刻のない日を確かめられませんでした');
   });
 });
