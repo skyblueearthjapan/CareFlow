@@ -23,7 +23,7 @@
   - 選んだ方をもう一度押すと外れる（clearable のときだけ。必ず選ぶ欄では外さない）。
 - `PatientCombobox`：ふりがな・コードを `keywords` に入れる。`clearable` / `clearLabel` を渡せるようにする。患者様の一覧の取り方（`usePatients`）は `kana` を既に返すので、API は変えない。
 - `StaffCombobox`：ふりがな・コードを `keywords` に入れる。今の `clearLabel`（先頭の「全員」）は、新しい `clearable` の仕組みに乗せ替える（見た目・動きは同じ。値があると × も出る）。
-- `OfficeCombobox`：住所を `keywords` に入れる（いまはラベルに入っている）。clearable を渡せるようにする（今回は使う画面なし）。
+- `OfficeCombobox`：変えない（住所はもうラベルに入っている）。かなの違いを気にしない当て方は `Combobox` の変更でそのまま効く。外せる形が要る画面は今は無い。
 
 ### 2-2. 画面（A：探す欄）
 | 画面 | ファイル | 変えること |
@@ -68,3 +68,4 @@
 - `StaffCombobox` の clearLabel は、いまは擬似の候補（`__clear__`）。新しい仕組みに替えても `onChange('')` を呼ぶのは同じ。
 - 訪問記録は feat/daily-sync と同じファイルを触る。絞り込みの並びの中だけに抑える。
 - 打刻履歴の `q` は患者名にも当たったまま（2-5）。
+- 訪問記録の 2 つの探す欄は、待ち（300ms）と「2 文字から」の決まりを画面の側に残し、`SearchInput` は `debounceMs={0}` で使う。× は文字をすぐ消すが、一覧が全件に戻るのは 300ms 後になる。

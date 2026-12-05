@@ -12,9 +12,6 @@ import * as React from 'react';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { useStaffList } from '@/lib/queries/staff';
 
-/** 「選択解除」擬似オプションの内部値 (実在の staff id と衝突しない)。 */
-const CLEAR_VALUE = '__clear__';
-
 interface StaffComboboxProps {
   value: string;
   onChange: (id: string) => void;
@@ -24,8 +21,13 @@ interface StaffComboboxProps {
   /** 複数除外 (例: NG スタッフで既に追加済みの staff を候補から外す). */
   excludeIds?: readonly string[];
   /**
-   * 指定すると先頭に「選択解除」オプションを出す (選ぶと onChange('') が飛ぶ)。
-   * 例: '― 全員（絞り込みなし）'。絞り込み用途で「全員に戻す」導線が要るとき用。
+   * 絞り込みの用途で、選んだ方を外せるようにする (× / 先頭の項目 / もう一度押す → onChange(''))。
+   * clearLabel を渡したときも外せるようになる。
+   */
+  clearable?: boolean;
+  /**
+   * 先頭の「外す」項目の文言。例: '― 全員（絞り込みなし）'。
+   * 渡すと clearable を付けたのと同じになる。
    */
   clearLabel?: string;
   disabled?: boolean;
@@ -38,6 +40,7 @@ export function StaffCombobox({
   onChange,
   excludeId,
   excludeIds,
+  clearable,
   clearLabel,
   disabled,
   placeholder = 'スタッフを選択',
@@ -50,23 +53,28 @@ export function StaffCombobox({
     [excludeIds, excludeId],
   );
 
-  const options = React.useMemo<ComboboxOption[]>(() => {
-    const list = (staff ?? [])
-      .filter((s) => !s.deleted_at && !excluded.has(s.id))
-      .map((s) => ({
-        value: s.id,
-        label: s.code ? `${s.name} (${s.code})` : s.name,
-      }));
-    return clearLabel ? [{ value: CLEAR_VALUE, label: clearLabel }, ...list] : list;
-  }, [staff, excluded, clearLabel]);
+  const options = React.useMemo<ComboboxOption[]>(
+    () =>
+      (staff ?? [])
+        .filter((s) => !s.deleted_at && !excluded.has(s.id))
+        .map((s) => ({
+          value: s.id,
+          label: s.code ? `${s.name} (${s.code})` : s.name,
+          // ふりがなでも探せるように (かなの違いは Combobox がそろえる)。
+          keywords: [s.kana, s.code].filter(Boolean).join(' '),
+        })),
+    [staff, excluded],
+  );
 
   return (
     <Combobox
       options={options}
       value={value || undefined}
-      onChange={(v) => onChange(!v || v === CLEAR_VALUE ? '' : v)}
+      onChange={(v) => onChange(v ?? '')}
+      clearable={clearable || !!clearLabel}
+      clearLabel={clearLabel}
       placeholder={isLoading ? '読み込み中…' : placeholder}
-      searchPlaceholder="氏名 / コードで検索"
+      searchPlaceholder="氏名・カナ・コードで検索"
       emptyText="スタッフが見つかりません"
       disabled={disabled || isLoading}
       className={className}

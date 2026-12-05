@@ -15,10 +15,22 @@ const { mocks } = vi.hoisted(() => ({
 
 // Combobox 本体 (cmdk / popover) は描画せず、渡された options を露出するだけの stub。
 vi.mock('@/components/ui/combobox', () => ({
-  Combobox: ({ options }: { options: { value: string; label: string }[] }) => (
-    <ul data-testid="combobox-options">
+  Combobox: ({
+    options,
+    clearable,
+    clearLabel,
+  }: {
+    options: { value: string; label: string; keywords?: string }[];
+    clearable?: boolean;
+    clearLabel?: string;
+  }) => (
+    <ul
+      data-testid="combobox-options"
+      data-clearable={clearable ? 'yes' : 'no'}
+      data-clear-label={clearLabel ?? ''}
+    >
       {options.map((o) => (
-        <li key={o.value} data-value={o.value}>
+        <li key={o.value} data-value={o.value} data-keywords={o.keywords ?? ''}>
           {o.label}
         </li>
       ))}
@@ -66,5 +78,25 @@ describe('PatientCombobox', () => {
       '休止 次郎【一時休止】',
       '開始前 三郎 (A-4)【開始前】',
     ]);
+  });
+
+  it('ふりがな・コードを探す文字 (keywords) として渡す', () => {
+    mocks.items = [{ ...PATIENTS[0], kana: 'カドウ タロウ' }];
+    render(<PatientCombobox value="" onChange={() => undefined} />);
+    const li = screen.getByTestId('combobox-options').querySelector('li');
+    expect(li?.getAttribute('data-keywords')).toBe('カドウ タロウ A-1');
+  });
+
+  it('clearable と clearLabel は絞り込みの用途だけ渡す (既定は外せない)', () => {
+    mocks.items = PATIENTS;
+    const { unmount } = render(<PatientCombobox value="" onChange={() => undefined} />);
+    expect(screen.getByTestId('combobox-options').getAttribute('data-clearable')).toBe('no');
+    unmount();
+    render(
+      <PatientCombobox value="" onChange={() => undefined} clearable clearLabel="患者: すべて" />,
+    );
+    const ul = screen.getByTestId('combobox-options');
+    expect(ul.getAttribute('data-clearable')).toBe('yes');
+    expect(ul.getAttribute('data-clear-label')).toBe('患者: すべて');
   });
 });

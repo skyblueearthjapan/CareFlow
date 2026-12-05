@@ -8,11 +8,14 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Badge } from '@/components/ui/badge';
+import { matchesSearchText } from '@/lib/search-normalize';
 
 export interface ComboboxOption {
   label: string;
   value: string;
   disabled?: boolean;
+  /** ラベルとは別に探す文字 (ふりがな・コードなど)。かなの違いを気にせず当てる。 */
+  keywords?: string;
 }
 
 interface ComboboxBaseProps {
@@ -28,6 +31,14 @@ interface ComboboxSingleProps extends ComboboxBaseProps {
   multiple?: false;
   value?: string;
   onChange?: (value: string) => void;
+  /**
+   * 絞り込みの用途で、選んだ値を外せるようにする (onChange('') を呼ぶ)。
+   * 値があるとき部品の中に × を出し、候補の先頭に clearLabel の項目を出す。
+   * 選んだ方をもう一度押しても外れる。必ず選ぶ欄では付けない。
+   */
+  clearable?: boolean;
+  /** 先頭の「外す」項目の文言 (既定「すべて」)。 */
+  clearLabel?: string;
 }
 
 interface ComboboxMultipleProps extends ComboboxBaseProps {
@@ -44,16 +55,24 @@ const cmdGroupCls =
 const cmdItemCls =
   'relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none data-[selected=true]:bg-bg-muted data-[selected=true]:text-text-primary data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50';
 
+/** 先頭の「外す」項目の内部値 (実在の id と衝突しない)。 */
+const CLEAR_ITEM_VALUE = '__combobox_clear__';
+
 /**
  * cmdk filter:
- * Item の value には opt.value (一意 ID) を渡し、検索は opt.label に対して行う。
+ * Item の value には opt.value (一意 ID) を渡し、検索は opt.label と opt.keywords に対して行う。
  * 同姓同名 (同一 label) でも値の一意性で選択を確定できるようにする。
+ * かなの違い (ひらがな／カタカナ・全角／半角・空白) は normalizeForSearch でそろえる。
+ * 「外す」項目は探す文字が空のときだけ出す (探している間は「該当なし」を見せるため。
+ * 外すのは部品の × でもできる)。
  */
 function makeFilter(options: ComboboxOption[]) {
+  const byValue = new Map(options.map((o) => [o.value, o]));
   return (value: string, search: string): number => {
-    const opt = options.find((o) => o.value === value);
+    if (value === CLEAR_ITEM_VALUE) return search.trim() ? 0 : 1;
+    const opt = byValue.get(value);
     if (!opt) return 0;
-    return opt.label.toLowerCase().includes(search.toLowerCase()) ? 1 : 0;
+    return matchesSearchText(search, [opt.label, opt.keywords]) ? 1 : 0;
   };
 }
 
@@ -187,7 +206,19 @@ export function Combobox(props: ComboboxProps) {
 
   // single-select
   const value = props.value;
+  const { clearable = false, clearLabel = 'すべて' } = props;
   const selectedLabel = options.find((o) => o.value === value)?.label;
+  const canClear = clearable && !!value && !disabled;
+
+  const select = (next: string) => {
+    props.onChange?.(next);
+    handleOpenChange(false);
+  };
+  const clearFromTrigger = (e: React.SyntheticEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    props.onChange?.('');
+  };
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
@@ -200,8 +231,27 @@ export function Combobox(props: ComboboxProps) {
           disabled={disabled}
           className={cn('w-full justify-between', !value && 'text-text-muted', className)}
         >
-          {selectedLabel ?? placeholder}
-          <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+          <span className="truncate">{selectedLabel ?? placeholder}</span>
+          <span className="ml-2 flex shrink-0 items-center gap-1">
+            {canClear ? (
+              // ボタンの中に button は置けないので、span を押せる形にする。
+              <span
+                role="button"
+                tabIndex={0}
+                aria-label="選んだ方を外す"
+                data-testid="combobox-clear"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={clearFromTrigger}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') clearFromTrigger(e);
+                }}
+                className="inline-flex h-4 w-4 items-center justify-center rounded-sm opacity-60 hover:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+            ) : null}
+            <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-50" />
+          </span>
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-[--radix-popover-trigger-width] p-0">
@@ -223,15 +273,24 @@ export function Combobox(props: ComboboxProps) {
               {emptyText}
             </CommandPrimitive.Empty>
             <CommandPrimitive.Group className={cmdGroupCls}>
+              {clearable ? (
+                <CommandPrimitive.Item
+                  key={CLEAR_ITEM_VALUE}
+                  value={CLEAR_ITEM_VALUE}
+                  onSelect={() => select('')}
+                  className={cmdItemCls}
+                >
+                  <Check className={cn('mr-2 h-4 w-4', value ? 'opacity-0' : 'opacity-100')} />
+                  {clearLabel}
+                </CommandPrimitive.Item>
+              ) : null}
               {options.map((opt) => (
                 <CommandPrimitive.Item
                   key={opt.value}
                   value={opt.value}
                   disabled={opt.disabled}
-                  onSelect={() => {
-                    props.onChange?.(opt.value);
-                    handleOpenChange(false);
-                  }}
+                  // 絞り込みの用途では、選んだ方をもう一度押すと外れる。
+                  onSelect={() => select(clearable && value === opt.value ? '' : opt.value)}
                   className={cmdItemCls}
                 >
                   <Check
