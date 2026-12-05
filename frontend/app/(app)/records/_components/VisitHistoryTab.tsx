@@ -78,7 +78,7 @@ const PAGE_SIZE = 50;
 /** 検索入力のデバウンス (ms)。音声記録タブと同じ。 */
 const SEARCH_DEBOUNCE_MS = 300;
 
-/** 検索語の上限（字）。BE の `q`（`max_length=100`）と同じ。 */
+/** 検索語の上限（字）。BE の `staff_q`（`max_length=100`）と同じ。 */
 const SEARCH_MAX_LEN = 100;
 
 const STATE_OPTIONS: ReadonlyArray<{ value: VisitHistoryStateFilter; label: string }> = [
@@ -116,7 +116,8 @@ interface HistoryFilterState {
   staffId: string;
   officeId: string;
   state: VisitHistoryStateFilter;
-  q: string;
+  /** 看護師名 (予定の担当・打刻者) の部分一致。BE の `staff_q` (患者名には当てない)。 */
+  staffQ: string;
 }
 
 const EMPTY_FILTER: HistoryFilterState = {
@@ -124,13 +125,13 @@ const EMPTY_FILTER: HistoryFilterState = {
   staffId: '',
   officeId: '',
   state: '',
-  q: '',
+  staffQ: '',
 };
 
 const selectCls =
-  'h-8 rounded-md border border-border-default bg-bg-base px-2 text-[13px] text-text-primary';
+  'h-8 rounded-md border border-border-default bg-bg-base px-2 text-[13px] text-text-primary focus-visible:outline-none focus-visible:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary-light';
 
-const segCls = 'inline-flex overflow-hidden rounded-lg border border-border-default';
+const segCls = 'inline-flex h-8 overflow-hidden rounded-lg border border-border-default';
 
 function segButtonCls(active: boolean, first: boolean): string {
   return cn(
@@ -237,13 +238,13 @@ export function VisitHistoryTab() {
 
   // 検索欄はタイプ中の反応を優先してローカル state を持ち、300ms 後に絞り込みへ流す。
   const [text, setText] = useState('');
-  const appliedQ = useRef(filter.q);
-  appliedQ.current = filter.q;
+  const appliedQ = useRef(filter.staffQ);
+  appliedQ.current = filter.staffQ;
   useEffect(() => {
     const next = normalizeSearchTerm(text);
     if (next === appliedQ.current) return;
     const id = window.setTimeout(() => {
-      setFilter((prev) => ({ ...prev, q: next }));
+      setFilter((prev) => ({ ...prev, staffQ: next }));
       setPage(0);
     }, SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(id);
@@ -261,7 +262,7 @@ export function VisitHistoryTab() {
       staffId: filter.staffId || null,
       officeId: filter.officeId || null,
       state: filter.state || null,
-      q: filter.q || null,
+      staffQ: filter.staffQ || null,
       sort,
     }),
     [range.from, range.to, filter, sort],
@@ -354,7 +355,11 @@ export function VisitHistoryTab() {
 
   const activePreset = matchPreset(range);
   const isFiltered =
-    !!filter.patientId || !!filter.staffId || !!filter.officeId || !!filter.state || !!filter.q;
+    !!filter.patientId ||
+    !!filter.staffId ||
+    !!filter.officeId ||
+    !!filter.state ||
+    !!filter.staffQ;
 
   const clearAll = () => {
     setText('');
@@ -494,11 +499,18 @@ export function VisitHistoryTab() {
               // 待ちと 2 文字の決まりは上の text の effect が持つので、ここではすぐ流す。
               debounceMs={0}
               aria-label="打刻履歴を検索"
-              placeholder="看護師名で探す"
-              // BE の `q` は 100 字まで（超えると 422 で一覧ごと読めなくなる）。
+              placeholder="看護師名で検索"
+              // BE の `staff_q` は 100 字まで（超えると 422 で一覧ごと読めなくなる）。
               maxLength={SEARCH_MAX_LEN}
               value={text}
-              onChange={setText}
+              onChange={(v) => {
+                setText(v);
+                // 空にしたら待たずに一覧を戻す (× でも消してでも・2 文字の決まりは空に効かない)。
+                if (v.trim() === '' && appliedQ.current !== '') {
+                  setFilter((prev) => ({ ...prev, staffQ: '' }));
+                  setPage(0);
+                }
+              }}
               className="max-w-xs"
             />
 
@@ -509,7 +521,7 @@ export function VisitHistoryTab() {
               clearable
               clearLabel="患者: すべて"
               placeholder="患者: すべて"
-              className="h-8 w-56 text-[13px]"
+              className="h-8 w-56 px-2 text-[13px] font-normal"
             />
 
             <select

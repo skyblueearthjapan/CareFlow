@@ -293,7 +293,7 @@ describe('TasksPage の探す欄', () => {
     expect(screen.getByText('該当するやることはありません。')).toBeTruthy();
 
     // × で待たずに全部へ戻る。
-    fireEvent.click(screen.getByRole('button', { name: '探す文字を消す' }));
+    fireEvent.click(screen.getByRole('button', { name: '検索の文字を消す' }));
     expect(table().getAllByRole('row')).toHaveLength(3);
   });
 

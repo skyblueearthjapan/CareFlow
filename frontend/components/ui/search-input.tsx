@@ -5,6 +5,7 @@
  *
  * - 左に虫めがね、文字があるときだけ右に × (押すと待たずに空にする)。
  * - `onChange` は打ち終わって `debounceMs` (既定 300ms) 待ってから呼ぶ。
+ *   空にしたとき (× でも、消して空になったときでも) は待たずにすぐ呼ぶ (一覧をすぐ戻す)。
  *   `debounceMs={0}` なら打つたびにすぐ呼ぶ (画面の側で待ちを持っているとき用)。
  * - 外から `value` が変わったら (「絞り込みを解除」など) 入力も合わせる。
  * - 置き場所は並びの左端。箱は `relative flex-1 min-w-[220px]` (className で変えられる)。
@@ -41,7 +42,7 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
       size = 'default',
       className,
       inputClassName,
-      clearAriaLabel = '探す文字を消す',
+      clearAriaLabel = '検索の文字を消す',
       disabled,
       ...inputProps
     },
@@ -81,10 +82,13 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
       const next = e.target.value;
       setText(next);
       if (debounceMs <= 0) emitNow(next);
+      // 空になったら待たない (一覧をすぐ元に戻す)。まだ何も流していなければ呼ばない。
+      else if (next === '' && lastEmitted.current !== '') emitNow('');
     };
 
     const clear = () => {
       setText('');
+      // 待っている途中の文字は流さない (effect は text === lastEmitted で何もしない)。
       emitNow('');
       innerRef.current?.focus();
     };

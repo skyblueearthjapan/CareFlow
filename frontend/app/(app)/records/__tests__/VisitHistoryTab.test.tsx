@@ -316,16 +316,43 @@ describe('VisitHistoryTab — 絞り込み・並び・ページ', () => {
     act(() => {
       vi.advanceTimersByTime(350);
     });
-    expect(lastParams().q).toBeNull();
+    expect(lastParams().staffQ).toBeNull();
     expect(screen.getByTestId('history-search-hint')).toHaveTextContent('2 文字以上');
 
     fireEvent.change(box, { target: { value: '山田' } });
-    expect(lastParams().q).toBeNull();
+    expect(lastParams().staffQ).toBeNull();
     act(() => {
       vi.advanceTimersByTime(350);
     });
-    expect(lastParams().q).toBe('山田');
+    // 看護師名だけに当てる staff_q で送る (q は患者名にも当たるのでエージェント用に残す)。
+    expect(lastParams().staffQ).toBe('山田');
+    expect(lastParams().q).toBeUndefined();
     expect(screen.queryByTestId('history-search-hint')).not.toBeInTheDocument();
+  });
+
+  it('× で消すと待たずに一覧を戻す', () => {
+    render(<VisitHistoryTab />);
+    const box = screen.getByLabelText('打刻履歴を検索') as HTMLInputElement;
+    fireEvent.change(box, { target: { value: '山田' } });
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+    expect(lastParams().staffQ).toBe('山田');
+
+    fireEvent.click(screen.getByRole('button', { name: '検索の文字を消す' }));
+    expect(box.value).toBe('');
+    expect(lastParams().staffQ).toBeNull();
+  });
+
+  it('消して空にしたときも待たずに一覧を戻す', () => {
+    render(<VisitHistoryTab />);
+    const box = screen.getByLabelText('打刻履歴を検索');
+    fireEvent.change(box, { target: { value: '山田' } });
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+    fireEvent.change(box, { target: { value: '' } });
+    expect(lastParams().staffQ).toBeNull();
   });
 
   it('患者様を選ぶ部品は 1 つ (外せる)・探す欄は左端で患者名を勧めない (PO 12/5)', () => {
@@ -333,7 +360,7 @@ describe('VisitHistoryTab — 絞り込み・並び・ページ', () => {
     // 患者様の選択は「患者: すべて」の 1 つだけ。
     expect(screen.getAllByText('患者: すべて')).toHaveLength(1);
     const box = screen.getByLabelText('打刻履歴を検索') as HTMLInputElement;
-    expect(box.placeholder).toBe('看護師名で探す');
+    expect(box.placeholder).toBe('看護師名で検索');
     expect(box.placeholder).not.toContain('患者');
     const patientPicker = screen.getByText('患者: すべて').closest('button') as HTMLElement;
     expect(

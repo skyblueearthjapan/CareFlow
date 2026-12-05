@@ -30,7 +30,7 @@
 |---|---|---|
 | スタッフマスタ | `app/(app)/staff/page.tsx` | 探す欄を `SearchInput` に。文言「氏名・カナ・コードで検索」。氏名・カナ・コードにかなの違いを気にせず当てる |
 | 患者マスタ | `app/(app)/patients/page.tsx`・`lib/queries/patients.ts` | grid をやめ、スタッフマスタと同じ `flex flex-wrap items-center gap-3`。左端に `SearchInput`、右に h-10 の選択・並び順。絞り込みは `normalizeForSearch` で氏名・カナ・コード |
-| やること | `app/(app)/tasks/page.tsx` | 「患者様・やることで探す」を左端へ。その右に状態の札、看護師（h-10）、件数。当てる先は今のまま（患者様の名前・ふりがな・やること名・伝言） |
+| やること | `app/(app)/tasks/page.tsx` | 「患者様・やることで検索」を左端へ。その右に状態の札、看護師（h-10）、件数。当てる先は今のまま（患者様の名前・ふりがな・やること名・伝言） |
 | ユーザー管理 | `app/(app)/admin/users/page.tsx` | `SearchInput` に（探すのはサーバーの `q` のまま。300 ms 待つので打つたびの読み込みが減る） |
 | 拠点マスタ | `app/(app)/offices/page.tsx` | `SearchInput` に（サーバーの `q` のまま） |
 
@@ -43,13 +43,13 @@
 | やることを足す（`AddTaskDialog.tsx`）・記録の詳細（`RecordDetailDialog.tsx`） | 必ず選ぶ欄なので「すべて」は出さない。ふりがなで探せるようになる（部品の変更で自然に） |
 
 ### 2-4. 画面（C：訪問記録の患者様の部品を 1 つに）
-- 打刻履歴の探す欄：文言を「看護師名で探す」に。
-- 音声記録の探す欄：文言を「要約・スタッフ名で探す」に。
+- 打刻履歴の探す欄：文言を「看護師名で検索」に（探す欄の文言は全画面「〜で検索」にそろえる）。
+- 音声記録の探す欄：文言を「要約・スタッフ名で検索」に。
 - 探す欄を左端に寄せ、`SearchInput`（`size="sm"`）にする。訪問記録の変更は絞り込みの並びの中だけにする（feat/daily-sync が同じ画面に送るボタンを足しているため）。
 
 ### 2-5. API（backend）
 - `GET /api/v1/visit-recordings` の `q`：患者様の名前に当てるのをやめる（要約・文字起こし・スタッフ名は残す）。らく助エージェントは音声記録を `patient_id` で引いているので影響しない。試験 `test_list_q_matches_patient_staff_summary_and_transcript` を合わせる。
-- `GET /api/v1/visit-history` の `q`：**変えない**。らく助エージェントのスキル（`agent/.claude/skills/rakusuke-ask/SKILL.md`・`references/questions.md` の 17）が `q=山本` で患者様を引く使い方を書いており、本番のエージェントの答えが変わるため。画面の文言だけ「看護師名で探す」にする（患者様の名前を打っても当たるが、画面はそれを勧めない）。エージェント側を `patient_id` に寄せてから API を変えるかは PO に聞く。
+- `GET /api/v1/visit-history` の `q`：**変えない**。らく助エージェントのスキル（`agent/.claude/skills/rakusuke-ask/SKILL.md`・`references/questions.md` の 17）が `q=山本` で患者様を引く使い方を書いており、本番のエージェントの答えが変わるため。画面は新しい `staff_q`（予定の担当・打刻者の名前だけに当てる。2 文字未満は無視・`q` と同じそろえ方）を送り、患者様の名前には当てない。エクセル・A4 の出力も同じ条件に乗る。エージェント側を `patient_id` に寄せてから `q` を変えるかは PO に聞く。
 
 ## 3. 試験の観点
 - `search-normalize`：全角・半角、ひらがな／カタカナ、空白、大文字・小文字。
@@ -67,5 +67,5 @@
 - `Combobox` は多くの画面で使っている。単一選択で `clearable` を渡さない画面は、選び直し以外の動き（もう一度押して外れる）を起こさない。複数選択は変えない。
 - `StaffCombobox` の clearLabel は、いまは擬似の候補（`__clear__`）。新しい仕組みに替えても `onChange('')` を呼ぶのは同じ。
 - 訪問記録は feat/daily-sync と同じファイルを触る。絞り込みの並びの中だけに抑える。
-- 打刻履歴の `q` は患者名にも当たったまま（2-5）。
-- 訪問記録の 2 つの探す欄は、待ち（300ms）と「2 文字から」の決まりを画面の側に残し、`SearchInput` は `debounceMs={0}` で使う。× は文字をすぐ消すが、一覧が全件に戻るのは 300ms 後になる。
+- 打刻履歴の `q` は患者名にも当たったまま（エージェント用・2-5）。画面は `staff_q` を使う。
+- 訪問記録の 2 つの探す欄は、待ち（300ms）と「2 文字から」の決まりを画面の側に残し、`SearchInput` は `debounceMs={0}` で使う。× で消したとき・消して空になったときは、待たずに一覧を全件へ戻す（`SearchInput` も同じ）。
