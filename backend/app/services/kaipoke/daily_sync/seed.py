@@ -12,7 +12,8 @@
       (12/5 ディレクター決定: 結べない訪問を「らく助で足した」にしない。翌日の［送る］で
       カイポケの手の変更を送り返さないため。)
     * もう始めた月は、押しても何もしないで今の状態を返す (``needs_reseed_confirm``)。
-      人が「始め直す」を選んだときだけ (``reseed=True``)、その月の基準を消して置き直す。
+      人が「もう一度始める」を選んだときだけ (``reseed=True``)、その月の基準を消して置き直す。
+      ジョブは押したときの ``reseed`` を守る (読んでいる間に別の人が始めた月は置き直さない)。
     * 書くのは基準・設定の表だけ。らく助の訪問とカイポケには書かない。
 
 実績 (``actual``)
@@ -40,6 +41,7 @@ from app.models.office import Office
 from app.services.kaipoke import sources
 from app.services.kaipoke.csv_builder import BuildOptions, resolve_month_rows
 from app.services.kaipoke.daily_sync import guards, lists
+from app.services.kaipoke.daily_sync.advance import NEEDS_RESEED_KEY
 from app.services.kaipoke.daily_sync.fingerprint import (
     PlanFacts,
     normalize_text,
@@ -66,6 +68,16 @@ FAMILY_PLAN: Final = "plan"
 FAMILY_ACTUAL: Final = "actual"
 #: ジョブの ``params.purpose`` (読む一覧のジョブと見分ける)。
 PURPOSE_MONTH_START: Final = "month_start"
+
+
+class AlreadyStartedError(Exception):
+    """もう始めた月を、もう一度始めると選ばずに置こうとした。"""
+
+
+#: もう始めた月を、確かめずに置こうとしたときのジョブの文言。
+ALREADY_STARTED_LABEL: Final = (
+    "この月はもう始めています（もう一度始めるときは、選び直してください）"
+)
 
 
 @dataclass
@@ -189,6 +201,8 @@ async def month_state(db: AsyncSession, office_id: uuid.UUID, first: date) -> di
         "started": setting is not None,
         "setting": _setting_view(setting),
         "base_rows": int(base_rows or 0),
+        # 今の画面の取り込みの後に基準を進められなかった (advance.py)。もう一度始めると消える。
+        "needs_reseed": bool(_note(setting).get(NEEDS_RESEED_KEY)),
     }
 
 
@@ -337,11 +351,16 @@ async def seed_plan_month(
     csv_rows: list[dict[str, Any]],
     user_id: uuid.UUID | None,
     now: datetime,
+    reseed: bool = True,
 ) -> SeedPlan:
     """読んだカイポケの行から、その月の基準と設定を置き直して commit する。
 
-    拠点の行に絞って 0 行なのに訪問があれば ``lists.OfficeNameMismatchError`` (何も書かない)。
+    拠点の行に絞って 0 行なのに、訪問か今の基準があれば ``lists.OfficeNameMismatchError``
+    (何も消さない・設計 §5-1)。``reseed=False`` でもう始めた月なら ``AlreadyStartedError``
+    (ジョブを立てた後に別の人が始めたとき・何も書かない)。
     """
+    if not reseed and await plan_month_setting(db, office.id, first) is not None:
+        raise AlreadyStartedError
     office_name = normalize_text(office.kaipoke_name or office.name or "")
     kaipoke: list[tuple[PlanFacts, dict[str, str]]] = []
     unreadable = 0
@@ -354,7 +373,16 @@ async def seed_plan_month(
         except ValueError:
             unreadable += 1
     locals_ = await _local_month(db, office.id, first)
-    if not kaipoke and not unreadable and locals_:
+    has_bases = bool(
+        await db.scalar(
+            select(func.count())
+            .select_from(KaipokeSyncBaseRow)
+            .where(
+                KaipokeSyncBaseRow.office_id == office.id, KaipokeSyncBaseRow.month_start == first
+            )
+        )
+    )
+    if not kaipoke and not unreadable and (locals_ or has_bases):
         names: list[str] = []
         for raw in csv_rows:
             name = normalize_text(raw.get("事業所名"))
@@ -362,7 +390,7 @@ async def seed_plan_month(
                 names.append(name)
         raise lists.OfficeNameMismatchError(office_name, names[:5])
 
-    # その月の基準を消してから置き直す (始め直し)。他の月の基準に結ばれた訪問は置かない。
+    # その月の基準を消してから置き直す (もう一度始める)。他の月の基準に結ばれた訪問は置かない。
     await db.execute(
         delete(KaipokeSyncBaseRow)
         .where(KaipokeSyncBaseRow.office_id == office.id, KaipokeSyncBaseRow.month_start == first)
@@ -481,6 +509,8 @@ async def run_plan_seed(
     office_id = uuid.UUID(str(params["office_id"]))
     first = date.fromisoformat(str(params["month"]))
     user_id = job.created_by_user_id
+    # 押したときに人が「もう一度始める」と確かめたか (始めていない月は False で来る)。
+    reseed = bool(params.get("reseed"))
     results: list[SourceFetchResult] = []
     error: str | None = None
     counts: dict[str, int] | None = None
@@ -513,11 +543,15 @@ async def run_plan_seed(
                     csv_rows=list(snap.rows or []) if snap is not None else [],
                     user_id=user_id,
                     now=utcnow(),
+                    reseed=reseed,
                 )
                 counts = plan.counts()
     except lists.OfficeNameMismatchError:
         await db.rollback()
         error = lists.STOP_LABELS[lists.STOP_OFFICE_NAME_MISMATCH]
+    except AlreadyStartedError:
+        await db.rollback()
+        error = ALREADY_STARTED_LABEL
     except sources.SourceJobCancelledError:
         await db.rollback()
         error = "止められました"
@@ -559,6 +593,8 @@ async def seed_job_view(db: AsyncSession, job_id: uuid.UUID) -> dict[str, Any]:
 
 
 __all__ = [
+    "ALREADY_STARTED_LABEL",
+    "AlreadyStartedError",
     "FAMILY_ACTUAL",
     "FAMILY_PLAN",
     "PURPOSE_MONTH_START",

@@ -578,6 +578,9 @@ def test_is_psychiatric_30() -> None:
     assert not psy("基本療養費Ⅰ・正看", ("10:00", "10:30"))
     assert not psy("", ("10:00", "10:30"))
     assert not psy("精神基本療養費Ⅰ・正看", (None, "10:30"))
+    # 夜中の 0 時をまたぐ (PlaywrightTest1 と同じく +24 時間で数える)。
+    assert psy("精神基本療養費Ⅰ・正看", ("23:45", "00:15"))
+    assert not psy("精神基本療養費Ⅰ・正看", ("23:45", "00:45"))
 
 
 async def test_actual_psychiatric_30_goes_to_review(db) -> None:

@@ -11,14 +11,16 @@ from datetime import UTC, date, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select
 
+from app.middleware import audit
 from app.models.kaipoke_sync import (
     KaipokeDailySyncItem,
     KaipokeDailySyncRun,
     KaipokeSyncBaseRow,
     KaipokeSyncSetting,
 )
+from app.models.office_feature_flag import OfficeFeatureFlag
 from app.models.patient import Patient
 from app.models.visit import Visit
 from app.services import kaipoke_client
@@ -44,8 +46,17 @@ from tests.test_daily_sync_read import (
 from tests.test_kaipoke_inbound import stub_kaipoke  # noqa: F401 — fixture
 
 
+async def _no_audit(_payload: dict[str, Any]) -> None:
+    return None
+
+
 @pytest.fixture(autouse=True)
 def _fast(monkeypatch: pytest.MonkeyPatch):
+    # 書く API の後の監査ログは、応答の後に別のタスクで書かれる。試験の DB は 1 本の接続
+    # (StaticPool) を分け合うので、その書き込みが試験の commit と重なると
+    # "cannot commit transaction - SQL statements in progress" で落ちる (test_patch_item)。
+    # ここでは監査ログを見ないので書かない。
+    monkeypatch.setattr(audit, "_persist_async", _no_audit)
     monkeypatch.setattr(sources, "RETRY_INTERVAL_SECONDS", 0.0)
     monkeypatch.setattr(read, "utcnow", lambda: NOW.astimezone(UTC))
     monkeypatch.setattr(seed, "utcnow", lambda: NOW.astimezone(UTC))
@@ -125,11 +136,13 @@ async def _seed_scenario(db) -> tuple[Any, dict[str, Visit], list[dict[str, str]
 
 
 async def _bases(db, office) -> list[KaipokeSyncBaseRow]:
+    # commit・rollback の後は ``office`` が期限切れになるので、番号でも渡せる。
+    office_id = office if isinstance(office, uuid.UUID) else office.id
     return list(
         (
             await db.scalars(
                 select(KaipokeSyncBaseRow)
-                .where(KaipokeSyncBaseRow.office_id == office.id)
+                .where(KaipokeSyncBaseRow.office_id == office_id)
                 .execution_options(populate_existing=True)
             )
         ).all()
@@ -264,6 +277,63 @@ async def test_month_start_fails_on_office_name_mismatch(client, db) -> None:
     assert await _bases(db, office) == []
 
 
+async def test_month_start_keeps_bases_when_office_rows_vanish(db) -> None:
+    """拠点の行が 0 行なら、訪問が無くても今の基準があれば止める (消さない・§5-1)。"""
+    office, v, kp_rows = await _seed_scenario(db)
+    office_id = office.id
+    await seed.seed_plan_month(
+        db, office=office, first=DEC, csv_rows=kp_rows, user_id=None, now=NOW
+    )
+    for visit in v.values():
+        await db.delete(visit)
+    await db.commit()
+    before = len(await _bases(db, office_id))
+    assert before == 4
+    others = [dict(r, 事業所名="別の拠点") for r in kp_rows]
+    with pytest.raises(lists.OfficeNameMismatchError):
+        await seed.seed_plan_month(
+            db, office=office, first=DEC, csv_rows=others, user_id=None, now=NOW
+        )
+    await db.rollback()
+    assert len(await _bases(db, office_id)) == before
+
+
+async def test_month_start_job_honors_reseed_flag(client, db) -> None:
+    """ジョブを立てた後に別の人が始めた月は、もう一度始めると選んでいなければ置き直さない。"""
+    from app.models.kaipoke_job import KaipokeJob
+
+    office, _v, kp_rows = await _seed_scenario(db)
+    office_id = office.id
+    fake = FakeKaipoke({"plan": "﻿" + _csv_text(kp_rows)})
+    headers = await _admin(db)
+    # 別の人が先に始めた (カイポケの 1 行だけで)。
+    await seed.seed_plan_month(
+        db, office=office, first=DEC, csv_rows=kp_rows[:1], user_id=None, now=NOW
+    )
+    before = {b.visit_id for b in await _bases(db, office_id)}
+    # 押したときはまだ始めていなかった (reseed=False) ジョブ。
+    job = KaipokeJob(
+        job_type="fetch",
+        week_start=date(2026, 11, 30),
+        status="running",
+        params={
+            "op": sources.OP_DAILY_SYNC_READ,
+            "purpose": seed.PURPOSE_MONTH_START,
+            "office_id": str(office_id),
+            "month": DEC.isoformat(),
+            "reseed": False,
+        },
+    )
+    db.add(job)
+    await db.commit()
+    out = await seed.run_plan_seed(db, fake, job.id)  # type: ignore[arg-type]
+    assert out is not None and out["error"] == seed.ALREADY_STARTED_LABEL
+    assert {b.visit_id for b in await _bases(db, office_id)} == before
+    view = (await client.get(f"{URL}/months/start/{job.id}", headers=headers)).json()
+    assert view["job"]["status"] == "failed"
+    assert view["job"]["error"] == seed.ALREADY_STARTED_LABEL
+
+
 async def test_month_start_rejects_bad_month(client, db) -> None:
     office = await _office(db, "kaipoke_daily_sync")
     headers = await _admin(db)
@@ -357,14 +427,16 @@ async def test_patch_item(client, db) -> None:
     res = await patch(conflict, direction="none")
     assert (res.json()["direction"], res.json()["checked"]) == (None, False)
 
-    # 押した後の回は変えない。
-    await db.execute(
-        update(KaipokeDailySyncRun)
-        .where(KaipokeDailySyncRun.id == plan_in.run_id)
-        .values(status="done")
-    )
+    # 押した後の回は変えない。前の読み取りで開いたままの取引を先に閉じ、新しい取引で
+    # ORM から書く。
+    run_id, plan_in_id = plan_in.run_id, plan_in.id
+    await db.rollback()
+    done_run = await db.get(KaipokeDailySyncRun, run_id, populate_existing=True)
+    assert done_run is not None
+    done_run.status = "done"
     await db.commit()
-    assert (await patch(plan_in, checked=True)).status_code == 409
+    res = await client.patch(f"{URL}/items/{plan_in_id}", json={"checked": True}, headers=headers)
+    assert res.status_code == 409
 
 
 async def test_patch_item_needs_flag(client, db) -> None:
@@ -479,6 +551,7 @@ async def test_apply_inbound_screen_advances_bases(
     seeded = await _seed_week(db)
     await _seed_real_apply(db)
     office = seeded["office"]
+    db.add(OfficeFeatureFlag(office_id=office.id, feature_key=read.FLAG_VIEW, enabled_at=NOW))
     db.add(
         KaipokeSyncSetting(
             office_id=office.id,

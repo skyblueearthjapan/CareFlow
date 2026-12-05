@@ -105,9 +105,9 @@ ACTUAL_REVIEW_LABELS: Final[Mapping[str, str]] = {
 #: 介護保険の業務種別。
 _CARE_BUSINESS: Final = "介護保険"
 #: 精神の行を見分ける文言 (カイポケのサービス内容は「精神基本療養費Ⅰ・正看/准看」で、
-#: 「30分」は名前に入らない)。直接の送信の決まり (PlaywrightTest1
-#: ``lib/kaipoke_apply.py`` の ``_psychiatric_30min``) と同じく、精神の行で時間が
-#: ちょうど 30 分のものを「精神の 30 分」とする。
+#: 「30分」は名前に入らない)。精神の行で時間がちょうど 30 分のものを「精神の 30 分」とする。
+#: 直接の送信の決まり (PlaywrightTest1 ``lib/kaipoke_apply.py`` の ``_psychiatric_30min``) と
+#: 同じかそれより厳しい (区分の番号でなく「精神」の文字で当てる・``is_psychiatric_30``)。
 _PSY_MARK: Final = "精神"
 _PSY_MINUTES: Final = 30
 
@@ -875,10 +875,15 @@ def actual_lookback_start(start: date, *, actual_start: date, today: date) -> da
 
 
 def _duration(start: str | None, end: str | None) -> int | None:
+    """始めから終わりまでの分。終わりが始めより前なら夜中の 0 時をまたいだとみなす (+24 時間)。
+
+    PlaywrightTest1 の ``kaipoke_popup.minutes_between`` と同じ数え方。
+    """
     lo, hi = rules.to_minutes(start), rules.to_minutes(end)
     if lo is None or hi is None:
         return None
-    return hi - lo
+    d = hi - lo
+    return d + 24 * 60 if d < 0 else d
 
 
 def is_psychiatric_30(service: str | None, *spans: tuple[str | None, str | None]) -> bool:
@@ -887,6 +892,11 @@ def is_psychiatric_30(service: str | None, *spans: tuple[str | None, str | None]
     送る値だけが 30 分 (30 分に合わせる)・カイポケの今だけが 30 分 (30 分の境をまたぐ)
     のどちらも、直接の送信では本文の形が変わる (``inPopupEstimationTimeDivision``) ので
     送らずに人が見る。サービス内容が空の行は精神と決められないので当てない。
+
+    PlaywrightTest1 (``lib/kaipoke_apply.py`` の ``_psychiatric_30min``) と同じか、それより
+    厳しい: あちらは区分の番号 (区分 1 が 02・区分 2 が 01/03) で精神を見分けるが、ここでは
+    サービス内容に「精神」とある行をすべて当てる (人が見る側へ寄せる)。時間の数え方は同じ
+    (夜中の 0 時をまたげば +24 時間)。
     """
     text = normalize_text(service).replace(" ", "")
     if not text or _PSY_MARK not in text:

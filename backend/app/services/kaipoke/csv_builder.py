@@ -250,6 +250,9 @@ class BuildOptions:
     # カイポケ全行が偽の delete になる実障害があった (2026-08-21 C2実機テスト:
     # 週117件全未割当 → 送信差分が delete127 だけになりカイポケ全消し提案に)。
     include_unassigned: bool = False
+    # この訪問だけに絞る (None = 月の全部)。今日の同期が取り込んだ訪問の基準を進めるとき、
+    # 月の全部を作らずに要る行だけを作るために使う。
+    visit_ids: frozenset[uuid.UUID] | None = None
 
 
 async def build_month_csv(
@@ -317,6 +320,8 @@ async def resolve_month_rows(db: AsyncSession, opts: BuildOptions) -> list[Kaipo
         .options(selectinload(Visit.patient))
         .order_by(Visit.visit_date, Visit.start_time)
     )
+    if opts.visit_ids is not None:
+        stmt = stmt.where(Visit.id.in_(list(opts.visit_ids)))
     visits = list((await db.scalars(stmt)).all())
 
     # 同行 (設計 §9 / 一般化 決定#6): visit_id -> 同行者エントリ**全件**をバッチ解決
