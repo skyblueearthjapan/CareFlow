@@ -531,8 +531,10 @@ async def _notify_apply_result(db, job: KaipokeJob) -> None:
         unknown = outcomes.count("unknown")
         skipped = outcomes.count("skipped")
     else:
-        failed = int(result.get("failed") or 0)
-        unknown = 0
+        # 明細が無いとき: RPA の failed は書けたか分からない行 (unknown) も含むので引いて分ける
+        # (画面の countsFromResult と同じ)。
+        unknown = int(result.get("unknown") or 0)
+        failed = max(0, int(result.get("failed") or 0) - unknown)
         skipped = int(result.get("skipped") or 0)
     is_failed = job.status == "failed"
     if not (is_failed or failed > 0 or unknown > 0 or skipped > 0):

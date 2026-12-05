@@ -22,11 +22,13 @@ import type { KaipokeJob } from '@/lib/schemas/integration';
 import {
   PROBLEM_TEXT,
   detailOutcome,
+  detailWhatText,
   itemProblem,
   itemReasonText,
   itemWhatText,
   recordResultText,
   recordTargetText,
+  resultDetails,
   useWhoPressed,
 } from '../../_components/KaipokeJobsList';
 import { EmergencyStopButton } from '../_components/EmergencyStopButton';
@@ -189,19 +191,6 @@ export default function KaipokeJobDetailPage() {
   );
 }
 
-/** カイポケから返った明細 (result.details)。BE が各行に outcome と reason_label を足して返す。 */
-function resultDetails(job: KaipokeJob): Array<Record<string, unknown>> {
-  const result = ((job.result_summary ?? {}) as Record<string, unknown>).result as
-    | Record<string, unknown>
-    | undefined;
-  const raw = result?.details;
-  return Array.isArray(raw)
-    ? (raw as Array<Record<string, unknown>>).filter(
-        (d) => !!d && typeof d === 'object' && typeof d.status === 'string',
-      )
-    : [];
-}
-
 /**
  * 行の結果を残していない古い記録は、カイポケから返った明細で出す
  * (結果と理由は A4・通知と同じ決まり。BE の sync_report_items.classify_apply_detail)。
@@ -225,9 +214,7 @@ function DetailRows({ job }: { job: KaipokeJob }) {
           {details.map((d, i) => {
             const o = detailOutcome(d);
             const label = typeof d.reason_label === 'string' ? d.reason_label : '';
-            const what = [d.date ? `${String(d.date)}日` : '', String(d.user ?? d.staff ?? '')]
-              .filter(Boolean)
-              .join(' ');
+            const what = detailWhatText(d);
             return (
               <tr key={i} className="border-b border-border-default last:border-0">
                 <td

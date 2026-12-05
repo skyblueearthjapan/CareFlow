@@ -766,6 +766,37 @@ async def test_live_latest_apply_job_details_carry_outcome_and_label(
 
 
 @pytest.mark.asyncio
+async def test_notify_apply_result_without_details_splits_unknown(db) -> None:
+    """明細の無い apply の通知も、failed から unknown を引いて結果不明を分ける (画面と同じ)。"""
+    from sqlalchemy import select
+
+    from app.api.v1.integrations import _notify_apply_result
+    from app.models.kaipoke_job import KaipokeJob
+    from app.models.notification import Notification
+
+    admin = await _make_user(db, "notify-no-details@example.com", "admin")
+    job = KaipokeJob(
+        job_type="push",
+        week_start=jst_today(),
+        status="completed",
+        params={"op": "apply", "month": "2026-12"},
+        result_summary={"result": {"success": 5, "failed": 3, "unknown": 1, "skipped": 0}},
+        created_by_user_id=admin.id,
+    )
+    db.add(job)
+    await db.commit()
+
+    await _notify_apply_result(db, job)
+    await db.commit()
+
+    notes = (
+        await db.scalars(select(Notification).where(Notification.reference_id == job.id))
+    ).all()
+    assert notes
+    assert notes[0].title == "カイポケ反映に要確認（失敗2件・結果不明1件（要目視））"
+
+
+@pytest.mark.asyncio
 async def test_live_requires_admin(client, db, stub_kaipoke) -> None:
     manager = await _make_user(db, "wave4-live-mgr@example.com", "manager")
     res = await client.get("/api/v1/integrations/live", headers=_bearer(manager))

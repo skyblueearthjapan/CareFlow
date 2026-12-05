@@ -156,4 +156,35 @@ describe('やったことの詳しい記録', () => {
       holder.job = null;
     }
   });
+  it('明細の日付は ISO なら「M/D」、日の数だけなら「N日」で出す', () => {
+    holder.job = {
+      id: '00000000-0000-4000-8000-000000000001',
+      job_type: 'push',
+      status: 'completed',
+      week_start: '2026-12-07',
+      params: { op: 'apply', week_start: '2026-12-07' },
+      result_summary: {
+        result: {
+          details: [
+            { user: 'A', date: '2026-12-09', status: 'failed', outcome: 'failed' },
+            { user: 'B', date: '9', status: 'success', outcome: 'success' },
+          ],
+        },
+      },
+      created_by_user_id: 'u1',
+      created_at: '2026-12-04T07:50:00Z',
+      updated_at: '2026-12-04T07:52:00Z',
+      started_at: '2026-12-04T07:50:00Z',
+      completed_at: '2026-12-04T07:52:00Z',
+      items: [],
+    };
+    try {
+      render(<KaipokeJobDetailPage />);
+      expect(screen.getByText('12/9 A')).toBeInTheDocument();
+      expect(screen.getByText('9日 B')).toBeInTheDocument();
+      expect(screen.queryByText(/2026-12-09日/)).not.toBeInTheDocument();
+    } finally {
+      holder.job = null;
+    }
+  });
 });

@@ -333,4 +333,62 @@ describe('KaipokeJobsList — 最近やったことの記録', () => {
       }),
     ).toBe('済み 2 件・失敗 1 件');
   });
+  it('行の結果が無い記録も、明細の失敗・結果不明を 3 行まで理由つきで出す', async () => {
+    serve({
+      items: [
+        job({
+          result_summary: {
+            result: {
+              details: [
+                { user: 'A', date: '2026-12-08', status: 'success', outcome: 'success' },
+                {
+                  user: 'B',
+                  date: '2026-12-09',
+                  status: 'error',
+                  outcome: 'unknown',
+                  reason_label: '変更を送ったが、書けたか分からない（要目視）',
+                },
+                {
+                  user: 'C',
+                  date: '10',
+                  status: 'failed',
+                  outcome: 'failed',
+                  reason_label: 'カイポケに利用者が見つからない（氏名表記の違い等）',
+                },
+                { user: 'D', date: '11', status: 'skipped', outcome: 'skipped' },
+                {
+                  user: 'E',
+                  date: '12',
+                  status: 'failed',
+                  outcome: 'failed',
+                  reason_label: 'RPA error',
+                },
+                { user: 'F', date: '13', status: 'error', outcome: 'unknown' },
+              ],
+            },
+          },
+        }),
+      ],
+      total: 1,
+      limit: 20,
+      offset: 0,
+    });
+    render(wrap(<KaipokeJobsList />));
+    const problems = await screen.findByTestId('record-problems');
+    const lines = within(problems).getAllByRole('listitem');
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toHaveTextContent(
+      '結果不明（要目視）12/9 B変更を送ったが、書けたか分からない（要目視）',
+    );
+    expect(within(lines[0]!).getByText('結果不明（要目視）').className).toContain(
+      'text-warning-strong',
+    );
+    expect(lines[1]).toHaveTextContent(
+      '失敗10日 Cカイポケに利用者が見つからない（氏名表記の違い等）',
+    );
+    expect(within(lines[1]!).getByText('失敗').className).toContain('text-error');
+    expect(lines[2]).toHaveTextContent('失敗12日 E理由が分かりません');
+    expect(problems).toHaveTextContent('ほかに 1 行あります。［詳しく］で全部を見られます。');
+    expect(problems.textContent).not.toMatch(/RPA|11日 D/);
+  });
 });

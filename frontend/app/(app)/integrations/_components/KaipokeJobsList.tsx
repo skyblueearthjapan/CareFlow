@@ -160,6 +160,42 @@ export function detailOutcome(d: Record<string, unknown>): keyof Counts {
   return 'failed';
 }
 
+/** カイポケから返った明細 (result.details)。BE が各行に outcome と reason_label を足して返す。 */
+export function resultDetails(
+  job: Pick<KaipokeJob, 'result_summary'>,
+): Array<Record<string, unknown>> {
+  const result = ((job.result_summary ?? {}) as Record<string, unknown>).result as
+    | Record<string, unknown>
+    | undefined;
+  const raw = result?.details;
+  return Array.isArray(raw)
+    ? (raw as Array<Record<string, unknown>>).filter(
+        (d) => !!d && typeof d === 'object' && typeof d.status === 'string',
+      )
+    : [];
+}
+
+/** 明細 1 行の中身 (例「12/9 山田」)。日付は YYYY-MM-DD なら「M/D」、日の数だけなら「N日」。 */
+export function detailWhatText(d: Record<string, unknown>): string {
+  const rawDate = d.date === null || d.date === undefined ? '' : String(d.date).trim();
+  const iso = /^\d{4}-(\d{2})-(\d{2})/.exec(rawDate);
+  const date = iso
+    ? `${Number(iso[1])}/${Number(iso[2])}`
+    : /^\d{1,2}$/.test(rawDate)
+      ? `${Number(rawDate)}日`
+      : rawDate;
+  return [date, String(d.user ?? d.staff ?? '')].filter(Boolean).join(' ');
+}
+
+/** 明細 1 行の理由。英字の混ざる理由は出さない。 */
+function detailReasonText(d: Record<string, unknown>, o: ItemProblem): string {
+  const label = typeof d.reason_label === 'string' ? d.reason_label : '';
+  if (label && !/[A-Za-z]/.test(label)) return label;
+  return o === 'unknown'
+    ? '書けたか分かりません（カイポケで確かめてください）'
+    : '理由が分かりません';
+}
+
 type MaybeCounts = { [K in keyof Counts]: number | null };
 
 /**
@@ -170,11 +206,7 @@ type MaybeCounts = { [K in keyof Counts]: number | null };
 function countsFromResult(job: Pick<KaipokeJob, 'result_summary'>): MaybeCounts {
   const summary = (job.result_summary ?? {}) as Record<string, unknown>;
   const result = (summary.result ?? {}) as Record<string, unknown>;
-  const details = Array.isArray(result.details)
-    ? (result.details as Array<Record<string, unknown>>).filter(
-        (d) => !!d && typeof d === 'object' && typeof d.status === 'string',
-      )
-    : [];
+  const details = resultDetails(job);
   if (details.length > 0) {
     const c: Counts = { success: 0, failed: 0, unknown: 0, skipped: 0 };
     for (const d of details) c[detailOutcome(d)] += 1;
@@ -325,9 +357,27 @@ function JobRows({ job, who }: { job: KaipokeJob; who: string }) {
   // 予定と実績の見比べは月ごとの専用の A4 (jobs/{id}/report ではない)。
   const planActualMonth = isPlanActualJob(job) && job.status === 'completed' ? jobMonth(job) : null;
   const finished = isFinished(job);
-  const problems = (job.items ?? [])
-    .map((it) => ({ it, p: itemProblem(it, finished) }))
-    .filter((x): x is { it: KaipokeJobItem; p: ItemProblem } => x.p !== null);
+  const items = job.items ?? [];
+  // 行の結果が無い記録は、カイポケから返った明細の失敗・結果不明の行を同じ形で出す。
+  const problems: Array<{ key: string; p: ItemProblem; what: string; reason: string }> =
+    items.length > 0
+      ? items.flatMap((it) => {
+          const p = itemProblem(it, finished);
+          return p ? [{ key: it.id, p, what: itemWhatText(it), reason: itemReasonText(it) }] : [];
+        })
+      : resultDetails(job).flatMap((d, i) => {
+          const o = detailOutcome(d);
+          return o === 'failed' || o === 'unknown'
+            ? [
+                {
+                  key: `d${i}`,
+                  p: o,
+                  what: detailWhatText(d) || '（中身が分かりません）',
+                  reason: detailReasonText(d, o),
+                },
+              ]
+            : [];
+        });
   const counts = recordCounts(job);
   const hasFailed = job.status === 'failed' || (counts.failed ?? 0) > 0;
   const hasUnknown = (counts.unknown ?? 0) > 0;
@@ -390,8 +440,8 @@ function JobRows({ job, who }: { job: KaipokeJob; who: string }) {
             )}
             {shown.length > 0 && (
               <ul className="space-y-0.5 text-xs">
-                {shown.map(({ it, p }) => (
-                  <li key={it.id} className="flex flex-wrap gap-x-2">
+                {shown.map(({ key, p, what, reason }) => (
+                  <li key={key} className="flex flex-wrap gap-x-2">
                     <span
                       className={
                         p === 'failed'
@@ -403,8 +453,8 @@ function JobRows({ job, who }: { job: KaipokeJob; who: string }) {
                     >
                       {PROBLEM_TEXT[p]}
                     </span>
-                    <span className="tnum text-text-primary">{itemWhatText(it)}</span>
-                    <span className="text-text-secondary">{itemReasonText(it)}</span>
+                    <span className="tnum text-text-primary">{what}</span>
+                    <span className="text-text-secondary">{reason}</span>
                   </li>
                 ))}
               </ul>
