@@ -585,7 +585,10 @@ export const EventsOutboundDeleteSchema = z.object({
   title: z.string(),
   status: z.string(),
   sendable: z.boolean(),
+  /** 送れない理由 (送っている途中の控え)。 */
   reason: z.string().nullable().optional(),
+  /** 送れる行に添える一言 (過ぎた日の予定です・PO 12/6)。 */
+  note: z.string().nullable().optional(),
   lastReason: z.string().nullable().optional(),
   lastReasonLabel: z.string().nullable().optional(),
 });

@@ -926,6 +926,9 @@ export function SyncBar({
   // 非稼働患者の取消まとめ / 残骸 (§3-5)。旧 BE 応答では欠けるので既定値に倒す。
   const inactiveGroups = summary?.inactive_groups ?? [];
   const inactiveResidue = summary?.inactive_residue ?? 0;
+  // らく助で消したカイポケのイベント (まだカイポケから消していない)。帯からは送らず件数だけ出す
+  // (［カイポケへ送る］の窓で人が選んで送る・kaipoke-event-delete-design §3-3)。
+  const pendingDeleteCount = summary?.pending_delete_count ?? 0;
   const noSnapshot = summary != null && summary.snapshot == null;
   const checkedAt = rec.fetchedAt
     ? `${rec.fetchedAt.getHours()}:${String(rec.fetchedAt.getMinutes()).padStart(2, '0')}`
@@ -1544,6 +1547,15 @@ export function SyncBar({
                 </p>
               ) : null}
             </div>
+          ) : null}
+
+          {pendingDeleteCount > 0 ? (
+            <p
+              className="mt-2 text-[13px] text-text-secondary"
+              data-testid="sync-out-pending-deletes"
+            >
+              カイポケから消す {pendingDeleteCount} 件（［カイポケへ送る］の窓で送ります）
+            </p>
           ) : null}
 
           {running && outRows.length === 0 ? (

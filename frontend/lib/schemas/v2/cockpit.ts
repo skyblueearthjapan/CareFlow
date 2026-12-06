@@ -408,6 +408,12 @@ export const unsentSummaryReadSchema = z.object({
    * 0 でない間は「要確認」の警告を出す。旧 BE 応答では欠けるので既定 0。
    */
   inactive_residue: z.number().int().catch(0),
+  /**
+   * らく助で消して「カイポケから消す」控え (まだ消す) のこの週の件数
+   * (kaipoke-event-delete-design §3-3)。帯からは送らず、［カイポケへ送る］の窓で送る。
+   * events / sendable_count には入らない。旧 BE 応答では欠けるので既定 0。
+   */
+  pending_delete_count: z.number().int().catch(0),
 });
 export type UnsentSummaryRead = z.infer<typeof unsentSummaryReadSchema>;
 

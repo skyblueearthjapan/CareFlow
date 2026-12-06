@@ -1266,6 +1266,25 @@ describe('SyncBar — 非稼働患者', () => {
     expect(warn).toHaveAttribute('role', 'alert');
   });
 
+  it('カイポケから消す控えは件数だけ別の行で出し、帯の行 (送る) には混ぜない', async () => {
+    unsentMutateAsync.mockResolvedValue({ ...EMPTY_SUMMARY, pending_delete_count: 2 });
+    renderBar();
+    await openOutPanel();
+
+    expect(screen.getByTestId('sync-out-pending-deletes')).toHaveTextContent(
+      'カイポケから消す 2 件（［カイポケへ送る］の窓で送ります）',
+    );
+    expect(screen.queryByTestId('sync-out-row')).toBeNull();
+  });
+
+  it('pending_delete_count が 0・無い旧 BE 応答では消す行を出さない', async () => {
+    unsentMutateAsync.mockResolvedValue(EMPTY_SUMMARY);
+    renderBar();
+    await openOutPanel();
+
+    expect(screen.queryByTestId('sync-out-pending-deletes')).toBeNull();
+  });
+
   it('inactive_groups / inactive_residue が無い旧 BE 応答でも何も出さない', async () => {
     unsentMutateAsync.mockResolvedValue(EMPTY_SUMMARY);
     renderBar();

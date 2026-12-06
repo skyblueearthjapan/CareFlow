@@ -3,11 +3,12 @@
  *
  * 縛る挙動:
  *   1. 消す行が出る。初めは選ばない。選ぶと deleteIds で送る (items とは別)
- *   2. 1 回 3 件まで (4 件目は選べない)
- *   3. 今日より前の行は選べず「カイポケで消してください」を出す
+ *   2. 1 回 3 件まで (4 件目は選べない)・3 件選ぶと「次の回に」と出す
+ *   3. 過ぎた日の行も選べて「過ぎた日の予定です」と添える (PO 12/6)。送っている途中の行は選べない
  *   4. 前に送れなかった理由 (lastReasonLabel) を出す
- *   5. 取りやめると行が消え、取りやめの API を呼ぶ
+ *   5. 取りやめると行が消え、取りやめの API を呼ぶ (ボタンの読み上げ名は行ごと)
  *   6. 結果: 消せた・返りが無い (まだ消せていない) を言い分ける
+ *   7. 月をまとめて送っている間は送るボタンを押せない
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
@@ -19,10 +20,15 @@ class ResizeObserverStub {
 }
 (globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
 
-const { mockPreview, mockSend, mockWithdraw } = vi.hoisted(() => ({
+const { mockPreview, mockSend, mockWithdraw, monthSend } = vi.hoisted(() => ({
   mockPreview: vi.fn(),
   mockSend: vi.fn(),
   mockWithdraw: vi.fn(),
+  monthSend: { state: null as string | null },
+}));
+
+vi.mock('@/lib/queries/monthSend', () => ({
+  useMonthSend: () => ({ data: { active: monthSend.state ? { state: monthSend.state } : null } }),
 }));
 
 vi.mock('@/components/ui/sonner', () => ({
@@ -77,6 +83,7 @@ function renderDialog() {
 describe('SendEventsToKaipokeDialog — カイポケから消す', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    monthSend.state = null;
   });
 
   it('1. 消す行は初めは選ばず、選ぶと deleteIds で送る', async () => {
@@ -94,7 +101,7 @@ describe('SendEventsToKaipokeDialog — カイポケから消す', () => {
     const execute = screen.getByTestId('send-events-execute');
     expect(execute).toBeDisabled();
 
-    fireEvent.click(within(section).getByLabelText(/朝会1/));
+    fireEvent.click(within(section).getByRole('checkbox', { name: /朝会1/ }));
     expect(execute).toHaveTextContent('追加 0件・消す 1件');
     fireEvent.click(execute);
 
@@ -113,19 +120,30 @@ describe('SendEventsToKaipokeDialog — カイポケから消す', () => {
     renderDialog();
     const section = await screen.findByTestId('send-events-deletes');
     for (const n of [1, 2, 3])
-      fireEvent.click(within(section).getByLabelText(new RegExp(`朝会${n}`)));
-    const fourth = within(section).getByLabelText(/朝会4/);
-    expect(fourth.closest('li')?.querySelector('button[role="checkbox"]')).toBeDisabled();
+      fireEvent.click(within(section).getByRole('checkbox', { name: new RegExp(`朝会${n}`) }));
+    expect(within(section).getByRole('checkbox', { name: /朝会4/ })).toBeDisabled();
     expect(screen.getByTestId('send-events-execute')).toHaveTextContent('消す 3件');
+    expect(screen.getByTestId('send-events-delete-limit')).toHaveTextContent(
+      '3 件まで選べます。ほかは次の回に送ってください',
+    );
   });
 
-  it('3. 今日より前は選べず「カイポケで消してください」と出す / 4. 前の理由を出す', async () => {
+  it('2b. 3 件に届くまでは「次の回に」を出さない', async () => {
+    mockPreview.mockResolvedValue(previewWith([del(1), del(2), del(3)]));
+    renderDialog();
+    const section = await screen.findByTestId('send-events-deletes');
+    fireEvent.click(within(section).getByRole('checkbox', { name: /朝会1/ }));
+    expect(screen.queryByTestId('send-events-delete-limit')).toBeNull();
+  });
+
+  it('3. 過ぎた日も選べて一言を添える・送っている途中は選べない / 4. 前の理由を出す', async () => {
     mockPreview.mockResolvedValue(
       previewWith([
         del(1, {
           sendable: false,
-          reason: 'カイポケで消してください（今日より前の日は送りません）',
+          reason: 'いまカイポケへ送っている途中です。終わるまでお待ちください',
         }),
+        del(3, { note: '過ぎた日の予定です' }),
         del(2, {
           status: 'failed',
           lastReason: 'shared_detail',
@@ -136,8 +154,13 @@ describe('SendEventsToKaipokeDialog — カイポケから消す', () => {
     );
     renderDialog();
     const section = await screen.findByTestId('send-events-deletes');
-    expect(section).toHaveTextContent('カイポケで消してください（今日より前の日は送りません）');
-    expect(within(section).queryByLabelText(/朝会1/)).toBeNull();
+    expect(section).toHaveTextContent('送っている途中です');
+    expect(within(section).queryByRole('checkbox', { name: /朝会1/ })).toBeNull();
+    // 過ぎた日の行は選べる
+    const past = within(section).getByRole('checkbox', { name: /朝会3/ });
+    expect(past.closest('li')).toHaveTextContent('過ぎた日の予定です');
+    fireEvent.click(past);
+    expect(screen.getByTestId('send-events-execute')).toHaveTextContent('消す 1件');
     expect(section).toHaveTextContent('前に送ったとき: 続いた日（2 日以上）のイベント');
   });
 
@@ -146,7 +169,9 @@ describe('SendEventsToKaipokeDialog — カイポケから消す', () => {
     mockWithdraw.mockResolvedValue(undefined);
     renderDialog();
     const section = await screen.findByTestId('send-events-deletes');
-    fireEvent.click(within(section).getByRole('button', { name: '取りやめる' }));
+    fireEvent.click(
+      within(section).getByRole('button', { name: '12/8（火） 朝会1（消す 花子）を取りやめる' }),
+    );
     await waitFor(() => expect(mockWithdraw).toHaveBeenCalledWith(del(1).deleteId));
     await waitFor(() => expect(screen.queryByTestId('send-events-deletes')).toBeNull());
   });
@@ -169,11 +194,25 @@ describe('SendEventsToKaipokeDialog — カイポケから消す', () => {
     });
     renderDialog();
     const section = await screen.findByTestId('send-events-deletes');
-    fireEvent.click(within(section).getByLabelText(/朝会1/));
+    fireEvent.click(within(section).getByRole('checkbox', { name: /朝会1/ }));
     fireEvent.click(screen.getByTestId('send-events-execute'));
     const results = await screen.findByTestId('send-events-delete-results');
     expect(results).toHaveTextContent('まだ消せていません');
     expect(results).toHaveTextContent('消せていない扱い');
     expect(results).not.toHaveTextContent('カイポケから消しました');
+  });
+
+  it('7. 月をまとめて送っている間は送るボタンを押せない', async () => {
+    monthSend.state = 'running';
+    mockPreview.mockResolvedValue(previewWith([del(1)]));
+    renderDialog();
+    const section = await screen.findByTestId('send-events-deletes');
+    fireEvent.click(within(section).getByRole('checkbox', { name: /朝会1/ }));
+    expect(screen.getByTestId('send-events-execute')).toBeDisabled();
+    expect(screen.getByTestId('send-events-month-sending')).toHaveTextContent(
+      '月の予定をまとめてカイポケへ送っています',
+    );
+    fireEvent.click(screen.getByTestId('send-events-execute'));
+    expect(mockSend).not.toHaveBeenCalled();
   });
 });

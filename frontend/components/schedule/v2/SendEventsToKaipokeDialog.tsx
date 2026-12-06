@@ -10,8 +10,10 @@
  *
  * 「カイポケから消す」の段 (docs/plans/kaipoke-event-delete-design-2026-12-06.md §3-3):
  * らく助で消したカイポケ由来のイベント (控え) を出し、人が選んで送る (1 回 3 件まで)。
- * 今日より前の日は送らず「カイポケで消してください」と出す。取りやめもここで行う。
+ * 過ぎた日も送れる (PO 12/6)。過ぎた日の行には「過ぎた日の予定です」と添える。
+ * 送っている途中の控えは選べない (BE が理由を返す)。取りやめもここで行う。
  * 削除の結果が返らない (RPA が削除に対応する前) ときは、消せていない扱いで控えが残る。
+ * 連携の画面で月をまとめて送っている間は、送るボタンを押せない (renkei-page-redesign §15-5)。
  */
 import * as React from 'react';
 
@@ -33,6 +35,7 @@ import {
   useSendEventsOutbound,
   useWithdrawKaipokeDelete,
 } from '@/lib/queries/integrations';
+import { useMonthSend } from '@/lib/queries/monthSend';
 import type {
   EventsOutboundDelete,
   EventsOutboundItem,
@@ -44,6 +47,11 @@ const WEEKDAYS_JP = ['日', '月', '火', '水', '木', '金', '土'] as const;
 function fmtJp(iso: string): string {
   const d = new Date(iso + 'T00:00:00');
   return `${d.getMonth() + 1}/${d.getDate()}（${WEEKDAYS_JP[d.getDay()]}）`;
+}
+
+/** 取りやめるボタンの読み上げ名 (行ごとに分ける)。 */
+function withdrawLabel(d: EventsOutboundDelete): string {
+  return `${fmtJp(d.date)} ${d.title}（${d.staffName}）を取りやめる`;
 }
 
 /** 削除の結果 (outcome) → 画面の一言。理由は reasonLabel を後ろに添える。 */
@@ -76,6 +84,9 @@ export function SendEventsToKaipokeDialog({
   const [checkedDeletes, setCheckedDeletes] = React.useState<Set<string>>(new Set());
   const [maxDeletes, setMaxDeletes] = React.useState(3);
   const [done, setDone] = React.useState<EventsOutboundStatus | null>(null);
+  // 連携の画面で月をまとめて送っている間は送らせない (BE も 409)。聞くのは窓を開いている間だけ。
+  const monthSending =
+    useMonthSend(open ? weekStartIso.slice(0, 7) : null).data?.active?.state === 'running';
 
   // 開くたびにプレビューを取り直す (盤面の最新 manual イベントを反映)
   React.useEffect(() => {
@@ -148,7 +159,7 @@ export function SendEventsToKaipokeDialog({
   };
 
   async function handleSend() {
-    if (totalSelected === 0 || send.isPending) return;
+    if (totalSelected === 0 || send.isPending || monthSending) return;
     try {
       const res = await send.mutateAsync({
         weekStart: weekStartIso,
@@ -291,12 +302,14 @@ export function SendEventsToKaipokeDialog({
                               type="button"
                               size="sm"
                               variant="ghost"
+                              aria-label={withdrawLabel(d)}
                               onClick={() => void handleWithdraw(d)}
                               disabled={send.isPending || withdraw.isPending}
                             >
                               取りやめる
                             </Button>
                           </div>
+                          {d.note && <p className="ml-6 text-xs text-text-muted">{d.note}</p>}
                           {d.lastReasonLabel && (
                             <p className="ml-6 text-xs text-warning-strong">
                               前に送ったとき: {d.lastReasonLabel}
@@ -321,6 +334,7 @@ export function SendEventsToKaipokeDialog({
                           type="button"
                           size="sm"
                           variant="ghost"
+                          aria-label={withdrawLabel(d)}
                           onClick={() => void handleWithdraw(d)}
                           disabled={send.isPending || withdraw.isPending}
                         >
@@ -330,10 +344,24 @@ export function SendEventsToKaipokeDialog({
                     ))}
                   </ul>
                 )}
+                {deleteLimitReached && (
+                  <p className="text-xs text-warning-strong" data-testid="send-events-delete-limit">
+                    {maxDeletes} 件まで選べます。ほかは次の回に送ってください
+                  </p>
+                )}
                 <p className="text-xs text-text-muted">
                   取りやめると、次にカイポケから取り込んだときにイベントがらく助に戻ります。
                 </p>
               </section>
+            )}
+            {monthSending && !send.isPending && (
+              <p
+                className="rounded bg-warning-bg px-2 py-1 text-[13px] text-warning-strong"
+                role="status"
+                data-testid="send-events-month-sending"
+              >
+                いま連携の画面で、月の予定をまとめてカイポケへ送っています。終わってから送ってください。
+              </p>
             )}
             {send.isPending && (
               <Alert>
@@ -393,7 +421,7 @@ export function SendEventsToKaipokeDialog({
             <Button
               type="button"
               onClick={() => void handleSend()}
-              disabled={totalSelected === 0 || send.isPending || items === null}
+              disabled={totalSelected === 0 || send.isPending || monthSending || items === null}
               data-testid="send-events-execute"
             >
               {send.isPending
