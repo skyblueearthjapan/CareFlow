@@ -77,6 +77,7 @@ from app.models.staff import (
     StaffShiftConfirmation,
     StaffWeeklyOverride,
 )
+from app.models.staff_event_kaipoke_delete import StaffEventKaipokeDelete
 from app.models.suggestion_dismissal import SuggestionDismissal
 from app.models.template_draft import TemplateDraft, TemplateDraftSlot, TemplateDraftStep
 from app.models.user import User
@@ -161,6 +162,7 @@ __all__ = [
     "SuggestionDismissal",
     "Staff",
     "StaffEvent",
+    "StaffEventKaipokeDelete",
     "StaffShiftConfirmation",
     "StaffSecondaryOffice",
     "StaffShift",
