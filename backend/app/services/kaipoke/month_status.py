@@ -9,8 +9,11 @@
   カイポケとの違い = 選んだ月の今日までの違い (送れないので、取り込むかカイポケで合わせる)。
 * 月をまたぐ週は、その週を読んだ写し (週の写し) があるときだけ、選んだ月の日で数える。
   月まるごとの写しでは片方の月しか見えず、偽の違いが出るため数えない (``unsent-summary`` と同じ考え)。
-* 同じ写し・同じ訪問・同じ職員／コース／利用者様の更新時刻なら、10 分は前の答えを使う
+* 職員の予定 (イベント) は帯の ●未送信と同じ ``build_outbound_plan`` の送れる行を、選んだ月の
+  明日以降の日で数える (``unsent_events``)。カイポケの写しを使わないので、読んでいない週でも数える。
+* 同じ写し・同じ訪問・同じ職員／コース／利用者様／職員の予定の更新時刻なら、10 分は前の答えを使う
   (ページを開くたびに比べ直さない)。担当の名前やコースを変えても、次に開いたときに数え直す。
+* ``last_sent_at`` (最後にカイポケへ予定を送り終えた時刻) は月によらないので、月の答えの外で読む。
 """
 
 from __future__ import annotations
@@ -24,8 +27,9 @@ from sqlalchemy import func, select
 
 from app.models.course import Course
 from app.models.kaipoke_csv_snapshot import KaipokeCsvSnapshot
+from app.models.kaipoke_job import KaipokeJob
 from app.models.patient import Patient
-from app.models.staff import Staff
+from app.models.staff import Staff, StaffEvent
 from app.models.visit import Visit
 from app.services.kaipoke.csv_snapshot import get_latest
 from app.services.kaipoke.month_send import jst_today, month_bounds
@@ -62,6 +66,39 @@ async def _snapshot_for(db: AsyncSession, monday: date) -> KaipokeCsvSnapshot | 
             .limit(1)
         )
     return await get_latest(db, month=_ym(monday), week_start=monday)
+
+
+#: 「カイポケへ予定を送った」に数える送信 (訪問・職員の予定)。
+SEND_OPS: Final = ("apply", "events-outbound")
+
+
+async def last_sent_at(db: AsyncSession) -> datetime | None:
+    """最後にカイポケへ予定を送り終えた時刻 (送り終えた送信だけ・無ければ None)。"""
+    if db.get_bind().dialect.name == "postgresql":
+        op = KaipokeJob.params["op"].astext
+    else:
+        op = func.json_extract(KaipokeJob.params, "$.op")
+    job = await db.scalar(
+        select(KaipokeJob)
+        .where(KaipokeJob.status == "completed", op.in_(SEND_OPS))
+        .order_by(func.coalesce(KaipokeJob.completed_at, KaipokeJob.created_at).desc())
+        .limit(1)
+    )
+    if job is None:
+        return None
+    return job.completed_at or job.created_at
+
+
+async def _count_events(db: AsyncSession, monday: date, month: str, today: date) -> int:
+    """その週の職員の予定のうち、まだ送っていない送れるもの (選んだ月の明日以降の日)。"""
+    from app.services.kaipoke.events_outbound import build_outbound_plan
+
+    plan = await build_outbound_plan(db, monday)
+    return sum(
+        1
+        for i in plan.items
+        if i.sendable and _ym(i.target_date) == month and i.target_date > today
+    )
 
 
 def _mondays(month: str) -> list[date]:
@@ -134,6 +171,9 @@ async def month_status(db: AsyncSession, month: str, now: datetime | None = None
                 select(func.max(Staff.updated_at)).scalar_subquery(),
                 select(func.max(Course.updated_at)).scalar_subquery(),
                 select(func.max(Patient.updated_at)).scalar_subquery(),
+                # 職員の予定は消すと max が動かないので、行の数も鍵に入れる。
+                select(func.max(StaffEvent.updated_at)).scalar_subquery(),
+                select(func.count()).select_from(StaffEvent).scalar_subquery(),
             )
         )
     ).one()
@@ -150,8 +190,8 @@ async def month_status(db: AsyncSession, month: str, now: datetime | None = None
         return hit[1]
 
     weeks: list[dict[str, Any]] = []
-    unsent = blocked = past = 0
-    unread = 0
+    unsent = blocked = past = events = 0
+    unread_starts: list[str] = []
     read_at: datetime | None = None
     for monday, snap in zip(mondays, snaps, strict=True):
         lo, hi = max(monday, first), min(monday + timedelta(days=6), last)
@@ -161,13 +201,18 @@ async def month_status(db: AsyncSession, month: str, now: datetime | None = None
             "date_to": hi.isoformat(),
             "crosses_month": _ym(monday) != _ym(monday + timedelta(days=6)),
             "unsent": None,
+            "unsent_events": 0,
             "blocked": None,
             "past_diff": None,
             "read_at": None,
         }
+        if hi > today:
+            e = await _count_events(db, monday, month, today)
+            entry["unsent_events"] = e
+            events += e
         if snap is None:
             if hi > today:
-                unread += 1
+                unread_starts.append(monday.isoformat())
         else:
             u, b, p = await _count_week(db, monday, snap, month, today)
             entry.update(unsent=u, blocked=b, past_diff=p, read_at=snap.fetched_at.isoformat())
@@ -178,9 +223,11 @@ async def month_status(db: AsyncSession, month: str, now: datetime | None = None
     result = {
         "month": month,
         "unsent": unsent,
+        "unsent_events": events,
         "blocked": blocked,
         "past_diff": past,
-        "unread_weeks": unread,
+        "unread_weeks": len(unread_starts),
+        "unread_week_starts": unread_starts,
         "read_at": read_at.isoformat() if read_at is not None else None,
         "weeks": weeks,
     }
