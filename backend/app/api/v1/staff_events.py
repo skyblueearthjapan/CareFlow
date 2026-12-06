@@ -293,8 +293,11 @@ async def delete_event(
     """イベントを消す。カイポケ由来 (``source='kaipoke'``・番号あり) なら、同じ
     トランザクションで「カイポケから消す」控えを置く (kaipoke-event-delete-design §3-2)。
     控えは［カイポケへ送る］の窓で人が選んで送る。それまで取り込みでも戻さない。
+
+    休みの送信がカイポケへ送って作った行は消さない (409・休みは休みの画面で取り消す)。
+    同じイベントを 2 人が同時に消して控えがぶつかったときも 409 (500 にしない)。
     """
-    from app.services.kaipoke.events_delete import record_kaipoke_delete
+    from app.services.kaipoke.events_delete import is_sent_leave_event, record_kaipoke_delete
 
     row = await db.scalar(
         select(StaffEvent).where(
@@ -304,9 +307,21 @@ async def delete_event(
     )
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
-    await record_kaipoke_delete(db, row, user_id=user.id, now=datetime.now(UTC))
-    await db.delete(row)
-    await db.commit()
+    if await is_sent_leave_event(db, row):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="らく助から送った休みです。休みは休みの画面で取り消してください",
+        )
+    try:
+        await record_kaipoke_delete(db, row, user_id=user.id, now=datetime.now(UTC))
+        await db.delete(row)
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="ほかの人が同じイベントを消しています。画面を読み直してください",
+        ) from exc
     return None
 
 
@@ -322,11 +337,13 @@ async def withdraw_kaipoke_delete(
 ) -> None:
     """控えを取りやめる。次のカイポケからの取り込みで、イベントがらく助に戻る
     (カイポケにはまだあるため)。送り済み・取りやめ済みの控えは 409。
+    送っている途中のジョブに入っている控えも 409 (結果を待つ・設計 §3-3)。
     """
     from app.models.staff_event_kaipoke_delete import (
         ACTIVE_DELETE_STATUSES,
         StaffEventKaipokeDelete,
     )
+    from app.services.kaipoke.events_delete import running_delete_ids
 
     row = await db.get(StaffEventKaipokeDelete, delete_id)
     if row is None:
@@ -335,6 +352,11 @@ async def withdraw_kaipoke_delete(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="この控えはもう送ったか、取りやめています",
+        )
+    if row.id in await running_delete_ids(db):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="いまカイポケへ送っている途中です。終わってからもう一度お試しください",
         )
     row.status = "withdrawn"
     await db.commit()

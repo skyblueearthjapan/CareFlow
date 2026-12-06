@@ -6,8 +6,11 @@
   ``RE_EXTERNAL_ID`` に合う) を消したときだけ。手入力・固定・番号の無い行は作らない。
   職員の内部 ID は番号の 2 つ目なので、内部 ID の分からない職員の行は対象にならない。
 * 取り込みで戻さない: 「まだ消す」(pending・failed) の番号は add にしない。
-* 送る窓: その週の「まだ消す」を「消す」行として出す。今日 (JST) より前の日は送らない
-  (Q3: 「カイポケで消してください」)。1 回に送るのは 3 件まで (Q4)。
+* 送る窓: その週の「まだ消す」を「消す」行として出す。過ぎた日も送れる (PO 12/6:
+  Q3 を「過ぎた分も送る」に変えた)。過ぎた日の行には「過ぎた日の予定です」と添える。
+  1 回に送るのは 3 件まで (Q4)。送っている途中のジョブに入っている控えは送れない・取りやめられない。
+* 休みの送信 (``leave_outbound``) が作った行は控えにしない (休みは休みの画面で取り消す)。
+* カイポケで人が先に消した: 次の取り込みの読みで番号が無ければ、控えを済み (already_gone) にする。
 * 結果: deleted・already_gone → sent / failed → failed と理由 / 返りに無い → そのまま
   (古い RPA は ``deletes`` を読み飛ばす。送れたことにしない)。
 """
@@ -19,9 +22,10 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.leave import StaffLeaveKaipoke
 from app.models.staff import Staff, StaffEvent
 from app.models.staff_event_kaipoke_delete import (
     ACTIVE_DELETE_STATUSES,
@@ -36,9 +40,12 @@ MAX_DELETES_PER_SEND = 3
 DELETE_DONE_OUTCOMES: tuple[str, ...] = ("deleted", "already_gone")
 #: RPA の返りに削除の行が無かった (古い RPA は ``deletes`` を読み飛ばす)。
 NO_DELETE_RESULT = "no_delete_result"
-#: 今日より前の日 (送らない・Q3)。
-PAST_DATE_REASON = "カイポケで消してください（今日より前の日は送りません）"
-SUNDAY_REASON = "日曜日はカイポケ取込対象外のため送りません。カイポケで消してください"
+#: 今日 (JST) より前の日の行に添える一言 (送れる・PO 12/6)。
+PAST_DATE_NOTE = "過ぎた日の予定です"
+#: 送っている途中のジョブに入っている控え (送れない・取りやめられない)。
+RUNNING_REASON = "いまカイポケへ送っている途中です。終わるまでお待ちください"
+#: 送っているジョブの op (``events_outbound_apply_start``)。
+EVENTS_OUTBOUND_OP = "events-outbound"
 
 
 @dataclass
@@ -56,11 +63,40 @@ class DeleteRow:
     status: str  # pending / failed
     sendable: bool
     reason: str | None = None
+    note: str | None = None
     last_reason: str | None = None
 
 
 def _hhmm(t: time) -> str:
     return f"{t.hour:02d}:{t.minute:02d}"
+
+
+async def is_sent_leave_event(db: AsyncSession, ev: StaffEvent) -> bool:
+    """らく助の休みの送信 (``leave_outbound``) がカイポケへ送って作った行か。"""
+    ext = (ev.external_id or "").strip()
+    if ev.source != EVENT_SOURCE_KAIPOKE or not ext:
+        return False
+    found = await db.scalar(
+        select(StaffLeaveKaipoke.id).where(StaffLeaveKaipoke.kaipoke_external_id == ext).limit(1)
+    )
+    return found is not None
+
+
+async def running_delete_ids(db: AsyncSession) -> set[UUID]:
+    """送っている途中 (``events-outbound`` のジョブが動いている) の控えの id。"""
+    from app.services.kaipoke.sources import active_rpa_jobs
+
+    out: set[UUID] = set()
+    for job in await active_rpa_jobs(db):
+        params = job.params or {}
+        if params.get("op") != EVENTS_OUTBOUND_OP:
+            continue
+        for ref in params.get("delete_refs") or []:
+            try:
+                out.add(UUID(str(ref)))
+            except (ValueError, TypeError):
+                continue
+    return out
 
 
 async def record_kaipoke_delete(
@@ -112,6 +148,21 @@ async def active_delete_external_ids(db: AsyncSession) -> set[str]:
     return set(rows.all())
 
 
+async def count_active_deletes(db: AsyncSession, week_start: date) -> int:
+    """その週 (月〜日) の「まだ消す」控えの数 (●未送信の帯に別の行で出す)。"""
+    week_end = week_start + timedelta(days=6)
+    n = await db.scalar(
+        select(func.count())
+        .select_from(StaffEventKaipokeDelete)
+        .where(
+            StaffEventKaipokeDelete.status.in_(ACTIVE_DELETE_STATUSES),
+            StaffEventKaipokeDelete.event_date >= week_start,
+            StaffEventKaipokeDelete.event_date <= week_end,
+        )
+    )
+    return int(n or 0)
+
+
 async def build_delete_rows(db: AsyncSession, week_start: date, today: date) -> list[DeleteRow]:
     """その週 (月〜日) の「まだ消す」控えを窓の行にする。read-only。"""
     week_end = week_start + timedelta(days=6)
@@ -137,16 +188,10 @@ async def build_delete_rows(db: AsyncSession, week_start: date, today: date) -> 
             s.id: s.name
             for s in (await db.scalars(select(Staff).where(Staff.id.in_(staff_ids)))).all()
         }
+    running = await running_delete_ids(db) if rows else set()
     out: list[DeleteRow] = []
     for r in rows:
-        sendable = True
-        reason: str | None = None
-        if r.event_date < today:
-            sendable = False
-            reason = PAST_DATE_REASON
-        elif r.event_date.weekday() == 6:
-            sendable = False
-            reason = SUNDAY_REASON
+        in_flight = r.id in running
         out.append(
             DeleteRow(
                 delete_id=r.id,
@@ -158,12 +203,52 @@ async def build_delete_rows(db: AsyncSession, week_start: date, today: date) -> 
                 end=_hhmm(r.end_time),
                 title=r.title or "(無題)",
                 status=r.status,
-                sendable=sendable,
-                reason=reason,
+                sendable=not in_flight,
+                reason=RUNNING_REASON if in_flight else None,
+                note=PAST_DATE_NOTE if r.event_date < today else None,
                 last_reason=r.last_reason,
             )
         )
     return out
+
+
+async def settle_gone_deletes(
+    db: AsyncSession,
+    *,
+    seen_keys: set[str],
+    days: set[date],
+    now: datetime,
+) -> int:
+    """取り込みの読みにもう無い「まだ消す」控えを済み (already_gone) にする。commit しない。
+
+    人がカイポケで先に消したとき、控えが窓に残り続けないようにする。``days`` は
+    読めた日 (月〜土・表示されなかった日を除く) だけを渡す。日曜は取り込まないので
+    呼び出し側で入れない。送っている途中の控えは結果を待つ (触らない)。
+    """
+    if not days:
+        return 0
+    rows = (
+        await db.scalars(
+            select(StaffEventKaipokeDelete).where(
+                StaffEventKaipokeDelete.status.in_(ACTIVE_DELETE_STATUSES),
+                StaffEventKaipokeDelete.event_date.in_(days),
+            )
+        )
+    ).all()
+    gone = [r for r in rows if r.external_id not in seen_keys]
+    if not gone:
+        return 0
+    running = await running_delete_ids(db)
+    count = 0
+    for r in gone:
+        if r.id in running:
+            continue
+        r.status = "sent"
+        r.sent_at = now
+        r.last_reason = "already_gone"
+        count += 1
+    await db.flush()
+    return count
 
 
 def to_rpa_deletes(rows: list[DeleteRow]) -> list[dict[str, Any]]:

@@ -3741,6 +3741,10 @@ async def unsent_summary(
 
     events = await _unsent_events(db, week_start)
     today = jst_today()
+    # カイポケから消す控え (まだ消す) の件数。帯では送らず、件数だけ別の行で出す。
+    from app.services.kaipoke.events_delete import count_active_deletes
+
+    pending_delete_count = await count_active_deletes(db, week_start)
 
     def _events_only(warnings: list[str]) -> UnsentSummaryRead:
         return UnsentSummaryRead(
@@ -3759,6 +3763,7 @@ async def unsent_summary(
             # 「カイポケ現況と突き合わせた上で」意味を持つので 0 のまま返す
             # (既定値。数字だけ独り歩きさせない)。
             warnings=warnings,
+            pending_delete_count=pending_delete_count,
         )
 
     if week_end.month != week_start.month:
@@ -4019,6 +4024,7 @@ async def unsent_summary(
         inactive_groups=inactive_groups,
         inactive_residue=inactive_residue,
         warnings=[],
+        pending_delete_count=pending_delete_count,
     )
 
 
@@ -4945,6 +4951,7 @@ async def events_outbound_preview(
                 status=r.status,
                 sendable=r.sendable,
                 reason=r.reason,
+                note=r.note,
                 last_reason=r.last_reason,
                 last_reason_label=reason_label(r.last_reason),
             )
@@ -4969,6 +4976,14 @@ async def events_outbound_apply_start(
 ) -> EventsOutboundStartRead:
     """イベント送信を非同期起動する (202 即返し・job_id で status をポーリング)。"""
     await _raise_if_source_job_running(db)
+    # 月をまとめて送っている途中は 409 (帯と同じ・renkei-page-redesign §15-5。
+    # kaipoke-event-delete-design §3-3 の「消す」にも効かせる)。
+    from app.services.kaipoke import month_send
+
+    try:
+        await month_send.ensure_not_sending(db)
+    except month_send.MonthSendError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     from app.services.kaipoke.events_delete import (
         MAX_DELETES_PER_SEND,
         build_delete_rows,
@@ -4996,8 +5011,9 @@ async def events_outbound_apply_start(
     # フィルタと二重管理にしない — 件数がズレると明細と結果が突合できない)。
     sent_items = [i for i in selected if i.sendable and i.staff_internal_id]
     items = to_rpa_items(sent_items)
-    # カイポケから消す控え: 人が選んだもの (deleteIds) だけ・今日より前は送らない・
-    # 1 回 3 件まで (PO 12/6 Q3〜Q5)。items とは別の欄 deletes で渡す (§3-4)。
+    # カイポケから消す控え: 人が選んだもの (deleteIds) だけ・過ぎた日も送る・
+    # 1 回 3 件まで (PO 12/6 Q3〜Q5)。送っている途中の控えは送らない。
+    # items とは別の欄 deletes で渡す (§3-4)。
     sent_deletes = []
     if payload.delete_ids:
         wanted_deletes = set(payload.delete_ids)

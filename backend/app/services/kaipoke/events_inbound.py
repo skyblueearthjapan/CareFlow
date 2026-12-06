@@ -105,6 +105,9 @@ class EventsPlan:
     # らく助で消して「カイポケから消す予定」(控えが pending・failed) の番号。add にしない
     # (送る前に取り込んでも戻さない・kaipoke-event-delete-design §3-2)。
     pending_kaipoke_deletes: int = 0
+    # カイポケにもう無かったので済み (already_gone) にした「まだ消す」控えの数
+    # (人がカイポケで先に消した)。
+    kaipoke_deletes_gone: int = 0
 
     @property
     def memo_count(self) -> int:
@@ -384,12 +387,16 @@ async def build_events_plan(
     id_by_str = {str(sid): sid for sid in staff_map}
 
     desired: dict[str, EventChange] = {}
+    # カイポケにある番号 (名寄せの前・すべて)。「まだ消す」控えが済んだかを見る。
+    seen_keys: set[str] = set()
     for t in tasks:
         d_str = str(t.get("date") or "")
         try:
             d = date.fromisoformat(d_str)
         except ValueError:
             continue  # RPA 側 day 検証済みのため実質到達しない
+        if t.get("external_key"):
+            seen_keys.add(str(t.get("external_key")))
         if d.weekday() == 6:  # 日曜 (PO確定: 取り込まない)
             plan.sunday_skipped += 1
             continue
@@ -430,8 +437,18 @@ async def build_events_plan(
     existing = await load_kaipoke_events(db, week_start)
     # 吸収候補 (手入力の同内容行)。1 行が 2 件に吸収されないよう取り崩す。
     absorbable = await load_absorbable_events(db, week_start)
-    from app.services.kaipoke.events_delete import active_delete_external_ids
+    from app.services.kaipoke.events_delete import (
+        active_delete_external_ids,
+        settle_gone_deletes,
+    )
 
+    # 人がカイポケで先に消した控えは、読めた日 (月〜土・表示されなかった日を除く) に
+    # 番号が無ければ済みにする (kaipoke-event-delete-design §3-2)。
+    week_days = {mon + timedelta(days=i) for i in range((sat - mon).days + 1)}
+    read_days = week_days - set(plan.uncovered_days)
+    plan.kaipoke_deletes_gone = await settle_gone_deletes(
+        db, seen_keys=seen_keys, days=read_days, now=datetime.now(UTC)
+    )
     to_delete = await active_delete_external_ids(db)
 
     for external_id, change in desired.items():

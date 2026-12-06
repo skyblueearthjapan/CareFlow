@@ -7,10 +7,15 @@
      同じ番号の「まだ消す」は 1 行
   2. 取り込み: 「まだ消す」の番号は add にしない (数える) / sent・withdrawn は今までどおり add /
      プレビュー後に消した行も apply で戻さない / 取り込みの削除・送信の重複片づけは控えを作らない
-  3. プレビュー: 週の範囲 / 今日より前は送らない (Q3) / 日曜
-  4. 送る: deletes は items と別 / 選んだものだけ / 3 件まで / 消すだけでも送れる
+  3. プレビュー: 週の範囲 / 過ぎた日も送れて「過ぎた日の予定です」を添える (PO 12/6) /
+     送っている途中の控えは送れない
+  4. 送る: deletes は items と別 / 選んだものだけ / 3 件まで / 消すだけでも送れる /
+     過ぎた日も送る / 月をまとめて送っている間は 409
   5. 結果: deleted・already_gone → sent / failed → failed と理由 / 返りに無い → そのまま
-  6. 取りやめ: withdrawn → 次の取り込みで戻る / 2 回目は 409
+  6. 取りやめ: withdrawn → 次の取り込みで戻る / 2 回目は 409 / 送っている途中は 409
+  7. 休みの送信が作った行は消さない (409・控えなし) / 同時に消して控えがぶつかったら 409
+  8. カイポケで人が先に消した: 次の取り込みの読みで控えを済みにする
+  9. ●未送信の帯: 「まだ消す」の件数を別に返す (events には入れない)
 """
 
 from __future__ import annotations
@@ -23,7 +28,7 @@ from sqlalchemy import select
 
 from app.api.v1 import integrations as integrations_module
 from app.core.security import create_access_token, hash_password
-from app.models import Staff, User
+from app.models import KaipokeJob, Staff, User
 from app.models.staff import StaffEvent
 from app.models.staff_event_kaipoke_delete import StaffEventKaipokeDelete
 from app.services import kaipoke_client as kc_module
@@ -371,9 +376,12 @@ async def test_preview_lists_delete_rows(client, db, fixed_today) -> None:
     assert by_date[future.isoformat()]["staffName"] == staff.name
     assert by_date[future.isoformat()]["start"] == "09:00"
     assert by_date[future.isoformat()]["status"] == "pending"
-    assert by_date[past.isoformat()]["sendable"] is False
-    assert "カイポケで消してください" in by_date[past.isoformat()]["reason"]
-    assert body["deleteSendableCount"] == 1
+    # 過ぎた日も送れる (PO 12/6)。一言だけ添える
+    assert by_date[past.isoformat()]["sendable"] is True
+    assert by_date[past.isoformat()]["note"] == "過ぎた日の予定です"
+    assert by_date[past.isoformat()]["reason"] is None
+    assert by_date[future.isoformat()]["note"] is None
+    assert body["deleteSendableCount"] == 2
 
 
 @pytest.mark.asyncio
@@ -454,7 +462,8 @@ async def test_start_without_delete_ids_sends_no_deletes(
 
 
 @pytest.mark.asyncio
-async def test_start_does_not_send_past_delete(client, db, stub_kaipoke, fixed_today) -> None:
+async def test_start_sends_past_delete(client, db, stub_kaipoke, fixed_today) -> None:
+    """過ぎた日の控えも、人が選べば送る (PO 12/6・Q3 を変えた)。"""
     admin = await _admin(db)
     staff = await _staff(db)
     await _delete(client, admin, await _event(db, staff, date(2026, 12, 7)))
@@ -465,7 +474,41 @@ async def test_start_does_not_send_past_delete(client, db, stub_kaipoke, fixed_t
         headers=_bearer(admin),
         json={"weekStart": WEEK.isoformat(), "eventIds": [], "deleteIds": [str(t.id)]},
     )
-    assert res.status_code == 422
+    assert res.status_code == 202, res.text
+    assert res.json()["deleteCount"] == 1
+    assert [d["date"] for d in stub_kaipoke.calls[-1]["deletes"]] == ["2026-12-07"]
+
+
+async def _running_month_send(db) -> None:
+    from app.models.kaipoke_month_send import KaipokeMonthSend
+
+    now = datetime.now(UTC)
+    db.add(
+        KaipokeMonthSend(
+            month="2026-12", state="running", mode="now", started_at=now, heartbeat_at=now
+        )
+    )
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_start_waits_while_month_send_runs(client, db, stub_kaipoke, fixed_today) -> None:
+    """月をまとめて送っている間は、消すも追加も送らない (409・設計 §3-3)。"""
+    from app.services.kaipoke import month_send as ms
+
+    admin = await _admin(db)
+    staff = await _staff(db)
+    await _delete(client, admin, await _event(db, staff, date(2026, 12, 9)))
+    (t,) = await _tombstones(db)
+    await _running_month_send(db)
+
+    res = await client.post(
+        START_URL,
+        headers=_bearer(admin),
+        json={"weekStart": WEEK.isoformat(), "eventIds": [], "deleteIds": [str(t.id)]},
+    )
+    assert res.status_code == 409, res.text
+    assert res.json()["detail"] == ms.MSG_SENDING_GUARD
     assert stub_kaipoke.calls == []
 
 
@@ -592,6 +635,187 @@ async def test_withdraw_lets_inbound_bring_event_back(client, db) -> None:
 
     res = await client.post(_withdraw_url(str(t.id)), headers=_bearer(admin))
     assert res.status_code == 409
+
+
+async def _running_outbound_job(db, delete_ids: list[str]) -> KaipokeJob:
+    job = KaipokeJob(
+        job_type="push",
+        week_start=WEEK,
+        params={"op": "events-outbound", "delete_refs": delete_ids, "async": True},
+        status="running",
+        started_at=datetime.now(UTC),
+    )
+    db.add(job)
+    await db.commit()
+    return job
+
+
+@pytest.mark.asyncio
+async def test_running_send_blocks_withdraw_and_resend(
+    client, db, stub_kaipoke, fixed_today
+) -> None:
+    """送っている途中のジョブに入っている控えは、取りやめ 409・窓でも送れない。"""
+    admin = await _admin(db)
+    staff = await _staff(db)
+    evs = [await _event(db, staff, d) for d in (date(2026, 12, 9), date(2026, 12, 10))]
+    for ev in evs:
+        await _delete(client, admin, ev)
+    in_flight, other = sorted(await _tombstones(db), key=lambda r: r.event_date)
+    await _running_outbound_job(db, [str(in_flight.id)])
+
+    res = await client.post(_withdraw_url(str(in_flight.id)), headers=_bearer(admin))
+    assert res.status_code == 409, res.text
+    assert "送っている途中" in res.json()["detail"]
+    res = await client.post(_withdraw_url(str(other.id)), headers=_bearer(admin))
+    assert res.status_code == 204, res.text
+
+    res = await client.post(
+        PREVIEW_URL, headers=_bearer(admin), json={"weekStart": WEEK.isoformat()}
+    )
+    (row,) = res.json()["deletes"]
+    assert row["deleteId"] == str(in_flight.id)
+    assert row["sendable"] is False
+    assert "送っている途中" in row["reason"]
+
+
+# ---------------------------------------------------------------------------
+# 7) 休みの行・同時に消す
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_delete_leave_event_is_refused(client, db) -> None:
+    """らく助の休みの送信が作った行は、イベントとして消さない (409・控えなし)。"""
+    from app.models.leave import StaffLeaveKaipoke
+
+    admin = await _admin(db)
+    staff = await _staff(db)
+    d = date(2026, 12, 9)
+    ev = await _event(db, staff, d, title="休み")
+    db.add(
+        StaffLeaveKaipoke(
+            staff_id=staff.id, leave_date=d, sent_type=None, kaipoke_external_id=ev.external_id
+        )
+    )
+    await db.commit()
+
+    res = await client.delete(f"/api/v1/staff/{staff.id}/events/{ev.id}", headers=_bearer(admin))
+    assert res.status_code == 409, res.text
+    assert "休みの画面で取り消してください" in res.json()["detail"]
+    assert await _tombstones(db) == []
+    stmt = select(StaffEvent).where(StaffEvent.id == ev.id)
+    assert await db.scalar(stmt.execution_options(populate_existing=True)) is not None
+
+
+@pytest.mark.asyncio
+async def test_concurrent_delete_conflict_is_409(client, db, monkeypatch) -> None:
+    """同じ番号の控えを同時に置いて部分 UNIQUE にぶつかったら 409 (500 にしない)。"""
+    from app.services.kaipoke import events_delete
+
+    admin = await _admin(db)
+    staff = await _staff(db)
+    ev = await _event(db, staff, date(2026, 12, 9))
+
+    async def racing(db_, ev_, **_kw):
+        # 2 つのリクエストが「もうあるか」の確かめをすり抜けて、同じ番号の控えを置いた
+        for _ in range(2):
+            db_.add(
+                StaffEventKaipokeDelete(
+                    staff_id=ev_.staff_id,
+                    external_id=ev_.external_id,
+                    event_date=ev_.starts_at.date(),
+                    start_time=ev_.starts_at.time(),
+                    end_time=ev_.ends_at.time(),
+                    title=ev_.title,
+                    status="pending",
+                    requested_at=datetime.now(UTC),
+                )
+            )
+            await db_.flush()
+
+    monkeypatch.setattr(events_delete, "record_kaipoke_delete", racing)
+    res = await client.delete(f"/api/v1/staff/{staff.id}/events/{ev.id}", headers=_bearer(admin))
+    assert res.status_code == 409, res.text
+    assert "ほかの人が同じイベントを消しています" in res.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# 8) カイポケで人が先に消した
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_inbound_read_settles_tombstone_gone_from_kaipoke(client, db) -> None:
+    from app.services.kaipoke.events_inbound import build_events_plan
+
+    admin = await _admin(db)
+    staff = await _staff(db)
+    d_gone, d_kept, d_uncovered, d_next = (
+        date(2026, 12, 9),
+        date(2026, 12, 10),
+        date(2026, 12, 7),
+        date(2026, 12, 15),
+    )
+    evs = [
+        await _event(db, staff, d)
+        for d in (d_gone, d_kept, d_uncovered, d_next, date(2026, 12, 11))
+    ]
+    for ev in evs:
+        await _delete(client, admin, ev)
+    rows = {r.event_date: r for r in await _tombstones(db)}
+    await _running_outbound_job(db, [str(rows[date(2026, 12, 11)].id)])
+
+    # カイポケには 12/10 だけ残っている。12/7 は表示されなかった日 (読めていない)。
+    covered = {date(2026, 12, day) for day in (8, 9, 10, 11, 12)}
+    plan = await build_events_plan(
+        db,
+        week_start=WEEK,
+        tasks=[_task("名寄せできない人", d_kept)],
+        covered_dates=covered,
+    )
+    await db.commit()
+    assert plan.kaipoke_deletes_gone == 1
+
+    rows = {r.event_date: r for r in await _tombstones(db)}
+    assert rows[d_gone].status == "sent"
+    assert rows[d_gone].last_reason == "already_gone"
+    assert rows[d_gone].sent_at is not None
+    # 名寄せできなくても、カイポケにある番号は済みにしない
+    assert rows[d_kept].status == "pending"
+    assert rows[d_uncovered].status == "pending"  # 読めていない日
+    assert rows[d_next].status == "pending"  # 週の外
+    assert rows[date(2026, 12, 11)].status == "pending"  # 送っている途中は結果を待つ
+
+
+# ---------------------------------------------------------------------------
+# 9) ●未送信の帯
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_unsent_summary_counts_pending_deletes(client, db) -> None:
+    admin = await _admin(db)
+    staff = await _staff(db)
+    evs = [
+        await _event(db, staff, d)
+        for d in (date(2026, 12, 9), date(2026, 12, 10), date(2026, 12, 15))
+    ]
+    for ev in evs:
+        await _delete(client, admin, ev)
+    rows = sorted(await _tombstones(db), key=lambda r: r.event_date)
+    rows[1].status = "withdrawn"
+    await db.commit()
+
+    res = await client.post(
+        "/api/v1/integrations/unsent-summary",
+        headers=_bearer(admin),
+        json={"week_start": WEEK.isoformat()},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["pending_delete_count"] == 1
+    # 帯の行 (events) には入れない (帯からは送らない)
+    assert body["events"] == []
 
 
 @pytest.mark.asyncio

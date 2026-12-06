@@ -741,7 +741,10 @@ class EventsOutboundDeleteRead(BaseModel):
     # pending (送る前) / failed (前に送れなかった)
     status: str
     sendable: bool
+    # 送れない理由 (送っている途中の控え)
     reason: str | None = None
+    # 送れる行に添える一言 (過ぎた日の予定です)
+    note: str | None = None
     # 前に送ったときの理由コードと、その日本語
     last_reason: str | None = Field(default=None, alias="lastReason")
     last_reason_label: str | None = Field(default=None, alias="lastReasonLabel")
@@ -1055,6 +1058,10 @@ class UnsentSummaryRead(BaseModel):
     inactive_residue: int = 0
     # 未送信を算出できなかった/信用できない理由 (FE がバーに出す)。
     warnings: list[str] = Field(default_factory=list)
+    # らく助で消して「カイポケから消す」控え (まだ消す) のこの週の件数
+    # (kaipoke-event-delete-design §3-3)。帯からは送らない (［カイポケへ送る］の窓で送る)。
+    # items / events / sendable_count には入れない。
+    pending_delete_count: int = 0
 
 
 class ReverseSheetResult(BaseModel):
