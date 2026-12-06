@@ -4369,6 +4369,7 @@ def _events_plan_to_read(plan, conflicts=None) -> EventsInboundPreviewRead:
         ],
         conflicts=[_conflict_to_read(c) for c in (conflicts or [])],
         pending_kaipoke_deletes=int(getattr(plan, "pending_kaipoke_deletes", 0) or 0),
+        kaipoke_deletes_not_found=int(getattr(plan, "kaipoke_deletes_not_found", 0) or 0),
     )
 
 
@@ -4404,6 +4405,9 @@ def _events_result_summary(preview: EventsInboundPreviewRead, plan) -> dict[str,
         "absorbs": preview.absorbs,
         "unmatched": sum(plan.unmatched.values()),
         "sunday_skipped": preview.sunday_skipped,
+        # 読めた日と見えた番号 (［カイポケへ送る］の窓の「カイポケに見当たりません」に使う・
+        # kaipoke-event-delete-design §3-2)。
+        "event_read": plan.read_record(),
     }
 
 
@@ -5057,6 +5061,11 @@ async def events_outbound_apply_start(
         + [event_content_from_delete_row(r) for r in sent_deletes],
     )
 
+    # RPA を呼ぶ前に、送っているジョブを commit して月をまとめて送る鍵を外す。
+    # 月をまとめて送るの「始める」は鍵の中で active_rpa_jobs を見るので、このジョブが
+    # 見えて 409 になる (RPA の起動の最大 30 秒、鍵を持ったまま待たせない)。
+    await _commit_or_409(db)
+
     body: dict[str, Any] = {"items": items, "async": True, "job_id": str(job.id)}
     if deletes:
         body["deletes"] = deletes
@@ -5064,7 +5073,10 @@ async def events_outbound_apply_start(
     try:
         resp = await kaipoke.individual_tasks_apply(body, timeout=30.0)
     except KaipokeBusyError as exc:
-        await db.rollback()
+        # RPA が受け取らなかった: 何も送っていないので、ジョブと明細を残さない (今までどおり)。
+        await db.execute(delete(KaipokeJobItem).where(KaipokeJobItem.job_id == job.id))
+        await db.execute(delete(KaipokeJob).where(KaipokeJob.id == job.id))
+        await _commit_or_409(db)
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="kaipoke busy") from exc
     except KaipokeApiError as exc:
         job.status = "failed"

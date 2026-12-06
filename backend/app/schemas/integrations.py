@@ -680,6 +680,9 @@ class EventsInboundPreviewRead(BaseModel):
     conflicts: list[EventsInboundConflictRead] = Field(default_factory=list)
     # らく助で消して「カイポケから消す予定」のため戻さなかった件数 (kaipoke-event-delete §3-2)
     pending_kaipoke_deletes: int = Field(default=0, alias="pendingKaipokeDeletes")
+    # 「まだ消す」控えのうち、読めた日にカイポケで見当たらなかった件数 (書き換えない・
+    # 送ると RPA が already_gone を返して済みになる)
+    kaipoke_deletes_not_found: int = Field(default=0, alias="kaipokeDeletesNotFound")
 
 
 class EventsInboundStartRead(BaseModel):

@@ -294,7 +294,8 @@ async def delete_event(
     トランザクションで「カイポケから消す」控えを置く (kaipoke-event-delete-design §3-2)。
     控えは［カイポケへ送る］の窓で人が選んで送る。それまで取り込みでも戻さない。
 
-    休みの送信がカイポケへ送って作った行は消さない (409・休みは休みの画面で取り消す)。
+    休みの送信がカイポケへ送って作った行は消さない (409・休みは休みの画面で取り消す。
+    休みの取り消しはカイポケへ送らないので、カイポケの休みは人がカイポケで消す)。
     同じイベントを 2 人が同時に消して控えがぶつかったときも 409 (500 にしない)。
     """
     from app.services.kaipoke.events_delete import is_sent_leave_event, record_kaipoke_delete
@@ -310,7 +311,10 @@ async def delete_event(
     if await is_sent_leave_event(db, row):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="らく助から送った休みです。休みは休みの画面で取り消してください",
+            detail=(
+                "らく助から送った休みです。休みは休みの画面で取り消し、"
+                "カイポケの休みはカイポケで消してください"
+            ),
         )
     try:
         await record_kaipoke_delete(db, row, user_id=user.id, now=datetime.now(UTC))

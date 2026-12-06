@@ -10,7 +10,9 @@
   Q3 を「過ぎた分も送る」に変えた)。過ぎた日の行には「過ぎた日の予定です」と添える。
   1 回に送るのは 3 件まで (Q4)。送っている途中のジョブに入っている控えは送れない・取りやめられない。
 * 休みの送信 (``leave_outbound``) が作った行は控えにしない (休みは休みの画面で取り消す)。
-* カイポケで人が先に消した: 次の取り込みの読みで番号が無ければ、控えを済み (already_gone) にする。
+* カイポケで人が先に消した: 取り込みのプレビューは読むだけで、控えを書き換えない。読めた日に
+  番号が見当たらなければ、送る窓の行に「カイポケに見当たりません（送ると済みになります）」と
+  添える。済みにするのは、人が送ったときの RPA の already_gone だけ。
 * 結果: deleted・already_gone → sent / failed → failed と理由 / 返りに無い → そのまま
   (古い RPA は ``deletes`` を読み飛ばす。送れたことにしない)。
 """
@@ -25,6 +27,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.kaipoke_job import KaipokeJob
 from app.models.leave import StaffLeaveKaipoke
 from app.models.staff import Staff, StaffEvent
 from app.models.staff_event_kaipoke_delete import (
@@ -42,6 +45,10 @@ DELETE_DONE_OUTCOMES: tuple[str, ...] = ("deleted", "already_gone")
 NO_DELETE_RESULT = "no_delete_result"
 #: 今日 (JST) より前の日の行に添える一言 (送れる・PO 12/6)。
 PAST_DATE_NOTE = "過ぎた日の予定です"
+#: 最後に読んだカイポケに番号が見当たらなかった行に添える一言 (済みにするのは送ったとき)。
+NOT_FOUND_NOTE = "カイポケに見当たりません（送ると済みになります）"
+#: 取り込みのプレビューのジョブの op (``params.op``)。
+EVENTS_PREVIEW_OP = "events-preview"
 #: 送っている途中のジョブに入っている控え (送れない・取りやめられない)。
 RUNNING_REASON = "いまカイポケへ送っている途中です。終わるまでお待ちください"
 #: 送っているジョブの op (``events_outbound_apply_start``)。
@@ -189,9 +196,15 @@ async def build_delete_rows(db: AsyncSession, week_start: date, today: date) -> 
             for s in (await db.scalars(select(Staff).where(Staff.id.in_(staff_ids)))).all()
         }
     running = await running_delete_ids(db) if rows else set()
+    read_days, seen_keys = await latest_event_read(db, week_start) if rows else (set(), set())
     out: list[DeleteRow] = []
     for r in rows:
         in_flight = r.id in running
+        notes = []
+        if r.event_date < today:
+            notes.append(PAST_DATE_NOTE)
+        if r.event_date in read_days and r.external_id not in seen_keys:
+            notes.append(NOT_FOUND_NOTE)
         out.append(
             DeleteRow(
                 delete_id=r.id,
@@ -205,50 +218,69 @@ async def build_delete_rows(db: AsyncSession, week_start: date, today: date) -> 
                 status=r.status,
                 sendable=not in_flight,
                 reason=RUNNING_REASON if in_flight else None,
-                note=PAST_DATE_NOTE if r.event_date < today else None,
+                note="。".join(notes) or None,
                 last_reason=r.last_reason,
             )
         )
     return out
 
 
-async def settle_gone_deletes(
+async def find_not_found_deletes(
     db: AsyncSession,
     *,
     seen_keys: set[str],
     days: set[date],
-    now: datetime,
-) -> int:
-    """取り込みの読みにもう無い「まだ消す」控えを済み (already_gone) にする。commit しない。
+) -> list[str]:
+    """読めた日の「まだ消す」控えのうち、カイポケの読みに番号が無いものの番号。read-only。
 
-    人がカイポケで先に消したとき、控えが窓に残り続けないようにする。``days`` は
-    読めた日 (月〜土・表示されなかった日を除く) だけを渡す。日曜は取り込まないので
-    呼び出し側で入れない。送っている途中の控えは結果を待つ (触らない)。
+    人がカイポケで先に消したらしい控え。ここでは書き換えない (プレビューは読むだけ・
+    済みにするのは送ったときの RPA の already_gone だけ)。``days`` は番号の有無を
+    言える日 (月〜土・表示された日・番号の無い行が無い日) だけを渡す。
     """
     if not days:
-        return 0
+        return []
     rows = (
         await db.scalars(
-            select(StaffEventKaipokeDelete).where(
+            select(StaffEventKaipokeDelete.external_id).where(
                 StaffEventKaipokeDelete.status.in_(ACTIVE_DELETE_STATUSES),
                 StaffEventKaipokeDelete.event_date.in_(days),
             )
         )
     ).all()
-    gone = [r for r in rows if r.external_id not in seen_keys]
-    if not gone:
-        return 0
-    running = await running_delete_ids(db)
-    count = 0
-    for r in gone:
-        if r.id in running:
+    return sorted(ext for ext in rows if ext not in seen_keys)
+
+
+async def latest_event_read(db: AsyncSession, week_start: date) -> tuple[set[date], set[str]]:
+    """その週を最後に読めた取り込みのプレビュー (完了したジョブ) の、読めた日と見えた番号。
+
+    記録の無い古いジョブ・読めていない週は (空, 空) を返す (何も添えない)。
+    """
+    jobs = (
+        await db.scalars(
+            select(KaipokeJob)
+            .where(
+                KaipokeJob.job_type == "fetch",
+                KaipokeJob.status == "completed",
+                KaipokeJob.week_start == week_start,
+            )
+            .order_by(KaipokeJob.completed_at.desc(), KaipokeJob.created_at.desc())
+            .limit(20)
+        )
+    ).all()
+    for job in jobs:
+        if (job.params or {}).get("op") != EVENTS_PREVIEW_OP:
             continue
-        r.status = "sent"
-        r.sent_at = now
-        r.last_reason = "already_gone"
-        count += 1
-    await db.flush()
-    return count
+        record = (job.result_summary or {}).get("event_read")
+        if not isinstance(record, dict):
+            return set(), set()
+        days: set[date] = set()
+        for raw in record.get("days") or []:
+            try:
+                days.add(date.fromisoformat(str(raw)))
+            except ValueError:
+                continue
+        return days, {str(k) for k in record.get("seen_keys") or []}
+    return set(), set()
 
 
 def to_rpa_deletes(rows: list[DeleteRow]) -> list[dict[str, Any]]:

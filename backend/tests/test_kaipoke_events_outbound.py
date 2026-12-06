@@ -293,6 +293,11 @@ async def test_outbound_start_busy_is_409(client, db, stub_kaipoke) -> None:
     stub_kaipoke.busy = True
     res = await client.post(START_URL, headers=_bearer(admin), json={"weekStart": WEEK.isoformat()})
     assert res.status_code == 409, res.text
+    # RPA を呼ぶ前に commit したジョブは、RPA が受け取らなければ残さない (今までどおり)
+    from app.models.kaipoke_job import KaipokeJob, KaipokeJobItem
+
+    assert (await db.scalars(select(KaipokeJob))).all() == []
+    assert (await db.scalars(select(KaipokeJobItem))).all() == []
 
 
 @pytest.mark.asyncio

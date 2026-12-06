@@ -105,9 +105,21 @@ class EventsPlan:
     # らく助で消して「カイポケから消す予定」(控えが pending・failed) の番号。add にしない
     # (送る前に取り込んでも戻さない・kaipoke-event-delete-design §3-2)。
     pending_kaipoke_deletes: int = 0
-    # カイポケにもう無かったので済み (already_gone) にした「まだ消す」控えの数
-    # (人がカイポケで先に消した)。
-    kaipoke_deletes_gone: int = 0
+    # 「まだ消す」控えのうち、読めた日にカイポケで番号が見当たらなかった数
+    # (人がカイポケで先に消したらしい)。プレビューでは控えを書き換えない
+    # (済みにするのは送ったときの RPA の already_gone だけ・§3-2)。
+    kaipoke_deletes_not_found: int = 0
+    # この読みで見えたカイポケの番号と、番号の有無を言える日 (月〜土・表示された日・
+    # 番号の無い行が無い日)。ジョブに残し、［カイポケへ送る］の窓が「見当たりません」に使う。
+    seen_keys: set[str] = field(default_factory=set)
+    read_days: list[date] = field(default_factory=list)
+
+    def read_record(self) -> dict[str, Any]:
+        """ジョブの result_summary に残す読みの記録 (``event_read``)。"""
+        return {
+            "days": [d.isoformat() for d in sorted(self.read_days)],
+            "seen_keys": sorted(self.seen_keys),
+        }
 
     @property
     def memo_count(self) -> int:
@@ -387,8 +399,10 @@ async def build_events_plan(
     id_by_str = {str(sid): sid for sid in staff_map}
 
     desired: dict[str, EventChange] = {}
-    # カイポケにある番号 (名寄せの前・すべて)。「まだ消す」控えが済んだかを見る。
+    # カイポケにある番号 (名寄せの前・すべて)。「まだ消す」控えが見当たるかを見る。
     seen_keys: set[str] = set()
+    # 番号の無い行があった日 (その日は「見当たらない」と言えない)。
+    keyless_days: set[date] = set()
     for t in tasks:
         d_str = str(t.get("date") or "")
         try:
@@ -397,6 +411,8 @@ async def build_events_plan(
             continue  # RPA 側 day 検証済みのため実質到達しない
         if t.get("external_key"):
             seen_keys.add(str(t.get("external_key")))
+        else:
+            keyless_days.add(d)
         if d.weekday() == 6:  # 日曜 (PO確定: 取り込まない)
             plan.sunday_skipped += 1
             continue
@@ -439,15 +455,17 @@ async def build_events_plan(
     absorbable = await load_absorbable_events(db, week_start)
     from app.services.kaipoke.events_delete import (
         active_delete_external_ids,
-        settle_gone_deletes,
+        find_not_found_deletes,
     )
 
-    # 人がカイポケで先に消した控えは、読めた日 (月〜土・表示されなかった日を除く) に
-    # 番号が無ければ済みにする (kaipoke-event-delete-design §3-2)。
+    # 人がカイポケで先に消したらしい控えを数えるだけ (読むだけ・書き換えない)。
+    # 読めた日 = 月〜土から、表示されなかった日と番号の無い行があった日を除く
+    # (kaipoke-event-delete-design §3-2)。
     week_days = {mon + timedelta(days=i) for i in range((sat - mon).days + 1)}
-    read_days = week_days - set(plan.uncovered_days)
-    plan.kaipoke_deletes_gone = await settle_gone_deletes(
-        db, seen_keys=seen_keys, days=read_days, now=datetime.now(UTC)
+    plan.seen_keys = seen_keys
+    plan.read_days = sorted(week_days - set(plan.uncovered_days) - keyless_days)
+    plan.kaipoke_deletes_not_found = len(
+        await find_not_found_deletes(db, seen_keys=seen_keys, days=set(plan.read_days))
     )
     to_delete = await active_delete_external_ids(db)
 

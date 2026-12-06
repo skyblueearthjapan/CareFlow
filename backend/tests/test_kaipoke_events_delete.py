@@ -14,7 +14,8 @@
   5. 結果: deleted・already_gone → sent / failed → failed と理由 / 返りに無い → そのまま
   6. 取りやめ: withdrawn → 次の取り込みで戻る / 2 回目は 409 / 送っている途中は 409
   7. 休みの送信が作った行は消さない (409・控えなし) / 同時に消して控えがぶつかったら 409
-  8. カイポケで人が先に消した: 次の取り込みの読みで控えを済みにする
+  8. カイポケで人が先に消した: 取り込みのプレビューは控えを書き換えない (読むだけ)。
+     読めた日に番号が無い控えは数え、送る窓の行に「カイポケに見当たりません」を添える
   9. ●未送信の帯: 「まだ消す」の件数を別に返す (events には入れない)
 """
 
@@ -58,6 +59,19 @@ class StubKaipokeClient:
         self.calls: list[dict[str, Any]] = []
         self.async_job_id: str | None = None
         self.delete_outcomes: dict[str, dict[str, Any]] = {}
+        # 取り込みのプレビュー (同期版) が読む個別業務と、表示できた日
+        self.tasks: list[dict[str, Any]] = []
+        self.week_dates: list[str] | None = None
+        # RPA を呼んだ順を残す (送るジョブの commit との前後を見る)
+        self.order: list[str] | None = None
+
+    async def individual_tasks(
+        self, payload: dict[str, Any], *, timeout: float | None = None
+    ) -> dict[str, Any]:
+        result: dict[str, Any] = {"success": True, "tasks": list(self.tasks)}
+        if self.week_dates is not None:
+            result["week_dates"] = list(self.week_dates)
+        return {"success": True, "result": result}
 
     async def aclose(self) -> None:  # pragma: no cover
         pass
@@ -66,6 +80,8 @@ class StubKaipokeClient:
         self, payload: dict[str, Any], *, timeout: float | None = None
     ) -> dict[str, Any]:
         self.calls.append(dict(payload))
+        if self.order is not None:
+            self.order.append("rpa")
         self.async_job_id = str(payload.get("job_id") or "") or None
         return {"success": True, "async": True, "job_id": self.async_job_id}
 
@@ -513,6 +529,42 @@ async def test_start_waits_while_month_send_runs(client, db, stub_kaipoke, fixed
 
 
 @pytest.mark.asyncio
+async def test_start_commits_job_before_calling_rpa(
+    client, db, stub_kaipoke, fixed_today, monkeypatch
+) -> None:
+    """送るジョブを commit して (月をまとめて送るの鍵を外して) から RPA を呼ぶ。
+
+    RPA の起動 (最大 30 秒) の間、月をまとめて送るを鍵で待たせない。月をまとめて送るの
+    「始める」は鍵の中で active_rpa_jobs を見るので、commit 済みのジョブで 409 になる。
+    """
+    from app.services.kaipoke.sources import active_rpa_jobs
+
+    admin = await _admin(db)
+    staff = await _staff(db)
+    await _delete(client, admin, await _event(db, staff, date(2026, 12, 9)))
+    (t,) = await _tombstones(db)
+
+    order: list[str] = []
+    stub_kaipoke.order = order
+    real_commit = integrations_module._commit_or_409
+
+    async def spy_commit(db_) -> None:
+        await real_commit(db_)
+        order.append("commit")
+
+    monkeypatch.setattr(integrations_module, "_commit_or_409", spy_commit)
+    res = await client.post(
+        START_URL,
+        headers=_bearer(admin),
+        json={"weekStart": WEEK.isoformat(), "eventIds": [], "deleteIds": [str(t.id)]},
+    )
+    assert res.status_code == 202, res.text
+    assert order[:2] == ["commit", "rpa"]
+    jobs = [j for j in await active_rpa_jobs(db) if (j.params or {}).get("op") == "events-outbound"]
+    assert [str(j.id) for j in jobs] == [res.json()["jobId"]]
+
+
+@pytest.mark.asyncio
 async def test_status_settles_delete_results(client, db, stub_kaipoke, fixed_today) -> None:
     admin = await _admin(db)
     staff = await _staff(db)
@@ -609,6 +661,46 @@ async def test_already_gone_counts_as_sent(client, db, stub_kaipoke, fixed_today
     assert t.last_reason == "already_gone"
 
 
+@pytest.mark.asyncio
+async def test_settle_never_turns_withdrawn_into_sent(client, db) -> None:
+    """結果が届く前に取りやめた控えは、deleted・already_gone が返っても取りやめのまま。
+
+    送っている途中の取りやめは 409 で止めるが、止めをすり抜けた場合も守る。
+    """
+    from app.services.kaipoke.events_delete import settle_delete_results
+
+    admin = await _admin(db)
+    staff = await _staff(db)
+    evs = [await _event(db, staff, d) for d in (date(2026, 12, 9), date(2026, 12, 10))]
+    for ev in evs:
+        await _delete(client, admin, ev)
+    t1, t2 = sorted(await _tombstones(db), key=lambda r: r.event_date)
+    refs = [str(t1.id), str(t2.id)]
+    job = await _running_outbound_job(db, refs)
+    for t in (t1, t2):
+        t.status = "withdrawn"
+    await db.commit()
+
+    counts = await settle_delete_results(
+        db,
+        job_id=job.id,
+        delete_refs=refs,
+        results=[
+            {"external_ref": refs[0], "outcome": "deleted"},
+            {"external_ref": refs[1], "outcome": "already_gone"},
+        ],
+        now=datetime.now(UTC),
+    )
+    await db.commit()
+    assert counts["deleted"] == 0
+    assert counts["already_gone"] == 0
+    rows = {r.id: r for r in await _tombstones(db)}
+    for t in (t1, t2):
+        assert rows[t.id].status == "withdrawn"
+        assert rows[t.id].sent_at is None
+    assert rows[t1.id].last_reason == "deleted"  # 結果の理由だけ残す
+
+
 # ---------------------------------------------------------------------------
 # 6) 取りやめ
 # ---------------------------------------------------------------------------
@@ -701,7 +793,9 @@ async def test_delete_leave_event_is_refused(client, db) -> None:
 
     res = await client.delete(f"/api/v1/staff/{staff.id}/events/{ev.id}", headers=_bearer(admin))
     assert res.status_code == 409, res.text
-    assert "休みの画面で取り消してください" in res.json()["detail"]
+    detail = res.json()["detail"]
+    assert "休みは休みの画面で取り消し" in detail
+    assert "カイポケの休みはカイポケで消してください" in detail
     assert await _tombstones(db) == []
     stmt = select(StaffEvent).where(StaffEvent.id == ev.id)
     assert await db.scalar(stmt.execution_options(populate_existing=True)) is not None
@@ -745,46 +839,85 @@ async def test_concurrent_delete_conflict_is_409(client, db, monkeypatch) -> Non
 
 
 @pytest.mark.asyncio
-async def test_inbound_read_settles_tombstone_gone_from_kaipoke(client, db) -> None:
-    from app.services.kaipoke.events_inbound import build_events_plan
+async def test_inbound_preview_writes_nothing_and_marks_not_found(
+    client, db, stub_kaipoke, fixed_today
+) -> None:
+    """取り込みのプレビューは控えを書き換えない。見当たらない控えは数え、送る窓に添える。"""
+    from app.services.kaipoke.events_delete import NOT_FOUND_NOTE, PAST_DATE_NOTE
 
     admin = await _admin(db)
     staff = await _staff(db)
-    d_gone, d_kept, d_uncovered, d_next = (
+    d_gone, d_kept, d_uncovered, d_keyless, d_next = (
         date(2026, 12, 9),
         date(2026, 12, 10),
         date(2026, 12, 7),
+        date(2026, 12, 11),
         date(2026, 12, 15),
     )
-    evs = [
-        await _event(db, staff, d)
-        for d in (d_gone, d_kept, d_uncovered, d_next, date(2026, 12, 11))
-    ]
+    evs = [await _event(db, staff, d) for d in (d_gone, d_kept, d_uncovered, d_keyless, d_next)]
     for ev in evs:
         await _delete(client, admin, ev)
-    rows = {r.event_date: r for r in await _tombstones(db)}
-    await _running_outbound_job(db, [str(rows[date(2026, 12, 11)].id)])
 
     # カイポケには 12/10 だけ残っている。12/7 は表示されなかった日 (読めていない)。
-    covered = {date(2026, 12, day) for day in (8, 9, 10, 11, 12)}
-    plan = await build_events_plan(
-        db,
-        week_start=WEEK,
-        tasks=[_task("名寄せできない人", d_kept)],
-        covered_dates=covered,
+    # 12/11 は番号の無い行があった日 (その日は「見当たらない」と言えない)。
+    keyless = {**_task("名寄せできない人", d_keyless, "777"), "external_key": None}
+    stub_kaipoke.tasks = [_task("名寄せできない人", d_kept), keyless]
+    stub_kaipoke.week_dates = [date(2026, 12, day).isoformat() for day in range(8, 14)]
+    res = await client.post(
+        "/api/v1/integrations/events-inbound-preview",
+        headers=_bearer(admin),
+        json={"weekStart": WEEK.isoformat()},
     )
-    await db.commit()
-    assert plan.kaipoke_deletes_gone == 1
+    assert res.status_code == 200, res.text
+    assert res.json()["kaipokeDeletesNotFound"] == 1
 
-    rows = {r.event_date: r for r in await _tombstones(db)}
-    assert rows[d_gone].status == "sent"
-    assert rows[d_gone].last_reason == "already_gone"
-    assert rows[d_gone].sent_at is not None
-    # 名寄せできなくても、カイポケにある番号は済みにしない
-    assert rows[d_kept].status == "pending"
-    assert rows[d_uncovered].status == "pending"  # 読めていない日
-    assert rows[d_next].status == "pending"  # 週の外
-    assert rows[date(2026, 12, 11)].status == "pending"  # 送っている途中は結果を待つ
+    # プレビューは控えを書き換えない (済みにするのは送ったときの already_gone だけ)
+    rows = await _tombstones(db)
+    assert len(rows) == 5
+    assert all(r.status == "pending" for r in rows)
+    assert all(r.sent_at is None and r.last_reason is None for r in rows)
+
+    res = await client.post(
+        PREVIEW_URL, headers=_bearer(admin), json={"weekStart": WEEK.isoformat()}
+    )
+    notes = {r["date"]: r["note"] for r in res.json()["deletes"]}
+    assert notes == {
+        d_uncovered.isoformat(): PAST_DATE_NOTE,  # 読めていない日には添えない
+        d_gone.isoformat(): NOT_FOUND_NOTE,
+        d_kept.isoformat(): None,  # 名寄せできなくても、カイポケにある番号は見当たる
+        d_keyless.isoformat(): None,
+    }
+    assert NOT_FOUND_NOTE == "カイポケに見当たりません（送ると済みになります）"
+    # 見当たらない控えも送れる (送ると RPA が already_gone を返して済みになる)
+    assert all(r["sendable"] for r in res.json()["deletes"])
+
+
+@pytest.mark.asyncio
+async def test_not_found_note_follows_latest_read(client, db, stub_kaipoke, fixed_today) -> None:
+    """読み直してカイポケに番号があれば、もう添えない (最後に読んだ結果で決める)。"""
+    from app.services.kaipoke.events_delete import NOT_FOUND_NOTE
+
+    admin = await _admin(db)
+    staff = await _staff(db)
+    d = date(2026, 12, 9)
+    await _delete(client, admin, await _event(db, staff, d))
+    url = "/api/v1/integrations/events-inbound-preview"
+
+    stub_kaipoke.tasks = []
+    res = await client.post(url, headers=_bearer(admin), json={"weekStart": WEEK.isoformat()})
+    assert res.status_code == 200, res.text
+    res = await client.post(
+        PREVIEW_URL, headers=_bearer(admin), json={"weekStart": WEEK.isoformat()}
+    )
+    assert [r["note"] for r in res.json()["deletes"]] == [NOT_FOUND_NOTE]
+
+    stub_kaipoke.tasks = [_task("名寄せできない人", d)]
+    res = await client.post(url, headers=_bearer(admin), json={"weekStart": WEEK.isoformat()})
+    assert res.status_code == 200, res.text
+    res = await client.post(
+        PREVIEW_URL, headers=_bearer(admin), json={"weekStart": WEEK.isoformat()}
+    )
+    assert [r["note"] for r in res.json()["deletes"]] == [None]
 
 
 # ---------------------------------------------------------------------------

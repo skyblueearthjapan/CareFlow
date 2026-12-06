@@ -566,6 +566,11 @@ async def test_async_preview_running_then_completed(client, db, stub_kaipoke) ->
     job = await db.get(KaipokeJob, UUID(job_id))
     assert job is not None and job.status == "completed"
     assert job.result_summary["preview"]["fetchedTotal"] == 5
+    # 読めた日と見えた番号を残す (［カイポケへ送る］の窓の「カイポケに見当たりません」用)
+    event_read = job.result_summary["event_read"]
+    assert event_read["days"][0] == WEEK_START.isoformat()
+    assert len(event_read["days"]) == 6  # 月〜土
+    assert len(event_read["seen_keys"]) == 5
 
     # 3回目: 完了後は DB から返す (RPA は照会しない = 別ジョブ開始後も安全)
     calls_before = stub_kaipoke.result_calls
