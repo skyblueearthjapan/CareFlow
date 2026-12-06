@@ -70,6 +70,17 @@ REASON_LABELS: dict[str, str] = {
     "not_attempted_after_unknown": "前の行が書けたか分からないため送っていない",
     # 本モジュールが付ける理由
     "no_rpa_result": "RPA から結果が返らなかった（要目視）",
+    # イベントをカイポケから消す (kaipoke-event-delete-design-2026-12-06 §3-4)。
+    "already_gone": "カイポケにもう無かった（消す必要なし）",
+    "shared_detail": (
+        "続いた日（2 日以上）のイベントのため送っていません。カイポケで消してください"
+    ),
+    "event_expect_mismatch": ("カイポケ側で時刻か名前が変わっています。カイポケで確かめてください"),
+    "delete_not_enabled": "カイポケの削除がまだ使えない設定のため送っていません",
+    "event_delete_guard": "1 回に送る削除が多すぎるため、どれも送っていません（3 件まで）",
+    "no_delete_result": (
+        "削除の結果が返りませんでした。消せていない扱いにし、次の［カイポケへ送る］にまた出します"
+    ),
 }
 
 #: op → 画面/レポートの見出し。FE の 2 箇所の辞書もここへ寄せる (設計 §2)。
@@ -361,6 +372,8 @@ _EVENT_OUTCOME: dict[str, str] = {
     # events-outbound (RPA) 側
     "skipped_duplicate": "skipped",
     "pending": "pending",
+    # イベントの削除 (カイポケにもう無かった = 消す必要がなかった)
+    "already_gone": "success",
 }
 
 
@@ -424,6 +437,24 @@ def event_content_from_apply_result(result: Any, change: Any | None = None) -> d
         outcome=_EVENT_OUTCOME.get(str(getattr(result, "outcome", "")), "failed"),
         reason=reason,
         before=before,
+    )
+
+
+def event_content_from_delete_row(row: Any) -> dict[str, Any]:
+    """DeleteRow (カイポケから消す控え) → kind='event' の content (送信・pending)。
+
+    ``external_id`` には控えの id を入れる (RPA の ``external_ref`` と突き合わせる)。
+    """
+    return event_content(
+        direction="outbound",
+        target_date=row.target_date,
+        start=str(getattr(row, "start", "") or ""),
+        end=str(getattr(row, "end", "") or ""),
+        staff_name=str(getattr(row, "staff_name", "") or ""),
+        title=str(getattr(row, "title", "") or ""),
+        action="delete",
+        external_id=str(getattr(row, "delete_id", "") or ""),
+        outcome="pending",
     )
 
 
@@ -722,6 +753,18 @@ async def finalize_event_items(db, job: KaipokeJob, results: list[dict[str, Any]
     for item in by_ref.values():
         content = item.content or {}
         if content.get("outcome") != "pending":
+            continue
+        if content.get("action") == "delete":
+            # 削除の行に結果が無い = 古い RPA が deletes を読み飛ばした等。消せたことに
+            # しない (控えは「まだ消す」のまま・次の窓にまた出る)。
+            item.content = {
+                **content,
+                "outcome": "skipped",
+                "reason": "no_delete_result",
+                "reason_label": REASON_LABELS["no_delete_result"],
+            }
+            item.status = "skipped"
+            item.error_msg = REASON_LABELS["no_delete_result"]
             continue
         # 送ったのに結果が返らなかった行 — pending のままにせず「要目視」にする
         # (apply の finalize_apply_items と同じ扱い)。

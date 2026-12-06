@@ -1,0 +1,606 @@
+"""イベントをカイポケから消す (控え・取り込みで戻さない・送る窓・結果) のテスト.
+
+正典 = docs/plans/kaipoke-event-delete-design-2026-12-06.md §3-2・§4 (PO 12/6)。
+
+検証観点:
+  1. 消す: kaipoke 行だけ控えができる / manual・fixed・番号なし・形違いは作らない /
+     同じ番号の「まだ消す」は 1 行
+  2. 取り込み: 「まだ消す」の番号は add にしない (数える) / sent・withdrawn は今までどおり add /
+     プレビュー後に消した行も apply で戻さない / 取り込みの削除・送信の重複片づけは控えを作らない
+  3. プレビュー: 週の範囲 / 今日より前は送らない (Q3) / 日曜
+  4. 送る: deletes は items と別 / 選んだものだけ / 3 件まで / 消すだけでも送れる
+  5. 結果: deleted・already_gone → sent / failed → failed と理由 / 返りに無い → そのまま
+  6. 取りやめ: withdrawn → 次の取り込みで戻る / 2 回目は 409
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+
+from app.api.v1 import integrations as integrations_module
+from app.core.security import create_access_token, hash_password
+from app.models import Staff, User
+from app.models.staff import StaffEvent
+from app.models.staff_event_kaipoke_delete import StaffEventKaipokeDelete
+from app.services import kaipoke_client as kc_module
+
+WEEK = date(2026, 12, 7)  # 月曜
+TODAY = date(2026, 12, 8)  # 火曜 (12/7 は「今日より前」)
+KID = "4601519"
+PREVIEW_URL = "/api/v1/integrations/events-outbound-preview"
+START_URL = "/api/v1/integrations/events-outbound-apply/start"
+
+
+def _status_url(job_id: str) -> str:
+    return f"/api/v1/integrations/events-outbound-apply/status/{job_id}"
+
+
+def _withdraw_url(delete_id: str) -> str:
+    return f"/api/v1/staff/event-kaipoke-deletes/{delete_id}/withdraw"
+
+
+class StubKaipokeClient:
+    """individual_tasks_apply / result だけ差し替える最小スタブ。
+
+    ``delete_outcomes`` に入れた控えだけ削除の結果を返す (入れなければ返さない = 古い RPA)。
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.async_job_id: str | None = None
+        self.delete_outcomes: dict[str, dict[str, Any]] = {}
+
+    async def aclose(self) -> None:  # pragma: no cover
+        pass
+
+    async def individual_tasks_apply(
+        self, payload: dict[str, Any], *, timeout: float | None = None
+    ) -> dict[str, Any]:
+        self.calls.append(dict(payload))
+        self.async_job_id = str(payload.get("job_id") or "") or None
+        return {"success": True, "async": True, "job_id": self.async_job_id}
+
+    async def individual_tasks_apply_result(self) -> dict[str, Any]:
+        last = self.calls[-1]
+        results: list[dict[str, Any]] = []
+        for n, it in enumerate(last.get("items") or [], start=1):
+            results.append(
+                {
+                    "external_ref": it["external_ref"],
+                    "outcome": "added",
+                    "external_key": f"{900000 + n}:{it['staff_internal_id']}:{it['date']}",
+                }
+            )
+        for d in last.get("deletes") or []:
+            out = self.delete_outcomes.get(d["external_ref"])
+            if out is not None:
+                results.append({"external_ref": d["external_ref"], **out})
+        return {
+            "success": True,
+            "status": "completed",
+            "job_id": self.async_job_id,
+            "result": {"success": True, "total": len(results), "ok": 0, "results": results},
+        }
+
+
+@pytest.fixture
+def stub_kaipoke():
+    stub = StubKaipokeClient()
+    kc_module.set_test_client(stub)  # type: ignore[arg-type]
+    try:
+        yield stub
+    finally:
+        kc_module.set_test_client(None)
+
+
+@pytest.fixture
+def fixed_today(monkeypatch):
+    monkeypatch.setattr(integrations_module, "jst_today", lambda: TODAY)
+
+
+async def _admin(db, email: str = "ed-admin@example.com") -> User:
+    user = User(email=email, password_hash=hash_password("x"), role="admin")
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    return user
+
+
+def _bearer(user: User) -> dict[str, str]:
+    token = create_access_token(subject=user.id, role=user.role, staff_id=user.staff_id)
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def _staff(db, name: str = "消す 花子") -> Staff:
+    s = Staff(name=name)
+    db.add(s)
+    await db.commit()
+    await db.refresh(s)
+    return s
+
+
+async def _event(
+    db,
+    staff: Staff,
+    d: date,
+    *,
+    source: str = "kaipoke",
+    external_id: str | None = None,
+    start: tuple[int, int] = (9, 0),
+    end: tuple[int, int] = (9, 30),
+    title: str = "朝会",
+) -> StaffEvent:
+    if source == "kaipoke" and external_id is None:
+        external_id = f"555:{KID}:{d.isoformat()}"
+    ev = StaffEvent(
+        staff_id=staff.id,
+        event_type="event",
+        starts_at=datetime(d.year, d.month, d.day, *start),
+        ends_at=datetime(d.year, d.month, d.day, *end),
+        title=title,
+        source=source,
+        external_id=external_id,
+    )
+    db.add(ev)
+    await db.commit()
+    await db.refresh(ev)
+    return ev
+
+
+async def _delete(client, admin: User, ev: StaffEvent) -> None:
+    res = await client.delete(f"/api/v1/staff/{ev.staff_id}/events/{ev.id}", headers=_bearer(admin))
+    assert res.status_code == 204, res.text
+
+
+async def _tombstones(db) -> list[StaffEventKaipokeDelete]:
+    stmt = select(StaffEventKaipokeDelete).execution_options(populate_existing=True)
+    return list((await db.scalars(stmt)).all())
+
+
+def _task(staff_name: str, d: date, task_id: str = "555") -> dict[str, Any]:
+    return {
+        "staff_kaipoke_id": KID,
+        "staff_name": staff_name,
+        "date": d.isoformat(),
+        "start": "09:00",
+        "end": "09:30",
+        "title": "朝会",
+        "kaipoke_task_id": task_id,
+        "external_key": f"{task_id}:{KID}:{d.isoformat()}",
+    }
+
+
+# ---------------------------------------------------------------------------
+# 1) 消す → 控え
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_delete_kaipoke_event_records_tombstone(client, db) -> None:
+    admin = await _admin(db)
+    staff = await _staff(db)
+    ev = await _event(db, staff, date(2026, 12, 9))
+
+    await _delete(client, admin, ev)
+
+    rows = await _tombstones(db)
+    assert len(rows) == 1
+    t = rows[0]
+    assert t.status == "pending"
+    assert t.external_id == f"555:{KID}:2026-12-09"
+    assert t.staff_id == staff.id
+    assert t.staff_event_id == ev.id
+    assert t.event_date == date(2026, 12, 9)
+    assert (t.start_time.hour, t.start_time.minute) == (9, 0)
+    assert (t.end_time.hour, t.end_time.minute) == (9, 30)
+    assert t.title == "朝会"
+    assert t.requested_by_user_id == admin.id
+    stmt = select(StaffEvent).where(StaffEvent.id == ev.id)
+    assert await db.scalar(stmt.execution_options(populate_existing=True)) is None
+
+
+@pytest.mark.asyncio
+async def test_delete_non_kaipoke_or_bad_id_makes_no_tombstone(client, db) -> None:
+    admin = await _admin(db)
+    staff = await _staff(db)
+    d = date(2026, 12, 9)
+    manual = await _event(db, staff, d, source="manual")
+    fixed = await _event(db, staff, d, source="fixed", external_id=f"{staff.id}:{d}")
+    # 職員の内部 ID が無い (番号の形が違う) kaipoke 行・番号の無い kaipoke 行
+    bad = await _event(db, staff, d, external_id="555:abc:2026-12-09", title="形違い")
+    none = await _event(db, staff, d, title="番号なし")
+    none.external_id = None
+    await db.commit()
+
+    for ev in (manual, fixed, bad, none):
+        await _delete(client, admin, ev)
+
+    assert await _tombstones(db) == []
+
+
+@pytest.mark.asyncio
+async def test_same_external_id_keeps_one_pending(client, db) -> None:
+    from app.services.kaipoke.events_delete import record_kaipoke_delete
+
+    admin = await _admin(db)
+    staff = await _staff(db)
+    d = date(2026, 12, 9)
+    ev = await _event(db, staff, d)
+    await _delete(client, admin, ev)
+    # 同じ番号の行がもう一度できて、また消した (控えは 2 行にしない)
+    again = StaffEvent(
+        staff_id=staff.id,
+        event_type="event",
+        starts_at=datetime(2026, 12, 9, 9, 0),
+        ends_at=datetime(2026, 12, 9, 9, 30),
+        title="朝会",
+        source="kaipoke",
+        external_id=ev.external_id,
+    )
+    (first,) = await _tombstones(db)
+    got = await record_kaipoke_delete(db, again, user_id=admin.id, now=datetime.now(UTC))
+    assert got is not None and got.id == first.id
+    assert [r.status for r in await _tombstones(db)] == ["pending"]
+
+
+# ---------------------------------------------------------------------------
+# 2) 取り込みで戻さない
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_inbound_plan_does_not_resurrect_pending_tombstone(client, db) -> None:
+    from app.services.kaipoke.events_inbound import build_events_plan
+
+    admin = await _admin(db)
+    staff = await _staff(db)
+    d1, d2, d3 = date(2026, 12, 9), date(2026, 12, 10), date(2026, 12, 11)
+    evs = [await _event(db, staff, d) for d in (d1, d2, d3)]
+    for ev in evs:
+        await _delete(client, admin, ev)
+    rows = {r.event_date: r for r in await _tombstones(db)}
+    rows[d2].status = "sent"
+    rows[d3].status = "withdrawn"
+    await db.commit()
+
+    plan = await build_events_plan(
+        db, week_start=WEEK, tasks=[_task(staff.name, d) for d in (d1, d2, d3)]
+    )
+    adds = {c.date for c in plan.changes if c.action == "add"}
+    assert adds == {d2, d3}
+    assert plan.pending_kaipoke_deletes == 1
+
+
+@pytest.mark.asyncio
+async def test_inbound_apply_skips_tombstoned_add(client, db) -> None:
+    """プレビューの後に消した行は、エコーバックの add でも戻さない。"""
+    from app.services.kaipoke.events_inbound import (
+        apply_events_changes,
+        build_events_plan,
+    )
+
+    admin = await _admin(db)
+    staff = await _staff(db)
+    d = date(2026, 12, 9)
+    plan = await build_events_plan(db, week_start=WEEK, tasks=[_task(staff.name, d)])
+    assert [c.action for c in plan.changes] == ["add"]
+    summary = await apply_events_changes(
+        db, week_start=WEEK, changes=plan.changes, dry_run=False, now=datetime.now(UTC)
+    )
+    await db.commit()
+    assert summary.added == 1
+    ev = await db.scalar(select(StaffEvent).where(StaffEvent.source == "kaipoke"))
+    assert ev is not None
+
+    await _delete(client, admin, ev)
+    summary = await apply_events_changes(
+        db, week_start=WEEK, changes=plan.changes, dry_run=False, now=datetime.now(UTC)
+    )
+    await db.commit()
+    assert summary.added == 0 and summary.skipped == 1
+    assert "カイポケから消す予定" in summary.results[0].detail
+    assert await db.scalar(select(StaffEvent).where(StaffEvent.source == "kaipoke")) is None
+
+
+@pytest.mark.asyncio
+async def test_inbound_delete_and_outbound_dedupe_make_no_tombstone(client, db) -> None:
+    from app.services.kaipoke.events_inbound import (
+        apply_events_changes,
+        build_events_plan,
+    )
+    from app.services.kaipoke.events_outbound import promote_sent_events
+
+    staff = await _staff(db)
+    d = date(2026, 12, 9)
+    await _event(db, staff, d)
+    # カイポケで消えた → 取り込みの削除
+    plan = await build_events_plan(db, week_start=WEEK, tasks=[])
+    assert [c.action for c in plan.changes] == ["delete"]
+    await apply_events_changes(
+        db, week_start=WEEK, changes=plan.changes, dry_run=False, now=datetime.now(UTC)
+    )
+    await db.commit()
+
+    # 送った後の重複の片づけ (manual 行を消す)
+    kept = await _event(db, staff, d)
+    manual = await _event(db, staff, d, source="manual")
+    await promote_sent_events(
+        db,
+        [
+            {
+                "external_ref": str(manual.id),
+                "outcome": "skipped_duplicate",
+                "external_key": kept.external_id,
+            }
+        ],
+    )
+    await db.commit()
+
+    assert await _tombstones(db) == []
+
+
+# ---------------------------------------------------------------------------
+# 3) プレビュー
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_preview_lists_delete_rows(client, db, fixed_today) -> None:
+    admin = await _admin(db)
+    staff = await _staff(db)
+    past = date(2026, 12, 7)
+    future = date(2026, 12, 9)
+    next_week = date(2026, 12, 15)
+    evs = [await _event(db, staff, d) for d in (past, future, next_week)]
+    for ev in evs:
+        await _delete(client, admin, ev)
+
+    res = await client.post(
+        PREVIEW_URL, headers=_bearer(admin), json={"weekStart": WEEK.isoformat()}
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["maxDeletesPerSend"] == 3
+    by_date = {r["date"]: r for r in body["deletes"]}
+    assert set(by_date) == {past.isoformat(), future.isoformat()}  # 次の週は出さない
+    assert by_date[future.isoformat()]["sendable"] is True
+    assert by_date[future.isoformat()]["staffName"] == staff.name
+    assert by_date[future.isoformat()]["start"] == "09:00"
+    assert by_date[future.isoformat()]["status"] == "pending"
+    assert by_date[past.isoformat()]["sendable"] is False
+    assert "カイポケで消してください" in by_date[past.isoformat()]["reason"]
+    assert body["deleteSendableCount"] == 1
+
+
+@pytest.mark.asyncio
+async def test_preview_shows_failed_with_reason_label(client, db, fixed_today) -> None:
+    admin = await _admin(db)
+    staff = await _staff(db)
+    await _delete(client, admin, await _event(db, staff, date(2026, 12, 9)))
+    (t,) = await _tombstones(db)
+    t.status = "failed"
+    t.last_reason = "shared_detail"
+    await db.commit()
+
+    res = await client.post(
+        PREVIEW_URL, headers=_bearer(admin), json={"weekStart": WEEK.isoformat()}
+    )
+    (row,) = res.json()["deletes"]
+    assert row["status"] == "failed"
+    assert row["sendable"] is True
+    assert row["lastReason"] == "shared_detail"
+    assert "続いた日" in row["lastReasonLabel"]
+
+
+# ---------------------------------------------------------------------------
+# 4) 送る・5) 結果
+# ---------------------------------------------------------------------------
+
+
+async def _four_tombstones(client, db, admin: User, staff: Staff) -> list[str]:
+    evs = [await _event(db, staff, date(2026, 12, day)) for day in (8, 9, 10, 11)]
+    for ev in evs:
+        await _delete(client, admin, ev)
+    rows = sorted(await _tombstones(db), key=lambda r: r.event_date)
+    return [str(r.id) for r in rows]
+
+
+@pytest.mark.asyncio
+async def test_start_sends_deletes_separately_max_three(
+    client, db, stub_kaipoke, fixed_today
+) -> None:
+    admin = await _admin(db)
+    staff = await _staff(db)
+    ids = await _four_tombstones(client, db, admin, staff)
+
+    res = await client.post(
+        START_URL,
+        headers=_bearer(admin),
+        json={"weekStart": WEEK.isoformat(), "eventIds": [], "deleteIds": ids},
+    )
+    assert res.status_code == 202, res.text
+    assert res.json()["count"] == 0
+    assert res.json()["deleteCount"] == 3
+    body = stub_kaipoke.calls[-1]
+    assert body["items"] == []
+    assert [d["external_ref"] for d in body["deletes"]] == ids[:3]
+    first = body["deletes"][0]
+    assert first == {
+        "external_ref": ids[0],
+        "external_key": f"555:{KID}:2026-12-08",
+        "date": "2026-12-08",
+        "start": "09:00",
+        "end": "09:30",
+        "title": "朝会",
+    }
+
+
+@pytest.mark.asyncio
+async def test_start_without_delete_ids_sends_no_deletes(
+    client, db, stub_kaipoke, fixed_today
+) -> None:
+    admin = await _admin(db)
+    staff = await _staff(db)
+    await _delete(client, admin, await _event(db, staff, date(2026, 12, 9)))
+
+    # 追加も削除も選んでいない → 送るものなし
+    res = await client.post(START_URL, headers=_bearer(admin), json={"weekStart": WEEK.isoformat()})
+    assert res.status_code == 422
+    assert stub_kaipoke.calls == []
+
+
+@pytest.mark.asyncio
+async def test_start_does_not_send_past_delete(client, db, stub_kaipoke, fixed_today) -> None:
+    admin = await _admin(db)
+    staff = await _staff(db)
+    await _delete(client, admin, await _event(db, staff, date(2026, 12, 7)))
+    (t,) = await _tombstones(db)
+
+    res = await client.post(
+        START_URL,
+        headers=_bearer(admin),
+        json={"weekStart": WEEK.isoformat(), "eventIds": [], "deleteIds": [str(t.id)]},
+    )
+    assert res.status_code == 422
+    assert stub_kaipoke.calls == []
+
+
+@pytest.mark.asyncio
+async def test_status_settles_delete_results(client, db, stub_kaipoke, fixed_today) -> None:
+    admin = await _admin(db)
+    staff = await _staff(db)
+    # 追加も一緒に送る (内部 ID は取込済みの行から引く)
+    await _event(db, staff, date(2026, 11, 2), title="過去取込")
+    manual = await _event(db, staff, date(2026, 12, 12), source="manual", title="研修")
+    ids = await _four_tombstones(client, db, admin, staff)
+
+    res = await client.post(
+        START_URL,
+        headers=_bearer(admin),
+        json={
+            "weekStart": WEEK.isoformat(),
+            "eventIds": [str(manual.id)],
+            "deleteIds": ids[:3],
+        },
+    )
+    assert res.status_code == 202, res.text
+    job_id = res.json()["jobId"]
+    stub_kaipoke.delete_outcomes = {
+        ids[0]: {"outcome": "deleted"},
+        ids[1]: {"outcome": "failed", "reason": "shared_detail"},
+        # ids[2] は返らない (古い RPA と同じ)
+    }
+
+    res = await client.get(_status_url(job_id), headers=_bearer(admin))
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["status"] == "completed"
+    assert body["summary"]["promoted"] == 1  # 追加の昇格は今までどおり
+    assert body["summary"]["missing"] == 0  # 削除の返りを追加の昇格に混ぜない
+    assert body["summary"]["deleted"] == 1
+    assert body["summary"]["delete_failed"] == 1
+    assert body["summary"]["delete_not_returned"] == 1
+    assert [r["external_ref"] for r in body["results"]] == [str(manual.id)]
+    by_id = {r["deleteId"]: r for r in body["deleteResults"]}
+    assert by_id[ids[0]]["outcome"] == "deleted"
+    assert by_id[ids[1]]["outcome"] == "failed"
+    assert "続いた日" in by_id[ids[1]]["reasonLabel"]
+    assert by_id[ids[2]]["outcome"] == "not_returned"
+    assert "消せていない扱い" in by_id[ids[2]]["reasonLabel"]
+
+    rows = {str(r.id): r for r in await _tombstones(db)}
+    assert rows[ids[0]].status == "sent"
+    assert rows[ids[0]].sent_at is not None
+    assert rows[ids[1]].status == "failed"
+    assert rows[ids[1]].last_reason == "shared_detail"
+    assert rows[ids[2]].status == "pending"  # 送れたことにしない
+    assert rows[ids[2]].last_reason == "no_delete_result"
+    assert rows[ids[3]].status == "pending"  # 選ばれなかった (4 件目)
+    assert all(rows[i].job_id is not None for i in ids[:3])
+
+    # 連携結果レポートの明細も、削除の返りが無い行は「送れていない」扱い
+    from app.models.kaipoke_job import KaipokeJobItem
+
+    items = (
+        await db.scalars(select(KaipokeJobItem).where(KaipokeJobItem.job_id.is_not(None)))
+    ).all()
+    by_ext = {(i.content or {}).get("external_id"): i for i in items}
+    assert by_ext[ids[0]].status == "success"
+    assert by_ext[ids[1]].status == "failed"
+    assert by_ext[ids[2]].status == "skipped"
+    assert by_ext[ids[2]].content["reason"] == "no_delete_result"
+
+    # 完了後の再ポーリングも削除の結果を返す (冪等)
+    res = await client.get(_status_url(job_id), headers=_bearer(admin))
+    assert len(res.json()["deleteResults"]) == 3
+
+    # 送れた控えは窓に出ない・失敗と未送信は出る
+    res = await client.post(
+        PREVIEW_URL, headers=_bearer(admin), json={"weekStart": WEEK.isoformat()}
+    )
+    shown = {r["deleteId"] for r in res.json()["deletes"]}
+    assert shown == {ids[1], ids[2], ids[3]}
+
+
+@pytest.mark.asyncio
+async def test_already_gone_counts_as_sent(client, db, stub_kaipoke, fixed_today) -> None:
+    admin = await _admin(db)
+    staff = await _staff(db)
+    await _delete(client, admin, await _event(db, staff, date(2026, 12, 9)))
+    (t,) = await _tombstones(db)
+    res = await client.post(
+        START_URL,
+        headers=_bearer(admin),
+        json={"weekStart": WEEK.isoformat(), "eventIds": [], "deleteIds": [str(t.id)]},
+    )
+    job_id = res.json()["jobId"]
+    stub_kaipoke.delete_outcomes = {str(t.id): {"outcome": "already_gone"}}
+    res = await client.get(_status_url(job_id), headers=_bearer(admin))
+    assert res.json()["summary"]["already_gone"] == 1
+    (t,) = await _tombstones(db)
+    assert t.status == "sent"
+    assert t.last_reason == "already_gone"
+
+
+# ---------------------------------------------------------------------------
+# 6) 取りやめ
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_withdraw_lets_inbound_bring_event_back(client, db) -> None:
+    from app.services.kaipoke.events_inbound import build_events_plan
+
+    admin = await _admin(db)
+    staff = await _staff(db)
+    d = date(2026, 12, 9)
+    await _delete(client, admin, await _event(db, staff, d))
+    (t,) = await _tombstones(db)
+
+    res = await client.post(_withdraw_url(str(t.id)), headers=_bearer(admin))
+    assert res.status_code == 204, res.text
+    (t,) = await _tombstones(db)
+    assert t.status == "withdrawn"
+
+    plan = await build_events_plan(db, week_start=WEEK, tasks=[_task(staff.name, d)])
+    assert [c.action for c in plan.changes] == ["add"]
+    assert plan.pending_kaipoke_deletes == 0
+
+    res = await client.post(_withdraw_url(str(t.id)), headers=_bearer(admin))
+    assert res.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_withdraw_requires_admin(client, db) -> None:
+    staff_user = User(email="ed-staff@example.com", password_hash=hash_password("x"), role="staff")
+    db.add(staff_user)
+    await db.commit()
+    await db.refresh(staff_user)
+    res = await client.post(
+        _withdraw_url("00000000-0000-0000-0000-000000000001"), headers=_bearer(staff_user)
+    )
+    assert res.status_code == 403

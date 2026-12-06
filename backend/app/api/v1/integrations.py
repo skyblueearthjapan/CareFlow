@@ -46,6 +46,7 @@ from app.schemas.integrations import (
     EventsInboundStartRead,
     EventsInboundStatusRead,
     EventsInboundUnmatchedRead,
+    EventsOutboundDeleteRead,
     EventsOutboundItemRead,
     EventsOutboundPreviewRead,
     EventsOutboundStartRead,
@@ -4361,6 +4362,7 @@ def _events_plan_to_read(plan, conflicts=None) -> EventsInboundPreviewRead:
             for name, count in sorted(plan.unmatched.items())
         ],
         conflicts=[_conflict_to_read(c) for c in (conflicts or [])],
+        pending_kaipoke_deletes=int(getattr(plan, "pending_kaipoke_deletes", 0) or 0),
     )
 
 
@@ -4900,7 +4902,9 @@ async def events_outbound_preview(
     db: DbDep,
     _user: Annotated[User, Depends(require_role("admin"))],
 ) -> EventsOutboundPreviewRead:
+    from app.services.kaipoke.events_delete import MAX_DELETES_PER_SEND, build_delete_rows
     from app.services.kaipoke.events_outbound import build_outbound_plan
+    from app.services.kaipoke.sync_report_items import reason_label
 
     if payload.week_start.weekday() != 0:
         raise HTTPException(
@@ -4908,6 +4912,7 @@ async def events_outbound_preview(
             detail="weekStart は月曜日を指定してください",
         )
     plan = await build_outbound_plan(db, payload.week_start)
+    delete_rows = await build_delete_rows(db, payload.week_start, jst_today())
     return EventsOutboundPreviewRead(
         week_start=plan.week_start,
         week_end=plan.week_end,
@@ -4927,6 +4932,26 @@ async def events_outbound_preview(
             for i in plan.items
         ],
         sendable_count=plan.sendable_count,
+        deletes=[
+            EventsOutboundDeleteRead(
+                delete_id=r.delete_id,
+                staff_id=r.staff_id,
+                staff_name=r.staff_name,
+                external_id=r.external_id,
+                target_date=r.target_date,
+                start=r.start,
+                end=r.end,
+                title=r.title,
+                status=r.status,
+                sendable=r.sendable,
+                reason=r.reason,
+                last_reason=r.last_reason,
+                last_reason_label=reason_label(r.last_reason),
+            )
+            for r in delete_rows
+        ],
+        delete_sendable_count=sum(1 for r in delete_rows if r.sendable),
+        max_deletes_per_send=MAX_DELETES_PER_SEND,
     )
 
 
@@ -4944,9 +4969,15 @@ async def events_outbound_apply_start(
 ) -> EventsOutboundStartRead:
     """イベント送信を非同期起動する (202 即返し・job_id で status をポーリング)。"""
     await _raise_if_source_job_running(db)
+    from app.services.kaipoke.events_delete import (
+        MAX_DELETES_PER_SEND,
+        build_delete_rows,
+        to_rpa_deletes,
+    )
     from app.services.kaipoke.events_outbound import build_outbound_plan, to_rpa_items
     from app.services.kaipoke.sync_report_items import (
         build_report_meta,
+        event_content_from_delete_row,
         event_content_from_outbound_item,
         write_job_items,
     )
@@ -4965,7 +4996,18 @@ async def events_outbound_apply_start(
     # フィルタと二重管理にしない — 件数がズレると明細と結果が突合できない)。
     sent_items = [i for i in selected if i.sendable and i.staff_internal_id]
     items = to_rpa_items(sent_items)
-    if not items:
+    # カイポケから消す控え: 人が選んだもの (deleteIds) だけ・今日より前は送らない・
+    # 1 回 3 件まで (PO 12/6 Q3〜Q5)。items とは別の欄 deletes で渡す (§3-4)。
+    sent_deletes = []
+    if payload.delete_ids:
+        wanted_deletes = set(payload.delete_ids)
+        sent_deletes = [
+            r
+            for r in await build_delete_rows(db, payload.week_start, jst_today())
+            if r.sendable and r.delete_id in wanted_deletes
+        ][:MAX_DELETES_PER_SEND]
+    deletes = to_rpa_deletes(sent_deletes)
+    if not items and not deletes:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="送信できるイベントがありません",
@@ -4979,6 +5021,8 @@ async def events_outbound_apply_start(
             "op": "events-outbound",
             "week_start": payload.week_start.isoformat(),
             "count": len(items),
+            "delete_count": len(deletes),
+            "delete_refs": [d["external_ref"] for d in deletes],
             "async": True,
         },
         status="running",
@@ -4990,9 +5034,16 @@ async def events_outbound_apply_start(
     await db.flush()
     # 連携結果レポートの明細 (設計 §2): 送った行を pending で置き、RPA の結果が
     # 届いた時点 (status ポーリング) で finalize_event_items が成否を入れる。
-    await write_job_items(db, job.id, [event_content_from_outbound_item(i) for i in sent_items])
+    await write_job_items(
+        db,
+        job.id,
+        [event_content_from_outbound_item(i) for i in sent_items]
+        + [event_content_from_delete_row(r) for r in sent_deletes],
+    )
 
     body: dict[str, Any] = {"items": items, "async": True, "job_id": str(job.id)}
+    if deletes:
+        body["deletes"] = deletes
     _attach_credentials(body, credentials)
     try:
         resp = await kaipoke.individual_tasks_apply(body, timeout=30.0)
@@ -5014,7 +5065,7 @@ async def events_outbound_apply_start(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=error)
 
     await _commit_or_409(db)
-    return EventsOutboundStartRead(job_id=job.id, count=len(items))
+    return EventsOutboundStartRead(job_id=job.id, count=len(items), delete_count=len(deletes))
 
 
 async def _fail_outbound_job(db, job: KaipokeJob, error: str) -> EventsOutboundStatusRead:
@@ -5043,6 +5094,7 @@ async def events_outbound_apply_status(
 ) -> EventsOutboundStatusRead:
     """送信の進行確認。完了を最初に観測したポーリングで昇格 (§7-b) を実行し
     結果を KaipokeJob.result_summary に永続化する (以後は冪等)。"""
+    from app.services.kaipoke.events_delete import settle_delete_results
     from app.services.kaipoke.events_outbound import promote_sent_events
 
     job = await db.scalar(select(KaipokeJob).where(KaipokeJob.id == job_id))
@@ -5054,7 +5106,10 @@ async def events_outbound_apply_status(
     if job.status == "completed":
         rs = job.result_summary or {}
         return EventsOutboundStatusRead(
-            status="completed", summary=rs.get("summary"), results=rs.get("results")
+            status="completed",
+            summary=rs.get("summary"),
+            results=rs.get("results"),
+            delete_results=rs.get("delete_results"),
         )
     if job.status in ("failed", "cancelled", "stopped"):
         return EventsOutboundStatusRead(
@@ -5084,22 +5139,79 @@ async def events_outbound_apply_status(
     if not isinstance(results, list):
         return await _fail_outbound_job(db, job, "individual-tasks-apply: 結果の構造が不正です")
 
-    counts = await promote_sent_events(db, results)
+    # 削除の返り (external_ref = 控えの id) と追加の返りを分ける。追加の昇格に削除の
+    # 行を混ぜない (控えの id は staff_events に無い)。
+    delete_refs = [str(r) for r in (job.params or {}).get("delete_refs") or []]
+    delete_ref_set = set(delete_refs)
+    add_results = [
+        r
+        for r in results
+        if not (isinstance(r, dict) and str(r.get("external_ref") or "") in delete_ref_set)
+    ]
+    counts = await promote_sent_events(db, add_results)
+    now = datetime.now(UTC)
+    delete_counts = await settle_delete_results(
+        db, job_id=job.id, delete_refs=delete_refs, results=results, now=now
+    )
+    delete_results = _delete_results_read(delete_refs, results)
     summary = {
         **counts,
+        **delete_counts,
         "total": int(result.get("total") or len(results)),
         "ok": int(result.get("ok") or 0),
     }
     job.status = "completed"
-    job.completed_at = datetime.now(UTC)
+    job.completed_at = now
     # report_meta は起動時に入れてある — 上書きせず残す (レポートの表紙が使う)。
-    job.result_summary = {**(job.result_summary or {}), "summary": summary, "results": results}
+    job.result_summary = {
+        **(job.result_summary or {}),
+        "summary": summary,
+        "results": add_results,
+        "delete_results": delete_results,
+    }
     # 連携結果レポートの明細を確定 (external_ref で突合)。
     from app.services.kaipoke.sync_report_items import finalize_event_items
 
     await finalize_event_items(db, job, results)
     await _commit_or_409(db)
-    return EventsOutboundStatusRead(status="completed", summary=summary, results=results)
+    return EventsOutboundStatusRead(
+        status="completed",
+        summary=summary,
+        results=add_results,
+        delete_results=delete_results,
+    )
+
+
+def _delete_results_read(delete_refs: list[str], results: list[Any]) -> list[dict[str, Any]]:
+    """控えごとの結果 (画面用)。返りに無い控えは not_returned (消せていない扱い)。"""
+    from app.services.kaipoke.events_delete import NO_DELETE_RESULT
+    from app.services.kaipoke.sync_report_items import reason_label
+
+    by_ref = {
+        str(r.get("external_ref") or ""): r
+        for r in results
+        if isinstance(r, dict) and r.get("external_ref") is not None
+    }
+    out: list[dict[str, Any]] = []
+    for ref in delete_refs:
+        r = by_ref.get(ref)
+        if r is None:
+            outcome, reason = "not_returned", NO_DELETE_RESULT
+        else:
+            raw = str(r.get("outcome") or "")
+            outcome = raw if raw in ("deleted", "already_gone") else "failed"
+            reason = str(r.get("reason") or r.get("error") or "") or (
+                None if outcome != "failed" else "unknown"
+            )
+        out.append(
+            {
+                "deleteId": ref,
+                "outcome": outcome,
+                "reason": reason,
+                "reasonLabel": reason_label(reason),
+            }
+        )
+    return out
 
 
 # --- 置換取り込み (週白紙化→カイポケ全挿入・2026-07-26 PO確定) --------------

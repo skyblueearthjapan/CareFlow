@@ -102,6 +102,9 @@ class EventsPlan:
     # RPA の表示週に含まれなかった対象日 (月跨ぎ週の月初側で前月末日が出ないケース・
     # 2026-09-01 実測)。この日は追加も削除判定もしない (現状維持) — UI で明示する。
     uncovered_days: list[date] = field(default_factory=list)
+    # らく助で消して「カイポケから消す予定」(控えが pending・failed) の番号。add にしない
+    # (送る前に取り込んでも戻さない・kaipoke-event-delete-design §3-2)。
+    pending_kaipoke_deletes: int = 0
 
     @property
     def memo_count(self) -> int:
@@ -427,10 +430,17 @@ async def build_events_plan(
     existing = await load_kaipoke_events(db, week_start)
     # 吸収候補 (手入力の同内容行)。1 行が 2 件に吸収されないよう取り崩す。
     absorbable = await load_absorbable_events(db, week_start)
+    from app.services.kaipoke.events_delete import active_delete_external_ids
+
+    to_delete = await active_delete_external_ids(db)
 
     for external_id, change in desired.items():
         row = existing.get(external_id)
         if row is None:
+            if external_id in to_delete:
+                # らく助で消した (カイポケから消す予定)。戻さない。
+                plan.pending_kaipoke_deletes += 1
+                continue
             target = take_absorb_target(absorbable, change)
             if target is not None:
                 # 新規行を作らず、既に居る同内容の行を引き継ぐ (二重表示の根治)
@@ -566,6 +576,9 @@ async def apply_events_changes(
     # action が 'add' でも同内容の手入力行が居れば吸収する)。
     absorbable = await load_absorbable_events(db, week_start)
     stamp = f"{NOTE_STAMP} {now.date().isoformat()}"
+    from app.services.kaipoke.events_delete import active_delete_external_ids
+
+    to_delete = await active_delete_external_ids(db)
 
     for change in changes:
         reason = validate_change_input(
@@ -601,6 +614,14 @@ async def apply_events_changes(
                     existing.pop(change.external_id, None)
                 result.outcome = "deleted"
                 summary.deleted += 1
+            summary.results.append(result)
+            continue
+
+        if row is None and change.external_id in to_delete:
+            # プレビューの後にらく助で消した行 (カイポケから消す予定)。戻さない。
+            result.outcome = "skipped"
+            result.detail = "カイポケから消す予定です（まだ送っていません）"
+            summary.skipped += 1
             summary.results.append(result)
             continue
 

@@ -678,6 +678,8 @@ class EventsInboundPreviewRead(BaseModel):
     unmatched: list[EventsInboundUnmatchedRead] = Field(default_factory=list)
     # 訪問との時間重なり (取り込みは行う・隠さず警告 = 案A)
     conflicts: list[EventsInboundConflictRead] = Field(default_factory=list)
+    # らく助で消して「カイポケから消す予定」のため戻さなかった件数 (kaipoke-event-delete §3-2)
+    pending_kaipoke_deletes: int = Field(default=0, alias="pendingKaipokeDeletes")
 
 
 class EventsInboundStartRead(BaseModel):
@@ -724,12 +726,37 @@ class EventsOutboundItemRead(BaseModel):
     reason: str | None = None
 
 
+class EventsOutboundDeleteRead(BaseModel):
+    """送信プレビューの「カイポケから消す」1 行 (kaipoke-event-delete-design §3-2)。"""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    delete_id: UUID = Field(alias="deleteId")
+    staff_id: UUID = Field(alias="staffId")
+    staff_name: str = Field(alias="staffName")
+    external_id: str = Field(alias="externalId")
+    target_date: date = Field(alias="date")
+    start: str
+    end: str
+    title: str
+    # pending (送る前) / failed (前に送れなかった)
+    status: str
+    sendable: bool
+    reason: str | None = None
+    # 前に送ったときの理由コードと、その日本語
+    last_reason: str | None = Field(default=None, alias="lastReason")
+    last_reason_label: str | None = Field(default=None, alias="lastReasonLabel")
+
+
 class EventsOutboundPreviewRead(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
     week_start: date = Field(alias="weekStart")
     week_end: date = Field(alias="weekEnd")
     items: list[EventsOutboundItemRead] = Field(default_factory=list)
     sendable_count: int = Field(alias="sendableCount")
+    deletes: list[EventsOutboundDeleteRead] = Field(default_factory=list)
+    delete_sendable_count: int = Field(default=0, alias="deleteSendableCount")
+    # 1 回に送る削除の上限 (PO 12/6 Q4)
+    max_deletes_per_send: int = Field(default=3, alias="maxDeletesPerSend")
 
 
 class EventsOutboundStartRequest(BaseModel):
@@ -737,6 +764,9 @@ class EventsOutboundStartRequest(BaseModel):
     week_start: date = Field(alias="weekStart")
     # 省略時は sendable 全件。指定時はその中から sendable のものだけ送る。
     event_ids: list[UUID] | None = Field(default=None, alias="eventIds")
+    # カイポケから消す控え。省略時は送らない (人が選んだものだけ・PO 12/6 Q5)。
+    # 送れるものの中から 1 回 3 件まで (Q4)。
+    delete_ids: list[UUID] | None = Field(default=None, alias="deleteIds")
 
 
 class EventsOutboundStartRead(BaseModel):
@@ -744,6 +774,7 @@ class EventsOutboundStartRead(BaseModel):
     job_id: UUID = Field(alias="jobId")
     status: Literal["running"] = "running"
     count: int
+    delete_count: int = Field(default=0, alias="deleteCount")
 
 
 class EventsOutboundStatusRead(BaseModel):
@@ -754,6 +785,9 @@ class EventsOutboundStatusRead(BaseModel):
     error: str | None = None
     summary: dict[str, Any] | None = None
     results: list[dict[str, Any]] | None = None
+    # カイポケから消す控えの結果 (deleteId・outcome・reason・reasonLabel)。
+    # outcome = deleted / already_gone / failed / not_returned (返りに無い = 消せていない扱い)。
+    delete_results: list[dict[str, Any]] | None = Field(default=None, alias="deleteResults")
 
 
 class EventsInboundApplyItemRead(BaseModel):

@@ -288,8 +288,14 @@ async def delete_event(
     staff_id: UUID,
     event_id: UUID,
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    user: Annotated[User, Depends(require_role("admin"))],
 ) -> None:
+    """イベントを消す。カイポケ由来 (``source='kaipoke'``・番号あり) なら、同じ
+    トランザクションで「カイポケから消す」控えを置く (kaipoke-event-delete-design §3-2)。
+    控えは［カイポケへ送る］の窓で人が選んで送る。それまで取り込みでも戻さない。
+    """
+    from app.services.kaipoke.events_delete import record_kaipoke_delete
+
     row = await db.scalar(
         select(StaffEvent).where(
             StaffEvent.id == event_id,
@@ -298,6 +304,38 @@ async def delete_event(
     )
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    await record_kaipoke_delete(db, row, user_id=user.id, now=datetime.now(UTC))
     await db.delete(row)
+    await db.commit()
+    return None
+
+
+@router.post(
+    "/event-kaipoke-deletes/{delete_id}/withdraw",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="カイポケから消す控えを取りやめる (admin)",
+)
+async def withdraw_kaipoke_delete(
+    delete_id: UUID,
+    db: DbDep,
+    _user: Annotated[User, Depends(require_role("admin"))],
+) -> None:
+    """控えを取りやめる。次のカイポケからの取り込みで、イベントがらく助に戻る
+    (カイポケにはまだあるため)。送り済み・取りやめ済みの控えは 409。
+    """
+    from app.models.staff_event_kaipoke_delete import (
+        ACTIVE_DELETE_STATUSES,
+        StaffEventKaipokeDelete,
+    )
+
+    row = await db.get(StaffEventKaipokeDelete, delete_id)
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    if row.status not in ACTIVE_DELETE_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="この控えはもう送ったか、取りやめています",
+        )
+    row.status = "withdrawn"
     await db.commit()
     return None
