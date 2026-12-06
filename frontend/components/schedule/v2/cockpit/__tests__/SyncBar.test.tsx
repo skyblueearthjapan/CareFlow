@@ -810,6 +810,62 @@ describe('SyncBar — ⇧ カイポケへ送る', () => {
   });
 });
 
+describe('SyncBar — ⇧ の内訳と読んだ時刻 (renkei-month-status-fix)', () => {
+  const event = (n: number) => ({
+    id: `00000000-0000-4000-8000-0000000000d${n}`,
+    staff_id: '00000000-0000-4000-8000-0000000000e2',
+    staff_name: '職員B',
+    date: FUTURE_DAY,
+    start_time: `0${n}:00`,
+    end_time: `0${n}:30`,
+    title: '朝会',
+    kind: 'add',
+  });
+
+  it('職員の予定があれば、⇧ の数に予定と職員の予定の内訳を添える', async () => {
+    unsentMutateAsync.mockResolvedValue({
+      ...EMPTY_SUMMARY,
+      items: [item(ITEM_FUTURE, FUTURE_DAY)],
+      events: [event(1), event(2)],
+      sendable_count: 3,
+    });
+    renderBar();
+    await waitFor(() =>
+      expect(screen.getByTestId('sync-open-out')).toHaveTextContent('⇧ カイポケへ送る 3'),
+    );
+    expect(screen.getByTestId('sync-open-out-breakdown')).toHaveTextContent(
+      '（予定 1 件・職員の予定 2 件）',
+    );
+    const panel = await openCheckPanel();
+    expect(within(panel).getByTestId('sync-summary')).toHaveTextContent(
+      '件（予定 1 件・職員の予定 2 件） → ⇧ 送る',
+    );
+  });
+
+  it('職員の予定が無ければ内訳を出さない', async () => {
+    unsentMutateAsync.mockResolvedValue({
+      ...EMPTY_SUMMARY,
+      items: [item(ITEM_FUTURE, FUTURE_DAY)],
+      sendable_count: 1,
+    });
+    renderBar();
+    await waitFor(() =>
+      expect(screen.getByTestId('sync-open-out')).toHaveTextContent('⇧ カイポケへ送る 1'),
+    );
+    expect(screen.queryByTestId('sync-open-out-breakdown')).toBeNull();
+  });
+
+  it('⇧ の欄に、数えるのに使ったこの週のカイポケを読んだ時刻を出す', async () => {
+    unsentMutateAsync.mockResolvedValue(EMPTY_SUMMARY);
+    renderBar();
+    const panel = await openOutPanel();
+    const at = new Date(EMPTY_SUMMARY.snapshot.fetched_at);
+    expect(within(panel).getByTestId('sync-out-snapshot-at')).toHaveTextContent(
+      `${at.getMonth() + 1}/${at.getDate()} ${at.getHours()}:${String(at.getMinutes()).padStart(2, '0')} に読んだこの週のカイポケと比べています`,
+    );
+  });
+});
+
 describe('SyncBar — 連携の画面で月をまとめて送っている間 (§15-5)', () => {
   const EVENT_ID = '00000000-0000-4000-8000-0000000000e1';
   const summaryWithEvent = {
@@ -1706,6 +1762,28 @@ describe('SyncBar — 月をまたぐ週の ⇧ (段階 3 §16-3)', () => {
     expect(row2).toHaveTextContent('送れる 0 件');
     expect(row2).toHaveTextContent('送れない 2 件（准看・一般 1・担当なし 1）');
     expect(screen.getByTestId(`sync-out-cross-send-${M2}`)).toBeDisabled();
+  });
+
+  it('すっかり過ぎた月をまたぐ週では ? を出さない (送れるのは明日から)', async () => {
+    // 先週より前で、月をまたぐ最初の週の月曜。
+    const d = new Date(nextMonday);
+    d.setDate(d.getDate() - 14);
+    while (new Date(d.getFullYear(), d.getMonth(), d.getDate() + 6).getMonth() === d.getMonth()) {
+      d.setDate(d.getDate() - 7);
+    }
+    const pastWeek = iso(d);
+    unsentMutateAsync.mockResolvedValue({
+      ...EMPTY_SUMMARY,
+      week_start: pastWeek,
+      snapshot: null,
+      sheet_id: null,
+    });
+    render(<SyncBar weekStartIso={pastWeek} canEdit onSelectDiff={vi.fn()} />);
+    await waitFor(() =>
+      expect(screen.getByTestId('sync-status')).toHaveTextContent('✓ カイポケと同じ'),
+    );
+    expect(screen.getByTestId('sync-status')).not.toHaveTextContent('月をまたぐ週です');
+    expect(screen.getByTestId('sync-open-out')).toHaveTextContent('⇧ カイポケへ送る 0');
   });
 
   it('その月の展開が済んでいなくて送る行がすべて追加なら「展開を忘れていませんか」と出す', async () => {
