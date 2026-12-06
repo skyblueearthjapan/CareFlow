@@ -6,9 +6,11 @@
  * 段階 1 は、ページを開いたときに軽く読めるものだけを出す (遅い読み込みは足さない)：
  *   - 展開：expand-status (いまの月・次の月)
  *   - この月の同期：今日の同期の月の状態 (旗が ON の拠点があるときだけ・3 の札と同じ問い合わせ)
- *   - 最近送った・取り込んだ：連携の記録の最近 20 件 (「仕組みのようす」と同じ問い合わせ)。
+ *   - 最近送った：month-status の last_sent_at (最後にカイポケへ予定を送り終えた時刻)。
+ *   - 最近取り込んだ：連携の記録の最近 20 件 (「仕組みのようす」と同じ問い合わせ)。
  *     20 件の中に無いときは「まだ」と言わず、「最近 20 件の記録の中にはありません」と書く。
- *   - 未送信 (明日から)・カイポケとの違い (今日まで)・最後に読んだ時刻：GET /integrations/month-status
+ *   - 未送信 (明日から・予定と職員の予定の内訳)・カイポケとの違い (今日まで)・週ごとに読んだ時刻：
+ *     GET /integrations/month-status
  *     (段階 2・保存済みのカイポケの写しで数えるだけ。カイポケは読まず、シートも知らせも作らない。
  *     知らせを作る unsent-summary は使わない)
  *   - 月の予定をまとめて送る：GET /integrations/month-send (送っている・予約・最後に送った)
@@ -27,6 +29,7 @@ import {
   useMonthStatus,
   type MonthSendOverview,
   type MonthStatus,
+  type MonthStatusWeek,
 } from '@/lib/queries/monthSend';
 import type { KaipokeJob } from '@/lib/schemas/integration';
 
@@ -61,7 +64,6 @@ export function scheduleWeekDate(month: string, now: Date = new Date()): string 
 /** 記録の数 (「最近 N 件の記録の中にはありません」の N)。 */
 const RECENT_LIMIT = 20;
 
-const SEND_OPS = new Set(['apply', 'events-outbound']);
 const INBOUND_OPS = new Set(['smart-apply', 'apply-inbound', 'replace-inbound', 'apply-events']);
 
 /** 記録のうち、いちばん新しい「済み」の時刻 (並びは新しい順で来る)。 */
@@ -80,9 +82,9 @@ export function MonthStatusCard() {
   // 「仕組みのようす」の記録と同じ問い合わせ (同じキー) なので、二度は読まない。
   const jobs = useKaipokeJobs({ limit: RECENT_LIMIT }).data?.items ?? [];
   const none = `最近 ${RECENT_LIMIT} 件の記録の中にはありません`;
-  const lastSent = lastDone(jobs, SEND_OPS);
   const lastIn = lastDone(jobs, INBOUND_OPS);
   const monthCounts = useMonthStatus([thisMonth, nextMonth]);
+  const lastSent = lastSentText(monthCounts.data?.last_sent_at, monthCounts.isError);
 
   return (
     <Card className="space-y-3 p-5" data-testid="month-status">
@@ -109,7 +111,7 @@ export function MonthStatusCard() {
         ))}
       </ul>
       <p className="text-sm text-text-secondary" data-testid="month-status-recent">
-        最近カイポケへ送った：{lastSent ?? none}　／　最近カイポケから取り込んだ：
+        最近カイポケへ予定を送った：{lastSent}　／　最近カイポケから取り込んだ：
         {lastIn ?? none}
       </p>
       {office && offices.length > 1 && (
@@ -170,6 +172,27 @@ function MonthRow({
   );
 }
 
+/** 「最近カイポケへ予定を送った」の時刻。一度も無ければそう言う (undefined = まだ読めていない)。 */
+export function lastSentText(iso: string | null | undefined, error = false): string {
+  if (error) return '読めませんでした';
+  if (iso === undefined) return '—';
+  return fmtWhen(iso) ?? 'まだ送った記録がありません';
+}
+
+/** 読んだ週を、読んだ時刻ごとにまとめる (例「12/7 の週・12/14 の週は 12/1 09:12」)。 */
+export function readTimesText(weeks: MonthStatusWeek[]): string | null {
+  const groups = new Map<string, string[]>();
+  for (const w of weeks) {
+    const when = fmtWhen(w.read_at);
+    if (!when) continue;
+    const list = groups.get(when);
+    if (list) list.push(weekLabel(w.week_start));
+    else groups.set(when, [weekLabel(w.week_start)]);
+  }
+  if (groups.size === 0) return null;
+  return [...groups].map(([when, labels]) => `${labels.join('・')}は ${when}`).join('／');
+}
+
 function UnsentText({
   counts,
   error,
@@ -181,29 +204,53 @@ function UnsentText({
 }) {
   if (error) return <span className="text-text-secondary">まだ送っていない：読めませんでした</span>;
   if (!counts) return <span className="text-text-muted">まだ送っていない：数えています…</span>;
-  const weeks = counts.weeks.filter((w) => (w.unsent ?? 0) > 0);
-  const read = fmtWhen(counts.read_at);
+  const events = counts.unsent_events ?? 0;
+  const total = counts.unsent + events;
+  const weekTotal = (w: MonthStatusWeek) => (w.unsent ?? 0) + (w.unsent_events ?? 0);
+  const weeks = counts.weeks.filter((w) => weekTotal(w) > 0);
+  const unreadStarts = counts.unread_week_starts ?? [];
+  const unreadText = unreadStarts.map(weekLabel).join('・');
+  // 読んでいない週があって、読んだ週にも予定が無い = 0 件とは言えない (「まだ数えられない」)。
+  const cannotCount = unreadStarts.length > 0 && counts.unsent === 0;
+  const reads = readTimesText(counts.weeks);
   return (
     <>
       <span className="text-text-secondary" data-testid="month-status-unsent">
         まだ送っていない（明日から）：
-        <b className={counts.unsent > 0 ? 'text-warning-strong' : 'text-text-primary'}>
-          {counts.unsent} 件
-        </b>
-        {weeks.length > 0 && (
-          <span className="ml-1 text-xs text-text-muted">
-            （{weeks.map((w) => `${weekLabel(w.week_start)} ${w.unsent}`).join('・')}）
-          </span>
-        )}
-        {counts.blocked > 0 && (
-          <span className="ml-1 text-xs text-text-muted">
-            ほかに担当なしなどで送れない {counts.blocked} 件
-          </span>
-        )}
-        {counts.unread_weeks > 0 && (
-          <span className="ml-1 text-xs text-text-muted">
-            まだカイポケを読んでいない週 {counts.unread_weeks}
-          </span>
+        {cannotCount ? (
+          <>
+            <b className="text-text-primary">まだ数えられません</b>
+            <span className="ml-1 text-xs text-text-muted">
+              （カイポケをまだ読んでいません：{unreadText}）
+            </span>
+            {events > 0 && (
+              <span className="ml-1 text-xs text-text-muted">職員の予定は {events} 件</span>
+            )}
+          </>
+        ) : (
+          <>
+            <b className={total > 0 ? 'text-warning-strong' : 'text-text-primary'}>{total} 件</b>
+            {events > 0 && (
+              <span className="ml-1 text-xs text-text-muted">
+                （予定 {counts.unsent} 件・職員の予定 {events} 件）
+              </span>
+            )}
+            {weeks.length > 0 && (
+              <span className="ml-1 text-xs text-text-muted">
+                週ごと：{weeks.map((w) => `${weekLabel(w.week_start)} ${weekTotal(w)}`).join('・')}
+              </span>
+            )}
+            {counts.blocked > 0 && (
+              <span className="ml-1 text-xs text-text-muted">
+                ほかに担当なしなどで送れない {counts.blocked} 件
+              </span>
+            )}
+            {unreadStarts.length > 0 && (
+              <span className="ml-1 text-xs text-text-muted">
+                カイポケをまだ読んでいない週の予定は数えていません：{unreadText}
+              </span>
+            )}
+          </>
         )}
       </span>
       {isCurrent && (
@@ -211,9 +258,11 @@ function UnsentText({
           カイポケとの違い（今日まで）：<b className="text-text-primary">{counts.past_diff} 件</b>
         </span>
       )}
-      <span className="text-xs text-text-muted">
-        {read ? `カイポケを最後に読んだ：${read}` : 'この月のカイポケはまだ読んでいません'}
-      </span>
+      {reads && (
+        <span className="text-xs text-text-muted" data-testid="month-status-read">
+          カイポケを読んだ時刻：{reads}
+        </span>
+      )}
     </>
   );
 }

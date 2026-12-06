@@ -46,6 +46,8 @@ import {
   MonthStatusCard,
   currentAndNextMonth,
   lastDone,
+  lastSentText,
+  readTimesText,
   scheduleWeekDate,
   sendText,
 } from '../_components/MonthStatusCard';
@@ -82,14 +84,16 @@ describe('今月のようす', () => {
   it('今月と来月の展開と、最近送った・取り込んだを出し、書くボタンを置かない', () => {
     state.jobs = [
       job('smart-apply', 'completed', '2026-12-05T10:12:00'),
+      // 最近送ったは記録の 20 件ではなく、month-status の last_sent_at から出す。
       job('apply', 'completed', '2026-12-04T16:52:00'),
     ];
+    state.monthStatus = { months: [], last_sent_at: '2026-11-20T14:59:00' };
     render(<MonthStatusCard />);
     const card = screen.getByTestId('month-status');
     expect(card).toHaveTextContent('2026 年 12 月展開：済み（11/28 15:20）');
     expect(card).toHaveTextContent('2027 年 1 月展開：まだです');
     expect(screen.getByTestId('month-status-recent')).toHaveTextContent(
-      '最近カイポケへ送った：12/4 16:52',
+      '最近カイポケへ予定を送った：11/20 14:59',
     );
     expect(screen.getByTestId('month-status-recent')).toHaveTextContent(
       '最近カイポケから取り込んだ：12/5 10:12',
@@ -103,12 +107,21 @@ describe('今月のようす', () => {
     expect(card.textContent).not.toContain('この月の同期');
   });
 
-  it('最近 20 件に無いときは「まだ」と言わず、20 件の中に無いと書く', () => {
+  it('一度も送っていなければそう言い、取り込んだは最近 20 件に無いと書く', () => {
+    state.monthStatus = { months: [], last_sent_at: null };
     render(<MonthStatusCard />);
-    expect(screen.getByTestId('month-status-recent')).toHaveTextContent(
-      '最近カイポケへ送った：最近 20 件の記録の中にはありません',
+    const recent = screen.getByTestId('month-status-recent');
+    expect(recent).toHaveTextContent('最近カイポケへ予定を送った：まだ送った記録がありません');
+    expect(recent).toHaveTextContent(
+      '最近カイポケから取り込んだ：最近 20 件の記録の中にはありません',
     );
-    expect(screen.getByTestId('month-status-recent')).not.toHaveTextContent('まだ記録がありません');
+  });
+
+  it('最近送ったの言葉：読む前・読めない・時刻', () => {
+    expect(lastSentText(undefined)).toBe('—');
+    expect(lastSentText(null)).toBe('まだ送った記録がありません');
+    expect(lastSentText('2026-11-20T14:59:00')).toBe('11/20 14:59');
+    expect(lastSentText('2026-11-20T14:59:00', true)).toBe('読めませんでした');
   });
 
   it('開く週の日：いまの月は今日、ほかの月は 1 日', () => {
@@ -151,7 +164,8 @@ describe('今月のようす', () => {
           unsent: 0,
           blocked: 0,
           past_diff: 0,
-          unread_weeks: 4,
+          unread_weeks: 1,
+          unread_week_starts: ['2027-01-04'],
           read_at: null,
           weeks: [week('2027-01-04', null)],
         },
@@ -175,7 +189,7 @@ describe('今月のようす', () => {
     expect(unsent[0]).toHaveTextContent('12/7 の週 2・12/14 の週 1');
     expect(unsent[0]).not.toHaveTextContent('12/21 の週');
     expect(unsent[0]).toHaveTextContent('担当なしなどで送れない 1 件');
-    expect(unsent[1]).toHaveTextContent('まだカイポケを読んでいない週 4');
+    expect(unsent[1]).toHaveTextContent('まだ数えられません');
     // 今日までの違いは、いまの月だけ。
     expect(screen.getAllByTestId('month-status-diff')).toHaveLength(1);
     expect(screen.getByTestId('month-status-diff')).toHaveTextContent('6 件');
@@ -183,6 +197,123 @@ describe('今月のようす', () => {
     expect(send[0]).toHaveTextContent('月の予定を送る：—');
     expect(send[1]).toHaveTextContent('送っています（送れた 350 件・失敗 2 件・結果不明 2 件）');
     expect(screen.queryAllByRole('button')).toHaveLength(0);
+  });
+
+  it('予定と職員の予定を合わせた数と内訳を出す (帯の ⇧ と同じ合計)', () => {
+    const week = (ws: string, unsent: number | null, events: number, read_at: string | null) => ({
+      week_start: ws,
+      date_from: ws,
+      date_to: ws,
+      crosses_month: false,
+      unsent,
+      unsent_events: events,
+      blocked: 0,
+      past_diff: 0,
+      read_at,
+    });
+    state.monthStatus = {
+      months: [
+        {
+          month: '2026-12',
+          unsent: 22,
+          unsent_events: 31,
+          blocked: 0,
+          past_diff: 0,
+          unread_weeks: 0,
+          unread_week_starts: [],
+          read_at: '2026-12-04T16:43:00',
+          weeks: [
+            week('2026-11-30', 0, 0, '2026-12-04T16:43:00'),
+            week('2026-12-07', 22, 31, '2026-12-01T09:12:00'),
+            week('2026-12-14', 0, 0, '2026-12-01T09:12:00'),
+          ],
+        },
+      ],
+      last_sent_at: null,
+    };
+    render(<MonthStatusCard />);
+    const unsent = screen.getAllByTestId('month-status-unsent')[0];
+    expect(unsent).toHaveTextContent('まだ送っていない（明日から）：53 件');
+    expect(unsent).toHaveTextContent('（予定 22 件・職員の予定 31 件）');
+    expect(unsent).toHaveTextContent('週ごと：12/7 の週 53');
+    // 「最後に読んだ」は月でいちばん新しい時刻ではなく、週ごとに読んだ時刻を出す。
+    expect(screen.getByTestId('month-status-read')).toHaveTextContent(
+      'カイポケを読んだ時刻：11/30 の週は 12/4 16:43／12/7 の週・12/14 の週は 12/1 09:12',
+    );
+    expect(screen.getByTestId('month-status')).not.toHaveTextContent('最後に読んだ');
+  });
+
+  it('カイポケを読んでいない月は 0 件と言わず、読んでいない週を名指しし、重ねて書かない', () => {
+    const week = (ws: string) => ({
+      week_start: ws,
+      date_from: ws,
+      date_to: ws,
+      crosses_month: ws === '2026-12-28',
+      unsent: null,
+      unsent_events: 0,
+      blocked: null,
+      past_diff: null,
+      read_at: null,
+    });
+    state.monthStatus = {
+      months: [
+        {
+          month: '2027-01',
+          unsent: 0,
+          unsent_events: 0,
+          blocked: 0,
+          past_diff: 0,
+          unread_weeks: 1,
+          unread_week_starts: ['2026-12-28'],
+          read_at: null,
+          weeks: [week('2026-12-28')],
+        },
+      ],
+      last_sent_at: null,
+    };
+    render(<MonthStatusCard />);
+    const unsent = screen.getByTestId('month-status-unsent');
+    expect(unsent).toHaveTextContent(
+      'まだ送っていない（明日から）：まだ数えられません（カイポケをまだ読んでいません：12/28 の週）',
+    );
+    expect(unsent).not.toHaveTextContent('0 件');
+    const card = screen.getByTestId('month-status');
+    expect(card.textContent?.match(/読んでいません/g)).toHaveLength(1);
+    expect(screen.queryByTestId('month-status-read')).toBeNull();
+  });
+
+  it('一部の週だけ読んでいないときは、数えた分と数えていない週を出す', () => {
+    state.monthStatus = {
+      months: [
+        {
+          month: '2027-01',
+          unsent: 4,
+          unsent_events: 2,
+          blocked: 0,
+          past_diff: 0,
+          unread_weeks: 1,
+          unread_week_starts: ['2026-12-28'],
+          read_at: '2026-12-03T08:00:00',
+          weeks: [],
+        },
+      ],
+      last_sent_at: null,
+    };
+    render(<MonthStatusCard />);
+    const unsent = screen.getByTestId('month-status-unsent');
+    expect(unsent).toHaveTextContent('6 件');
+    expect(unsent).toHaveTextContent(
+      'カイポケをまだ読んでいない週の予定は数えていません：12/28 の週',
+    );
+  });
+
+  it('読んだ時刻のまとめ：読んでいない週は出さない', () => {
+    const w = (ws: string, read_at: string | null) =>
+      ({ week_start: ws, read_at }) as Parameters<typeof readTimesText>[0][number];
+    expect(readTimesText([w('2026-12-07', null)])).toBeNull();
+    expect(readTimesText([w('2026-12-07', '2026-12-01T09:12:00'), w('2026-12-14', null)])).toBe(
+      '12/7 の週は 12/1 09:12',
+    );
   });
 
   it('まとめて送るのようすの言葉', () => {
