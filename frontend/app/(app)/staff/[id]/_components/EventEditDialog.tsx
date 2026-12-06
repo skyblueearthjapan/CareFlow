@@ -321,7 +321,11 @@ export function EventEditDialog({ staffId, event, open, onOpenChange }: EventEdi
       <DeleteConfirmModal
         open={confirmDelete}
         title="イベントを削除しますか？"
-        description="この操作は元に戻せません。"
+        description={
+          event?.source === 'kaipoke' && event.external_id
+            ? 'この操作は元に戻せません。カイポケからは、職員スケジュールの［カイポケへ送る］で消します。'
+            : 'この操作は元に戻せません。'
+        }
         confirming={remove.isPending}
         onCancel={() => setConfirmDelete(false)}
         onConfirm={onDelete}

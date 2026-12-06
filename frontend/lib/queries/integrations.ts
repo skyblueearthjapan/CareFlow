@@ -781,7 +781,11 @@ export function useSendEventsOutbound() {
   const refreshToken = session?.refreshToken ?? null;
   const qc = useQueryClient();
 
-  return useMutation<EventsOutboundStatus, Error, { weekStart: string; eventIds?: string[] }>({
+  return useMutation<
+    EventsOutboundStatus,
+    Error,
+    { weekStart: string; eventIds?: string[]; deleteIds?: string[] }
+  >({
     mutationFn: async (payload) => {
       const start = await fetcher<EventsOutboundStart>(
         '/api/v1/integrations/events-outbound-apply/start',
@@ -823,6 +827,26 @@ export function useSendEventsOutbound() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['integrations', 'kaipoke', 'jobs'] });
       void qc.invalidateQueries({ queryKey: ['staff', 'events'] });
+    },
+  });
+}
+
+/**
+ * カイポケから消す控えを取りやめる (docs/plans/kaipoke-event-delete-design-2026-12-06.md §3-2)。
+ * 取りやめると、次のカイポケからの取り込みでイベントがらく助に戻る。
+ */
+export function useWithdrawKaipokeDelete() {
+  const { data: session } = useSession();
+  const accessToken = session?.accessToken ?? null;
+  const refreshToken = session?.refreshToken ?? null;
+
+  return useMutation<void, Error, string>({
+    mutationFn: async (deleteId) => {
+      await fetcher<void>(`/api/v1/staff/event-kaipoke-deletes/${deleteId}/withdraw`, {
+        method: 'POST',
+        accessToken,
+        refreshToken,
+      });
     },
   });
 }

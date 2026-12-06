@@ -530,6 +530,8 @@ export const EventsInboundPreviewSchema = z.object({
   // 月跨ぎ週で RPA の表示週に含まれなかった対象日 (追加/削除の判定対象外・2026-09-01)
   uncoveredDays: z.array(z.string()).default([]),
   conflicts: z.array(EventsInboundConflictSchema).default([]),
+  // らく助で消して「カイポケから消す予定」のため戻さなかった件数 (2026-12-06)
+  pendingKaipokeDeletes: z.number().int().default(0),
 });
 export type EventsInboundPreview = z.infer<typeof EventsInboundPreviewSchema>;
 
@@ -568,11 +570,36 @@ export const EventsOutboundItemSchema = z.object({
 });
 export type EventsOutboundItem = z.infer<typeof EventsOutboundItemSchema>;
 
+/**
+ * カイポケから消す控えの 1 行 (docs/plans/kaipoke-event-delete-design-2026-12-06.md §3-3)。
+ * status = pending (送る前) / failed (前に送れなかった)。
+ */
+export const EventsOutboundDeleteSchema = z.object({
+  deleteId: z.string().uuid(),
+  staffId: z.string().uuid(),
+  staffName: z.string(),
+  externalId: z.string(),
+  date: z.string(),
+  start: z.string(),
+  end: z.string(),
+  title: z.string(),
+  status: z.string(),
+  sendable: z.boolean(),
+  reason: z.string().nullable().optional(),
+  lastReason: z.string().nullable().optional(),
+  lastReasonLabel: z.string().nullable().optional(),
+});
+export type EventsOutboundDelete = z.infer<typeof EventsOutboundDeleteSchema>;
+
 export const EventsOutboundPreviewSchema = z.object({
   weekStart: z.string(),
   weekEnd: z.string(),
   items: z.array(EventsOutboundItemSchema).default([]),
   sendableCount: z.number().int().default(0),
+  deletes: z.array(EventsOutboundDeleteSchema).default([]),
+  deleteSendableCount: z.number().int().default(0),
+  /** 1 回に送る削除の上限 (PO 12/6: 3 件)。 */
+  maxDeletesPerSend: z.number().int().default(3),
 });
 export type EventsOutboundPreview = z.infer<typeof EventsOutboundPreviewSchema>;
 
@@ -580,6 +607,7 @@ export const EventsOutboundStartSchema = z.object({
   jobId: z.string(),
   status: z.literal('running').default('running'),
   count: z.number().int(),
+  deleteCount: z.number().int().default(0),
 });
 export type EventsOutboundStart = z.infer<typeof EventsOutboundStartSchema>;
 
@@ -588,6 +616,21 @@ export const EventsOutboundStatusSchema = z.object({
   error: z.string().nullable().optional(),
   summary: z.record(z.unknown()).nullable().optional(),
   results: z.array(z.record(z.unknown())).nullable().optional(),
+  /**
+   * カイポケから消す控えの結果。outcome = deleted / already_gone / failed /
+   * not_returned (返りが無い = 消せていない扱い。控えは残り、次にまた出る)。
+   */
+  deleteResults: z
+    .array(
+      z.object({
+        deleteId: z.string(),
+        outcome: z.string(),
+        reason: z.string().nullable().optional(),
+        reasonLabel: z.string().nullable().optional(),
+      }),
+    )
+    .nullable()
+    .optional(),
 });
 export type EventsOutboundStatus = z.infer<typeof EventsOutboundStatusSchema>;
 
