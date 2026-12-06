@@ -1,6 +1,6 @@
 """alembic migration 0113 (イベントをカイポケから消す控えの表) のテスト.
 
-1. 0113 が 0112 から派生し、head が単一。revision id は 32 文字以内。
+1. 0113 が 0112 から派生し、head が 1 つだけ (名前は見ない)。revision id は 32 文字以内。
 2. SQLite で upgrade → 表・status の CHECK・「まだ消す」(pending・failed) の部分 UNIQUE ができる。
 3. downgrade で表が消え、再 upgrade で戻る。
 """
@@ -56,7 +56,9 @@ def test_migration_0113_revision_chain() -> None:
     assert rev is not None
     assert rev.down_revision == "0112_kaipoke_month_sends"
     assert len(_REVISION) <= 32
-    assert list(script.get_heads()) == [_REVISION]
+    # head の名前は見ない (次の migration で落ちないように)。head が 1 つだけかを見る
+    # (ほかの migration の試験と同じ決まり)。
+    assert len(list(script.get_heads())) == 1
 
 
 def test_migration_0113_upgrade_downgrade(tmp_path: Path) -> None:

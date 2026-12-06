@@ -632,7 +632,6 @@ def test_migration_0110_revision_chain() -> None:
     rev = script.get_revision("0110_sms_notify")
     assert rev is not None
     assert rev.down_revision == "0109_contacts"
-    assert list(script.get_heads()) == ["0110_sms_notify"]
 
 
 def test_migration_0110_sqlite_roundtrip(tmp_path: Path) -> None:

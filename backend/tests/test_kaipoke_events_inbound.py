@@ -1346,7 +1346,14 @@ async def test_job_start_ignores_stale_source_job_and_other_ops(client, db, stub
 
 
 #: RPA を使う POST の入口のうち、409 を当てないもの (止める・決着させるだけ)。
-_GUARD_EXEMPT = {"stop_integration_job", "reconcile_jobs"}
+#: start_month_send・retry_month_send (月をまとめて送る) は、ここの 409 ではなく、より広い
+#: ``_ensure_kaipoke_free`` (``active_rpa_jobs`` で RPA のジョブすべてを見る) を通る。
+_GUARD_EXEMPT = {
+    "stop_integration_job",
+    "reconcile_jobs",
+    "start_month_send",
+    "retry_month_send",
+}
 
 
 def test_every_rpa_post_entry_checks_source_jobs() -> None:
