@@ -205,7 +205,8 @@ async def month_status(db: AsyncSession, month: str, now: datetime | None = None
 
     from app.services.kaipoke.events_outbound import load_staff_maps
 
-    internal_map, staff_names = await load_staff_maps(db)
+    # 職員の対応表は、まだ先の日がある週に来て初めて読む (過ぎた月では読まない)。
+    staff_maps: tuple[dict[UUID, str], dict[UUID, str]] | None = None
     weeks: list[dict[str, Any]] = []
     unsent = blocked = past = events = 0
     unread_starts: list[str] = []
@@ -224,7 +225,9 @@ async def month_status(db: AsyncSession, month: str, now: datetime | None = None
             "read_at": None,
         }
         if hi > today:
-            e = await _count_events(db, monday, month, today, internal_map, staff_names)
+            if staff_maps is None:
+                staff_maps = await load_staff_maps(db)
+            e = await _count_events(db, monday, month, today, *staff_maps)
             entry["unsent_events"] = e
             events += e
         if snap is None:

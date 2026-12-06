@@ -27,6 +27,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
+import { fmtWhen } from '@/lib/format/when';
 import { useExpandStatus, useStartExpand } from '@/lib/queries/integrations';
 import type { ExpandStatus, ExpandUser } from '@/lib/schemas/integration';
 
@@ -133,7 +134,7 @@ export function ExpandMonthPanel({
           <>
             <span className="inline-flex items-center gap-1 rounded bg-success-bg px-2 py-1 text-xs font-medium text-success">
               ✓ 展開済み
-              {data.expandedAt ? `（${fmtWhen(data.expandedAt)}）` : ''}
+              {data.expandedAt ? `（${fmtWhen(data.expandedAt) ?? ''}）` : ''}
             </span>
             {variant === 'trouble' && (
               <button
@@ -263,14 +264,6 @@ export function ExpandMonthPanel({
       </Dialog>
     </div>
   );
-}
-
-function fmtWhen(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(
-    d.getMinutes(),
-  ).padStart(2, '0')}`;
 }
 
 function ExpandResult({

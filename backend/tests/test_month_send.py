@@ -914,6 +914,35 @@ async def test_month_status_reads_staff_maps_once_and_counts_like_each_week(
     assert sum(w["unsent_events"] for w in got["weeks"]) == expected
 
 
+@pytest.mark.asyncio
+async def test_month_status_does_not_read_staff_maps_for_a_past_month(db, monkeypatch) -> None:
+    """どの週も過ぎた月では、職員の対応表を読まない (数は 0 のまま)。"""
+    from app.services.kaipoke import events_outbound as eo
+
+    mst.clear_cache()
+    month = _next_month()
+    first = date.fromisoformat(f"{month}-01")
+    monday = first + timedelta(days=(7 - first.weekday()) % 7)
+    await _seed_events(db, monday)
+
+    calls = 0
+    real = eo.load_staff_maps
+
+    async def _counting(session):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        calls += 1
+        return await real(session)
+
+    monkeypatch.setattr(eo, "load_staff_maps", _counting)
+    # 今日を月の最後の週の日曜より後にすると、どの週も過ぎている。
+    sunday = mst._mondays(month)[-1] + timedelta(days=6)
+    later = datetime.combine(sunday + timedelta(days=1), time(12, 0), tzinfo=JST)
+    got = await mst.month_status(db, month, now=later)
+    assert calls == 0
+    assert got["unsent_events"] == 0
+    assert all(w["unsent_events"] == 0 for w in got["weeks"])
+
+
 # --- 既定の 1 歩 (今の口の関数をそのまま呼ぶ) ---------------------------------------------
 
 

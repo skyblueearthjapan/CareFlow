@@ -52,8 +52,6 @@ export function weekLabel(weekStart: string): string {
   return `${md(weekStart)} の週`;
 }
 
-export { fmtWhen };
-
 const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 

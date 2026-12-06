@@ -22,6 +22,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useSession } from 'next-auth/react';
 
 import { Card } from '@/components/ui/card';
+import { fmtWhen } from '@/lib/format/when';
 import { isAdminRole } from '@/lib/rbac';
 import { useDailySyncMonths, useDailySyncOffices } from '@/lib/queries/dailySync';
 import { useExpandStatus } from '@/lib/queries/integrations';
@@ -33,7 +34,6 @@ import { ExpandMonthPanel } from './ExpandMonthPanel';
 import {
   excludedCount,
   excludedText,
-  fmtWhen,
   MonthSendPanel,
   nightWhen,
   sendLeftovers,
