@@ -1271,10 +1271,15 @@ describe('SyncBar — 非稼働患者', () => {
     renderBar();
     await openOutPanel();
 
+    // 見出しは「明日から先だけ」でも、消す件数は過ぎた日の分を含むと書く
     expect(screen.getByTestId('sync-out-pending-deletes')).toHaveTextContent(
-      'カイポケから消す 2 件（［カイポケへ送る］の窓で送ります）',
+      'カイポケから消す 2 件（過ぎた日の分も含みます。［カイポケへ送る］の窓で送ります）',
     );
     expect(screen.queryByTestId('sync-out-row')).toBeNull();
+    // 消す控えが残っているので「カイポケと同じです」とは言わない
+    const empty = screen.getByTestId('sync-out-empty');
+    expect(empty).toHaveTextContent('送る予定の変更はありません。');
+    expect(empty).not.toHaveTextContent('カイポケと同じ');
   });
 
   it('pending_delete_count が 0・無い旧 BE 応答では消す行を出さない', async () => {
@@ -1283,6 +1288,9 @@ describe('SyncBar — 非稼働患者', () => {
     await openOutPanel();
 
     expect(screen.queryByTestId('sync-out-pending-deletes')).toBeNull();
+    expect(screen.getByTestId('sync-out-empty')).toHaveTextContent(
+      '送るものはありません（カイポケと同じです）。',
+    );
   });
 
   it('inactive_groups / inactive_residue が無い旧 BE 応答でも何も出さない', async () => {

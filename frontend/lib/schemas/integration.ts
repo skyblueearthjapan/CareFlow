@@ -532,6 +532,8 @@ export const EventsInboundPreviewSchema = z.object({
   conflicts: z.array(EventsInboundConflictSchema).default([]),
   // らく助で消して「カイポケから消す予定」のため戻さなかった件数 (2026-12-06)
   pendingKaipokeDeletes: z.number().int().default(0),
+  // 「カイポケから消す」控えのうち、読めた日にカイポケで見当たらなかった件数 (書き換えない)
+  kaipokeDeletesNotFound: z.number().int().default(0),
 });
 export type EventsInboundPreview = z.infer<typeof EventsInboundPreviewSchema>;
 

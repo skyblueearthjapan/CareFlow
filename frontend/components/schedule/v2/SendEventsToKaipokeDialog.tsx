@@ -85,6 +85,8 @@ export function SendEventsToKaipokeDialog({
   const [maxDeletes, setMaxDeletes] = React.useState(3);
   const [done, setDone] = React.useState<EventsOutboundStatus | null>(null);
   // 連携の画面で月をまとめて送っている間は送らせない (BE も 409)。聞くのは窓を開いている間だけ。
+  // active は聞いた月に限らず「いま動いている 1 回」(どの月でも 1 本だけ・BE の active_run) なので、
+  // 月をまたぐ週でも週の初めの月で聞けば翌月の分も見える。月は比べない。
   const monthSending =
     useMonthSend(open ? weekStartIso.slice(0, 7) : null).data?.active?.state === 'running';
 

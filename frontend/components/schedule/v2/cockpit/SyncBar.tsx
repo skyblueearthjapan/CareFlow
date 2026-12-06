@@ -1554,7 +1554,9 @@ export function SyncBar({
               className="mt-2 text-[13px] text-text-secondary"
               data-testid="sync-out-pending-deletes"
             >
-              カイポケから消す {pendingDeleteCount} 件（［カイポケへ送る］の窓で送ります）
+              {/* 「明日から先だけ」の見出しの下でも、消す件数は過ぎた日の分も数える (PO 12/6)。 */}
+              カイポケから消す {pendingDeleteCount}{' '}
+              件（過ぎた日の分も含みます。［カイポケへ送る］の窓で送ります）
             </p>
           ) : null}
 
@@ -1567,7 +1569,10 @@ export function SyncBar({
               <p className="mt-2 text-[13px] text-text-muted" data-testid="sync-out-empty">
                 {noSnapshot
                   ? 'カイポケの控えがまだありません。［確かめる］でカイポケを読んでください。'
-                  : '送るものはありません（カイポケと同じです）。'}
+                  : pendingDeleteCount > 0
+                    ? // 消す控えが残っているので「カイポケと同じ」とは言わない。
+                      '送る予定の変更はありません。'
+                    : '送るものはありません（カイポケと同じです）。'}
               </p>
             )
           ) : (

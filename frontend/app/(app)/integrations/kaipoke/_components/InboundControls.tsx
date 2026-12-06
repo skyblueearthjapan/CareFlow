@@ -549,6 +549,14 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
                   {`らく助で消したイベント ${eventsPlan.pendingKaipokeDeletes} 件は、カイポケから消す予定のため取り込みません（職員スケジュールの［カイポケへ送る］で消します）`}
                 </span>
               )}
+              {eventsPlan && (eventsPlan.kaipokeDeletesNotFound ?? 0) > 0 && (
+                <span
+                  className="block text-text-secondary"
+                  data-testid="confirm-event-deletes-not-found"
+                >
+                  {`カイポケから消す予定のイベント ${eventsPlan.kaipokeDeletesNotFound} 件は、カイポケに見当たりません（［カイポケへ送る］で送ると済みになります）`}
+                </span>
+              )}
               {eventsPlan && (eventsPlan.uncoveredDays?.length ?? 0) > 0 && (
                 <span
                   className="block font-medium text-warning-strong"

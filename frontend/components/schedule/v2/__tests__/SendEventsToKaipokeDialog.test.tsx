@@ -24,11 +24,19 @@ const { mockPreview, mockSend, mockWithdraw, monthSend } = vi.hoisted(() => ({
   mockPreview: vi.fn(),
   mockSend: vi.fn(),
   mockWithdraw: vi.fn(),
-  monthSend: { state: null as string | null },
+  monthSend: { state: null as string | null, month: '2026-12', asked: [] as (string | null)[] },
 }));
 
+// BE の active は聞いた月に限らず、いま動いている 1 回 (どの月でも 1 本だけ)。
 vi.mock('@/lib/queries/monthSend', () => ({
-  useMonthSend: () => ({ data: { active: monthSend.state ? { state: monthSend.state } : null } }),
+  useMonthSend: (month: string | null) => {
+    monthSend.asked.push(month);
+    return {
+      data: {
+        active: monthSend.state ? { state: monthSend.state, month: monthSend.month } : null,
+      },
+    };
+  },
 }));
 
 vi.mock('@/components/ui/sonner', () => ({
@@ -84,6 +92,8 @@ describe('SendEventsToKaipokeDialog — カイポケから消す', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     monthSend.state = null;
+    monthSend.month = '2026-12';
+    monthSend.asked = [];
   });
 
   it('1. 消す行は初めは選ばず、選ぶと deleteIds で送る', async () => {
@@ -212,6 +222,20 @@ describe('SendEventsToKaipokeDialog — カイポケから消す', () => {
     expect(screen.getByTestId('send-events-month-sending')).toHaveTextContent(
       '月の予定をまとめてカイポケへ送っています',
     );
+    fireEvent.click(screen.getByTestId('send-events-execute'));
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('8. 月をまたぐ週は、翌月をまとめて送っている間も送るボタンを押せない', async () => {
+    monthSend.state = 'running';
+    monthSend.month = '2027-01';
+    mockPreview.mockResolvedValue(previewWith([del(1)]));
+    render(<SendEventsToKaipokeDialog open onClose={vi.fn()} weekStartIso="2026-12-28" />);
+    const section = await screen.findByTestId('send-events-deletes');
+    fireEvent.click(within(section).getByRole('checkbox', { name: /朝会1/ }));
+    expect(monthSend.asked).toContain('2026-12');
+    expect(screen.getByTestId('send-events-execute')).toBeDisabled();
+    expect(screen.getByTestId('send-events-month-sending')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('send-events-execute'));
     expect(mockSend).not.toHaveBeenCalled();
   });
