@@ -20,6 +20,7 @@ import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 
 import { Card } from '@/components/ui/card';
+import { fmtWhen } from '@/lib/format/when';
 import { jobOp } from '@/lib/kaipokeOps';
 import { isAdminRole } from '@/lib/rbac';
 import { useDailySyncMonths, useDailySyncOffices } from '@/lib/queries/dailySync';
@@ -42,15 +43,6 @@ export function currentAndNextMonth(now: Date = new Date()): [string, string] {
   const base = jst.getUTCFullYear() * 12 + jst.getUTCMonth();
   const fmt = (idx: number) => `${Math.floor(idx / 12)}-${String((idx % 12) + 1).padStart(2, '0')}`;
   return [fmt(base), fmt(base + 1)];
-}
-
-function fmtWhen(iso: string | null | undefined): string | null {
-  if (!iso) return null;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return null;
-  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(
-    d.getMinutes(),
-  ).padStart(2, '0')}`;
 }
 
 /** 「スケジュールで見る」で開く週の日 ("YYYY-MM-DD")：いまの月は今日、ほかの月はその月の 1 日。 */
@@ -206,6 +198,7 @@ function UnsentText({
   if (!counts) return <span className="text-text-muted">まだ送っていない：数えています…</span>;
   const events = counts.unsent_events ?? 0;
   const total = counts.unsent + events;
+  // 月をまたぐ週は、この月の日の分だけを数える (帯の ⇧ は両方の月を数えるので「この月の分」と添える)。
   const weekTotal = (w: MonthStatusWeek) => (w.unsent ?? 0) + (w.unsent_events ?? 0);
   const weeks = counts.weeks.filter((w) => weekTotal(w) > 0);
   const unreadStarts = counts.unread_week_starts ?? [];
@@ -237,7 +230,13 @@ function UnsentText({
             )}
             {weeks.length > 0 && (
               <span className="ml-1 text-xs text-text-muted">
-                週ごと：{weeks.map((w) => `${weekLabel(w.week_start)} ${weekTotal(w)}`).join('・')}
+                週ごと：
+                {weeks
+                  .map(
+                    (w) =>
+                      `${weekLabel(w.week_start)} ${weekTotal(w)}${w.crosses_month ? '（この月の分）' : ''}`,
+                  )
+                  .join('・')}
               </span>
             )}
             {counts.blocked > 0 && (

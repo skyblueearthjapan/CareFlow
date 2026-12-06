@@ -861,7 +861,8 @@ describe('SyncBar — ⇧ の内訳と読んだ時刻 (renkei-month-status-fix)'
     const panel = await openOutPanel();
     const at = new Date(EMPTY_SUMMARY.snapshot.fetched_at);
     expect(within(panel).getByTestId('sync-out-snapshot-at')).toHaveTextContent(
-      `${at.getMonth() + 1}/${at.getDate()} ${at.getHours()}:${String(at.getMinutes()).padStart(2, '0')} に読んだこの週のカイポケと比べています`,
+      // 時は 2 桁 (連携の画面の「今月のようす」と同じ「12/1 09:12」)。
+      `${at.getMonth() + 1}/${at.getDate()} ${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')} に読んだこの週のカイポケと比べています`,
     );
   });
 });

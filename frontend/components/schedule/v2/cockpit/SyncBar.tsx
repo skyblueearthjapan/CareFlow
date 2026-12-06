@@ -44,6 +44,7 @@ import {
   useDailySyncBand,
 } from '@/components/daily-sync/DailySyncBar';
 import { ApiError } from '@/lib/api-client';
+import { fmtWhen } from '@/lib/format/when';
 import { buildMonthGroups, looksUnexpanded } from '@/lib/kaipoke/monthGroups';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
 import {
@@ -939,13 +940,7 @@ export function SyncBar({
   // すっかり過ぎた週は送るものが無いので、月をまたいでいても ? にしない (送れるのは明日から)。
   const outUnknown = monthCross && !crossRead && weekEndIso > todayIso;
   /** ⇧ の数を出すのに使った、この週のカイポケの写しを読んだ時刻。 */
-  const snapshotAt = summary?.snapshot?.fetched_at ? new Date(summary.snapshot.fetched_at) : null;
-  const snapshotReadAt =
-    snapshotAt && !Number.isNaN(snapshotAt.getTime())
-      ? `${snapshotAt.getMonth() + 1}/${snapshotAt.getDate()} ${snapshotAt.getHours()}:${String(
-          snapshotAt.getMinutes(),
-        ).padStart(2, '0')}`
-      : null;
+  const snapshotReadAt = fmtWhen(summary?.snapshot?.fetched_at);
   // 送っている間 (読む・数える・サービス内容を合わせる以外) は「送っています」と言う。
   const sending =
     busy != null &&

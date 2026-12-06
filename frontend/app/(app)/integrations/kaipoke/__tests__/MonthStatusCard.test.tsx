@@ -307,6 +307,40 @@ describe('今月のようす', () => {
     );
   });
 
+  it('月をまたぐ週は「この月の分」と添える (帯の ⇧ は両方の月を数えるため)', () => {
+    const week = (ws: string, crosses: boolean, unsent: number) => ({
+      week_start: ws,
+      date_from: ws,
+      date_to: ws,
+      crosses_month: crosses,
+      unsent,
+      unsent_events: 1,
+      blocked: 0,
+      past_diff: 0,
+      read_at: '2026-12-01T09:12:00',
+    });
+    state.monthStatus = {
+      months: [
+        {
+          month: '2026-12',
+          unsent: 5,
+          unsent_events: 2,
+          blocked: 0,
+          past_diff: 0,
+          unread_weeks: 0,
+          unread_week_starts: [],
+          read_at: '2026-12-01T09:12:00',
+          weeks: [week('2026-12-21', false, 2), week('2026-12-28', true, 3)],
+        },
+      ],
+      last_sent_at: null,
+    };
+    render(<MonthStatusCard />);
+    const unsent = screen.getAllByTestId('month-status-unsent')[0];
+    expect(unsent).toHaveTextContent('週ごと：12/21 の週 3・12/28 の週 4（この月の分）');
+    expect(unsent.textContent?.match(/この月の分/g)).toHaveLength(1);
+  });
+
   it('読んだ時刻のまとめ：読んでいない週は出さない', () => {
     const w = (ws: string, read_at: string | null) =>
       ({ week_start: ws, read_at }) as Parameters<typeof readTimesText>[0][number];
