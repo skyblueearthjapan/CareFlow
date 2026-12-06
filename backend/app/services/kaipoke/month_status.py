@@ -22,6 +22,7 @@ import time
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final
+from uuid import UUID
 
 from sqlalchemy import func, select
 
@@ -74,13 +75,16 @@ SEND_OPS: Final = ("apply", "events-outbound")
 
 async def last_sent_at(db: AsyncSession) -> datetime | None:
     """最後にカイポケへ予定を送り終えた時刻 (送り終えた送信だけ・無ければ None)。"""
+    # 試し (dry_run) の apply も op は "apply" なので除く (inbound.real_apply_record と同じ見方)。
     if db.get_bind().dialect.name == "postgresql":
         op = KaipokeJob.params["op"].astext
+        not_dry = func.coalesce(KaipokeJob.params["dry_run"].astext, "false") != "true"
     else:
         op = func.json_extract(KaipokeJob.params, "$.op")
+        not_dry = func.coalesce(func.json_extract(KaipokeJob.params, "$.dry_run"), 0) == 0
     job = await db.scalar(
         select(KaipokeJob)
-        .where(KaipokeJob.status == "completed", op.in_(SEND_OPS))
+        .where(KaipokeJob.status == "completed", op.in_(SEND_OPS), not_dry)
         .order_by(func.coalesce(KaipokeJob.completed_at, KaipokeJob.created_at).desc())
         .limit(1)
     )
@@ -89,11 +93,21 @@ async def last_sent_at(db: AsyncSession) -> datetime | None:
     return job.completed_at or job.created_at
 
 
-async def _count_events(db: AsyncSession, monday: date, month: str, today: date) -> int:
-    """その週の職員の予定のうち、まだ送っていない送れるもの (選んだ月の明日以降の日)。"""
+async def _count_events(
+    db: AsyncSession,
+    monday: date,
+    month: str,
+    today: date,
+    internal_map: dict[UUID, str],
+    staff_names: dict[UUID, str],
+) -> int:
+    """その週の職員の予定のうち、まだ送っていない送れるもの (選んだ月の明日以降の日)。
+
+    職員の対応表と名前は月で 1 度だけ読み、週ごとに使い回す (週の数だけ読み直さない)。
+    """
     from app.services.kaipoke.events_outbound import build_outbound_plan
 
-    plan = await build_outbound_plan(db, monday)
+    plan = await build_outbound_plan(db, monday, internal_map=internal_map, staff_names=staff_names)
     return sum(
         1
         for i in plan.items
@@ -189,6 +203,9 @@ async def month_status(db: AsyncSession, month: str, now: datetime | None = None
     if hit is not None and time.monotonic() - hit[0] < CACHE_SECONDS:
         return hit[1]
 
+    from app.services.kaipoke.events_outbound import load_staff_maps
+
+    internal_map, staff_names = await load_staff_maps(db)
     weeks: list[dict[str, Any]] = []
     unsent = blocked = past = events = 0
     unread_starts: list[str] = []
@@ -207,7 +224,7 @@ async def month_status(db: AsyncSession, month: str, now: datetime | None = None
             "read_at": None,
         }
         if hi > today:
-            e = await _count_events(db, monday, month, today)
+            e = await _count_events(db, monday, month, today, internal_map, staff_names)
             entry["unsent_events"] = e
             events += e
         if snap is None:

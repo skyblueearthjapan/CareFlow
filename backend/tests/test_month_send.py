@@ -832,12 +832,15 @@ async def test_month_status_last_sent_at_is_the_latest_finished_send(
 
     base = datetime(2026, 11, 20, 5, 59, tzinfo=UTC)
 
-    def _job(op: str, status_: str, minutes: int) -> KaipokeJob:
+    def _job(op: str, status_: str, minutes: int, *, dry_run: bool | None = None) -> KaipokeJob:
+        params: dict[str, object] = {"op": op}
+        if dry_run is not None:
+            params["dry_run"] = dry_run
         return KaipokeJob(
             job_type="push",
             status=status_,
             week_start=date(2026, 11, 16),
-            params={"op": op},
+            params=params,
             completed_at=base + timedelta(minutes=minutes),
         )
 
@@ -849,6 +852,8 @@ async def test_month_status_last_sent_at_is_the_latest_finished_send(
             _job("apply", "failed", 20),
             _job("smart-apply", "completed", 30),
             _job("diff-local", "completed", 40),
+            # 試し (dry_run) の apply は送っていないので進めない。
+            _job("apply", "completed", 50, dry_run=True),
         ]
     )
     await db.commit()
@@ -857,6 +862,56 @@ async def test_month_status_last_sent_at_is_the_latest_finished_send(
     if sent.tzinfo is None:
         sent = sent.replace(tzinfo=UTC)
     assert sent == base + timedelta(minutes=10)
+
+    # 本当に送った apply (dry_run=False) は進める。
+    db.add(_job("apply", "completed", 60, dry_run=False))
+    await db.commit()
+    res = await client.get(f"{BASE}/month-status", params=[("month", month)], headers=_bearer(user))
+    sent = datetime.fromisoformat(res.json()["last_sent_at"])
+    if sent.tzinfo is None:
+        sent = sent.replace(tzinfo=UTC)
+    assert sent == base + timedelta(minutes=60)
+
+
+@pytest.mark.asyncio
+async def test_month_status_reads_staff_maps_once_and_counts_like_each_week(
+    db, monkeypatch
+) -> None:
+    """職員の対応表は月で 1 度だけ読み、数は週ごとに組んだときと変わらない。"""
+    from app.services.kaipoke import events_outbound as eo
+
+    mst.clear_cache()
+    month = _next_month()
+    first = date.fromisoformat(f"{month}-01")
+    monday = first + timedelta(days=(7 - first.weekday()) % 7)
+    await _seed_events(db, monday)
+    await _seed_events(db, monday + timedelta(days=7))
+
+    # 週ごとに読み直したときの数 (前の作り) を先に出しておく。
+    _, last = mst.month_bounds(month)
+    today = mst.jst_today()
+    expected = 0
+    for mon in mst._mondays(month):
+        plan = await eo.build_outbound_plan(db, mon)
+        expected += sum(
+            1
+            for i in plan.items
+            if i.sendable and mst._ym(i.target_date) == month and i.target_date > today
+        )
+
+    calls = 0
+    real = eo.build_staff_internal_map
+
+    async def _counting(session):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        calls += 1
+        return await real(session)
+
+    monkeypatch.setattr(eo, "build_staff_internal_map", _counting)
+    got = await mst.month_status(db, month)
+    assert calls == 1
+    assert got["unsent_events"] == expected == 2
+    assert sum(w["unsent_events"] for w in got["weeks"]) == expected
 
 
 # --- 既定の 1 歩 (今の口の関数をそのまま呼ぶ) ---------------------------------------------
