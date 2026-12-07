@@ -782,7 +782,7 @@ export function useSendEventsOutbound() {
   const qc = useQueryClient();
 
   return useMutation<
-    EventsOutboundStatus,
+    EventsOutboundStatus & { deleteSkippedRunning?: number },
     Error,
     { weekStart: string; eventIds?: string[]; deleteIds?: string[] }
   >({
@@ -815,7 +815,10 @@ export function useSendEventsOutbound() {
           }
           continue;
         }
-        if (st.status === 'completed') return st;
+        // 起動のときに、送っている途中で送らなかった控えの件数を結果に添える。
+        if (st.status === 'completed') {
+          return { ...st, deleteSkippedRunning: start.deleteSkippedRunning ?? 0 };
+        }
         if (st.status === 'failed') {
           throw new Error(st.error || 'カイポケへの送信に失敗しました');
         }

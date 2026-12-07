@@ -613,6 +613,8 @@ export const EventsOutboundStartSchema = z.object({
   status: z.literal('running').default('running'),
   count: z.number().int(),
   deleteCount: z.number().int().default(0),
+  /** 選んだ控えのうち、送っている途中のため今回は送らなかった件数 (古い BE は返さない)。 */
+  deleteSkippedRunning: z.number().int().optional(),
 });
 export type EventsOutboundStart = z.infer<typeof EventsOutboundStartSchema>;
 

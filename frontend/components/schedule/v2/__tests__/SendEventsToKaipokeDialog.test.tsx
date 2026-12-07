@@ -9,6 +9,7 @@
  *   5. 取りやめると行が消え、取りやめの API を呼ぶ (ボタンの読み上げ名は行ごと)
  *   6. 結果: 消せた・返りが無い (まだ消せていない) を言い分ける
  *   7. 月をまとめて送っている間は送るボタンを押せない
+ *   9. 送っている途中のため送らなかった控えがあれば、送った後に件数と「もう一度」を出す
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
@@ -238,5 +239,42 @@ describe('SendEventsToKaipokeDialog — カイポケから消す', () => {
     expect(screen.getByTestId('send-events-month-sending')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('send-events-execute'));
     expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('9. 送っている途中で送らなかった控えの件数を、送った後に出す', async () => {
+    mockPreview.mockResolvedValue(previewWith([del(1), del(2)]));
+    mockSend.mockResolvedValue({
+      status: 'completed',
+      summary: { promoted: 0, deduped: 0, failed: 0, deleted: 1, delete_not_returned: 0 },
+      results: [],
+      deleteResults: [{ deleteId: del(2).deleteId, outcome: 'deleted', reason: 'deleted' }],
+      deleteSkippedRunning: 1,
+    });
+    renderDialog();
+    const section = await screen.findByTestId('send-events-deletes');
+    fireEvent.click(within(section).getByRole('checkbox', { name: /朝会1/ }));
+    fireEvent.click(within(section).getByRole('checkbox', { name: /朝会2/ }));
+    fireEvent.click(screen.getByTestId('send-events-execute'));
+    const note = await screen.findByTestId('send-events-delete-skipped-running');
+    expect(note).toHaveTextContent(
+      '消す予定 1 件は送っている途中のため、今回は送りませんでした。終わってから、もう一度送ってください。',
+    );
+  });
+
+  it('9b. 送らなかった控えが無ければ、その一言は出さない', async () => {
+    mockPreview.mockResolvedValue(previewWith([del(1)]));
+    mockSend.mockResolvedValue({
+      status: 'completed',
+      summary: { promoted: 0, deduped: 0, failed: 0, deleted: 1, delete_not_returned: 0 },
+      results: [],
+      deleteResults: [{ deleteId: del(1).deleteId, outcome: 'deleted', reason: 'deleted' }],
+      deleteSkippedRunning: 0,
+    });
+    renderDialog();
+    const section = await screen.findByTestId('send-events-deletes');
+    fireEvent.click(within(section).getByRole('checkbox', { name: /朝会1/ }));
+    fireEvent.click(screen.getByTestId('send-events-execute'));
+    await screen.findByTestId('send-events-delete-results');
+    expect(screen.queryByTestId('send-events-delete-skipped-running')).toBeNull();
   });
 });

@@ -83,7 +83,9 @@ export function SendEventsToKaipokeDialog({
   // 消す行は人が選ぶ (初めは選ばない・PO 12/6 Q5)。
   const [checkedDeletes, setCheckedDeletes] = React.useState<Set<string>>(new Set());
   const [maxDeletes, setMaxDeletes] = React.useState(3);
-  const [done, setDone] = React.useState<EventsOutboundStatus | null>(null);
+  const [done, setDone] = React.useState<
+    (EventsOutboundStatus & { deleteSkippedRunning?: number }) | null
+  >(null);
   // 連携の画面で月をまとめて送っている間は送らせない (BE も 409)。聞くのは窓を開いている間だけ。
   // active は聞いた月に限らず「いま動いている 1 回」(どの月でも 1 本だけ・BE の active_run) なので、
   // 月をまたぐ週でも週の初めの月で聞けば翌月の分も見える。月は比べない。
@@ -191,6 +193,7 @@ export function SendEventsToKaipokeDialog({
   const summary = (done?.summary ?? null) as Record<string, number> | null;
   const deleteById = new Map(deletes.map((d) => [d.deleteId, d]));
   const deleteResults = done?.deleteResults ?? [];
+  const deleteSkippedRunning = done?.deleteSkippedRunning ?? 0;
 
   return (
     <Dialog
@@ -410,6 +413,16 @@ export function SendEventsToKaipokeDialog({
             {deleteResults.some((r) => r.outcome !== 'deleted' && r.outcome !== 'already_gone') && (
               <p className="text-xs text-text-muted">
                 消せなかったイベントは、次に「カイポケへ送る」を開いたときにまた出ます。
+              </p>
+            )}
+            {deleteSkippedRunning > 0 && (
+              <p
+                className="text-xs text-warning-strong"
+                role="status"
+                data-testid="send-events-delete-skipped-running"
+              >
+                消す予定 {deleteSkippedRunning}{' '}
+                件は送っている途中のため、今回は送りませんでした。終わってから、もう一度送ってください。
               </p>
             )}
           </div>
