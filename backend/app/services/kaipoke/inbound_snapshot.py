@@ -359,7 +359,11 @@ async def restore_snapshot(
     new_visits: list[Visit] = []
     for vdata in snap.payload.get("visits") or []:
         v = _visit_from_payload(vdata)
-        v.note = f"{v.note}\n{stamp}" if v.note else stamp
+        lines = [line for line in (v.note or "").splitlines() if line.strip()]
+        if not lines:
+            v.note = stamp
+        elif lines[-1] != stamp:  # 同じ日に戻し直しても同じ行を重ねない。
+            v.note = f"{v.note}\n{stamp}"
         db.add(v)
         new_visits.append(v)
     await db.flush()

@@ -221,6 +221,41 @@ async def test_restore_blocked_by_checkin(db) -> None:
         await restore_snapshot(db, snap, now=datetime.now(UTC))
 
 
+async def _restored_notes(db, snap: InboundSnapshot) -> dict[date, str | None]:
+    await restore_snapshot(db, snap, now=datetime(2026, 7, 7, 3, 0, tzinfo=UTC))  # JST 7/7
+    await db.commit()
+    return {v.visit_date: v.note for v in await _active_week_visits(db)}
+
+
+@pytest.mark.asyncio
+async def test_restore_stamp_is_not_repeated(db) -> None:
+    """保存した note の最後がもう同じ「取り込み前に戻す m/d」なら、その行を重ねない。"""
+    seeded = await _seed_week(db)
+    seeded["v1"].note = "メモ\n取り込み前に戻す 7/7"
+    await db.commit()
+    snap = await snapshot_week(db, WEEK_START, kind="replace", user_id=None)
+    await db.commit()
+
+    notes = await _restored_notes(db, snap)
+    assert notes[TUE] == "メモ\n取り込み前に戻す 7/7"
+    assert notes[WED] == "取り込み前に戻す 7/7"
+
+
+@pytest.mark.asyncio
+async def test_restore_copy_week_snapshot_says_copy(db) -> None:
+    """週のコピーの保存から戻すと「コピー前に戻す m/d」の行を足す (同じ行は重ねない)。"""
+    seeded = await _seed_week(db)
+    seeded["v1"].note = "メモ"
+    seeded["v2"].note = "コピー前に戻す 7/7"
+    await db.commit()
+    snap = await snapshot_week(db, WEEK_START, kind="copy_week", user_id=None)
+    await db.commit()
+
+    notes = await _restored_notes(db, snap)
+    assert notes[TUE] == "メモ\nコピー前に戻す 7/7"
+    assert notes[WED] == "コピー前に戻す 7/7"
+
+
 # ---------------------------------------------------------------------------
 # 3) 剪定 (直近 5 世代)
 # ---------------------------------------------------------------------------

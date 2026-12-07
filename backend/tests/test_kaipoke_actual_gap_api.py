@@ -1291,6 +1291,50 @@ async def test_restore_snapshot_is_not_reapplied(client, db, stub) -> None:
     assert body["reappliedCount"] == 0
     assert [g["visitId"] for g in body["gaps"]] == [str(restored_id)]
     assert await _visit_times(db, restored_id) == (time(16, 35), time(17, 10))
+    # 人が戻したものと同じく、/check が actual の答えを外す
+    assert await _choices(db) == []
+
+
+@pytest.mark.asyncio
+async def test_choice_updated_after_read_is_not_forgotten(db, stub) -> None:
+    """人が戻したずれの答えを外すとき、読んだ後に覚え直した答え (updated_at が新しい) は残す。"""
+    from app.services.kaipoke.actual_gap_io import list_week_gaps
+
+    seeded = await _seed(db)
+    admin = await _make_admin(db)
+    admin_id = admin.id
+    stub.by_month["2026-12"] = _actual_csv()
+    await _answer(db, stub, seeded, admin_id, "actual")
+    await _undo(db, admin_id)
+    # 読んだ後に［実績に合わせる］で覚え直した (別の要求) のと同じ: updated_at が読んだ時刻より後
+    (c,) = await _choices(db)
+    c.updated_at = datetime.now(UTC) + timedelta(minutes=5)
+    await db.commit()
+
+    out = await list_week_gaps(db, WEEK, TODAY, forget_human_reverted=True)
+    await db.commit()
+    assert [g.visit_id for g in out.result.gaps] == [seeded["visit_id"]]
+    assert [c.choice for c in await _choices(db)] == ["actual"]
+
+
+@pytest.mark.asyncio
+async def test_note_line_added_after_import_is_asked_again(client, db, stub) -> None:
+    """取り込みの刻印の後に人が note へ行を足すと、人が戻したものとして合わせ直さず聞く (意図どおり)。"""
+    seeded = await _seed(db)
+    admin = await _make_admin(db)
+    admin_id = admin.id
+    stub.by_month["2026-12"] = _actual_csv()
+    await _answer(db, stub, seeded, admin_id, "actual")
+    await _reimport_in_place(db, seeded)
+    v = await db.scalar(select(Visit).where(Visit.id == seeded["visit_id"]))
+    v.note = f"{v.note}\n鍵はポストの中"
+    await db.commit()
+
+    body = await _check(client, admin)
+    assert body["reappliedCount"] == 0
+    assert [g["visitId"] for g in body["gaps"]] == [str(seeded["visit_id"])]
+    assert await _visit_times(db, seeded["visit_id"]) == (time(16, 35), time(17, 10))
+    assert await _choices(db) == []
 
 
 @pytest.mark.asyncio

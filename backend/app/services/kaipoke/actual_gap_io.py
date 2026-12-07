@@ -24,7 +24,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select
 
 from app.models.kaipoke_actual_gap_choice import (
     CHOICE_ACTUAL,
@@ -292,12 +292,6 @@ async def _choice_rows(db: AsyncSession, days: set[date]) -> dict[GapKey, Kaipok
     return {_choice_key(c): c for c in rows}
 
 
-async def load_choices(db: AsyncSession, week_start: date) -> dict[GapKey, str]:
-    """週の日の答え (目印 → ``actual`` / ``plan``)。"""
-    rows = await _choice_rows(db, {week_start + timedelta(days=i) for i in range(7)})
-    return {k: c.choice for k, c in rows.items()}
-
-
 async def record_choices(
     db: AsyncSession, gaps: list[ActualGap], choice: str, user_id: uuid.UUID
 ) -> None:
@@ -375,7 +369,9 @@ async def list_week_gaps(
     訪問を刻印付きで作り直したとき、人が戻したものを自動で合わせ直してしまうため。
     """
     result = await compute_week_gaps(db, week_start, today, months)
-    choices = await load_choices(db, week_start)
+    read_at = datetime.now(UTC)
+    choice_rows = await _choice_rows(db, {week_start + timedelta(days=i) for i in range(7)})
+    choices = {k: c.choice for k, c in choice_rows.items()}
     out = WeekGaps(result=result)
     answered_actual = [g for g in result.gaps if choices.get(gap_key(g)) == CHOICE_ACTUAL]
     notes: dict[uuid.UUID, str | None] = {}
@@ -403,12 +399,17 @@ async def list_week_gaps(
             ask.append(g)
     result.gaps = ask
     if forget_human_reverted and human_reverted:
-        rows = await _choice_rows(db, {g.visit_date for g in human_reverted})
-        for g in human_reverted:
-            row = rows.pop(gap_key(g), None)
-            if row is not None:
-                await db.delete(row)
-        await db.flush()
+        # 1 文で消す: 同時の /check が同じ行を消しても StaleDataError にならず、
+        # 読んだ後に［実績に合わせる］で覚え直した答え (updated_at が新しい) は残る。
+        await db.execute(
+            delete(KaipokeActualGapChoice)
+            .where(
+                KaipokeActualGapChoice.id.in_([choice_rows[gap_key(g)].id for g in human_reverted]),
+                KaipokeActualGapChoice.choice == CHOICE_ACTUAL,
+                KaipokeActualGapChoice.updated_at <= read_at,
+            )
+            .execution_options(synchronize_session="fetch")
+        )
     out.checked_in_answered = [
         g for g in result.checked_in_gaps if choices.get(gap_key(g)) == CHOICE_ACTUAL
     ]
