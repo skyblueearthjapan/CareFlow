@@ -241,7 +241,9 @@ describe('SendEventsToKaipokeDialog — カイポケから消す', () => {
     expect(mockSend).not.toHaveBeenCalled();
   });
 
-  it('9. 送っている途中で送らなかった控えの件数を、送った後に出す', async () => {
+  // 件数は backend の返り (deleteSkippedRunning) から出す。画面では送っている途中の控えを
+  // 選べないため、この画面を開いた後に別の画面が送り始めたときだけ起きる。
+  it('9. 送っている途中で送らなかった控えの件数 (backend の返り) を、送った後に出す', async () => {
     mockPreview.mockResolvedValue(previewWith([del(1), del(2)]));
     mockSend.mockResolvedValue({
       status: 'completed',

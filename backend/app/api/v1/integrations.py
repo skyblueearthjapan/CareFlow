@@ -125,6 +125,9 @@ from app.utils.db import try_advisory_xact_lock
 
 logger = logging.getLogger(__name__)
 
+# 守った片づけのタスクを終わるまで持っておく (参照が無いと途中で回収されることがある)。
+_BACKGROUND_CLEANUPS: set[asyncio.Task[Any]] = set()
+
 #: ``inactive_patient`` の印を付ける action (Phase 3 §3-5)。
 #: add = 復活させてはいけない行 / delete = カイポケに残った残骸 = 削除候補。
 INACTIVE_FLAGGED_ACTIONS: frozenset[str] = frozenset({"add", "delete"})
@@ -5101,11 +5104,20 @@ async def events_outbound_apply_start(
         # 取り消しが重なると、守った片づけが動いている間に依存の後始末がリクエストの
         # セッションを閉じる — 片づけは自前のセッションで、ジョブを番号で取り直して行う。
         job_id = job.id
+        cleanup = asyncio.ensure_future(
+            _fail_outbound_job_in_new_session(
+                job_id, "RPA の呼び出しが途中で止まりました。結果を確かめてください"
+            )
+        )
+        # 待つ側が取り消されても片づけが途中で回収されないよう、終わるまで参照を持つ。
+        _BACKGROUND_CLEANUPS.add(cleanup)
+        cleanup.add_done_callback(_BACKGROUND_CLEANUPS.discard)
         try:
-            await asyncio.shield(
-                _fail_outbound_job_in_new_session(
-                    job_id, "RPA の呼び出しが途中で止まりました。結果を確かめてください"
-                )
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            logger.warning(
+                "events-outbound: 取り消しが重なりました。止まったジョブの片づけは裏で続けています job=%s",
+                job_id,
             )
         except BaseException:
             logger.exception("events-outbound: 止まったジョブの片づけに失敗しました job=%s", job_id)
