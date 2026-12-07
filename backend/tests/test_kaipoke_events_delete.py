@@ -931,6 +931,7 @@ async def test_background_cleanup_failure_is_logged(caplog) -> None:
         return None
 
     failed = asyncio.ensure_future(fail())
+    failed.set_name("events-outbound-cleanup job=J1")
     done = asyncio.ensure_future(ok())
     for task in (failed, done):
         integrations_module._BACKGROUND_CLEANUPS.add(task)
@@ -943,6 +944,29 @@ async def test_background_cleanup_failure_is_logged(caplog) -> None:
     errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert len(errors) == 1
     assert "片づけに失敗" in errors[0].getMessage()
+    assert "job=J1" in errors[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_background_cleanup_cancel_is_logged(caplog) -> None:
+    """守った片づけ自体が取り消されたら、裏で続いているとは言わず、取り消されたと記録する。"""
+    import asyncio
+    import logging
+
+    async def slow() -> None:
+        await asyncio.sleep(10)
+
+    task = asyncio.ensure_future(slow())
+    task.set_name("events-outbound-cleanup job=J2")
+    integrations_module._BACKGROUND_CLEANUPS.add(task)
+    task.add_done_callback(integrations_module._finish_background_cleanup)
+    with caplog.at_level(logging.WARNING, logger=integrations_module.logger.name):
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.sleep(0)
+    assert task not in integrations_module._BACKGROUND_CLEANUPS
+    msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("取り消されました" in m and "job=J2" in m for m in msgs)
 
 
 # ---------------------------------------------------------------------------

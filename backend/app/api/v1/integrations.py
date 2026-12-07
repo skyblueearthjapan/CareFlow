@@ -5107,8 +5107,9 @@ async def events_outbound_apply_start(
         cleanup = asyncio.ensure_future(
             _fail_outbound_job_in_new_session(
                 job_id, "RPA の呼び出しが途中で止まりました。結果を確かめてください"
-            )
+            ),
         )
+        cleanup.set_name(f"events-outbound-cleanup job={job_id}")
         # 待つ側が取り消されても片づけが途中で回収されないよう、終わるまで参照を持つ。
         _BACKGROUND_CLEANUPS.add(cleanup)
         cleanup.add_done_callback(_finish_background_cleanup)
@@ -5146,11 +5147,16 @@ def _finish_background_cleanup(task: asyncio.Task[Any]) -> None:
     """
     _BACKGROUND_CLEANUPS.discard(task)
     if task.cancelled():
+        logger.warning(
+            "events-outbound: 止まったジョブの片づけが取り消されました (ジョブが running のまま残るかもしれません) %s",
+            task.get_name(),
+        )
         return
     exc = task.exception()
     if exc is not None:
         logger.error(
-            "events-outbound: 止まったジョブの片づけに失敗しました",
+            "events-outbound: 止まったジョブの片づけに失敗しました %s",
+            task.get_name(),
             exc_info=(type(exc), exc, exc.__traceback__),
         )
 
