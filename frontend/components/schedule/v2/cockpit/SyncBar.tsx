@@ -129,10 +129,11 @@ const OUT_NOTE: Record<DiffAction, string> = {
 const RPA_UNSUPPORTED_NOTE =
   '准看護師／一般の登録は、らく助からはまだ送れません。カイポケで直接登録してください';
 
-/** 連携の画面の場所 (帯から飛ぶ先)。 */
-const RENKEI_TROUBLE_HREF = '/integrations/kaipoke#trouble';
-const RENKEI_PREP_SEND_HREF = '/integrations/kaipoke#prep-step-2';
-const RENKEI_SYSTEM_HREF = '/integrations/kaipoke#system';
+/** 連携の画面の場所 (帯から飛ぶ先)。どれも新しい画面にだけある欄なので、`?view=new` でその回だけ
+ *  新しい画面を開く (既定は前の画面・renkei-old-screen-default-design-2026-12-07 §3-3)。 */
+const RENKEI_TROUBLE_HREF = '/integrations/kaipoke?view=new#trouble';
+const RENKEI_PREP_SEND_HREF = '/integrations/kaipoke?view=new#prep-step-2';
+const RENKEI_SYSTEM_HREF = '/integrations/kaipoke?view=new#system';
 
 /**
  * 担当なしの行に付ける理由 (2026-09-03 の事故)。カイポケのスケジュール表CSVは

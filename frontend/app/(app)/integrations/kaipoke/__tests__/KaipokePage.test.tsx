@@ -69,6 +69,14 @@ vi.mock('../_components/TroubleTools', () => ({
 vi.mock('../../_components/KaipokeJobsList', () => ({
   KaipokeJobsList: () => <div data-testid="recent-records" />,
 }));
+// 前の画面 (既定) の中身は LegacyKaipokePage.test.tsx で縛る。ここでは切り替えだけ見る。
+vi.mock('../_legacy/LegacyKaipokePage', () => ({
+  LegacyKaipokePage: ({ onUseNew }: { onUseNew: () => void }) => (
+    <button type="button" data-testid="legacy-stub" onClick={onUseNew}>
+      新しい画面を試す
+    </button>
+  ),
+}));
 vi.mock('../_components/IntegrationSettingsMenu', () => ({
   IntegrationSettingsMenu: () => <button type="button">設定</button>,
 }));
@@ -114,7 +122,40 @@ beforeEach(() => {
   state.monthSend = undefined;
   state.stopMonthSend.mockReset();
   window.history.replaceState(null, '', '/integrations/kaipoke');
+  // 12/7 から既定は前の画面。この試験は新しい画面を見るので、覚えた値を new にしておく。
+  window.localStorage.setItem('rakusuke.kaipoke.view', 'new');
   Element.prototype.scrollIntoView = vi.fn();
+});
+
+describe('前の画面と新しい画面の切り替え (renkei-old-screen-default §3-2)', () => {
+  it('何も覚えていなければ前の画面。［新しい画面を試す］で新しい画面になり、覚える', () => {
+    window.localStorage.removeItem('rakusuke.kaipoke.view');
+    render(<KaipokeIntegrationPage />);
+    expect(screen.queryByTestId('month-prep')).toBeNull();
+    fireEvent.click(screen.getByTestId('legacy-stub'));
+    expect(screen.getByTestId('month-prep')).toBeInTheDocument();
+    expect(window.localStorage.getItem('rakusuke.kaipoke.view')).toBe('new');
+  });
+
+  it('［前の画面に戻す］で前の画面になり、覚える', () => {
+    render(<KaipokeIntegrationPage />);
+    fireEvent.click(screen.getByRole('button', { name: '前の画面に戻す' }));
+    expect(screen.getByTestId('legacy-stub')).toBeInTheDocument();
+    expect(screen.queryByTestId('month-prep')).toBeNull();
+    expect(window.localStorage.getItem('rakusuke.kaipoke.view')).toBe('old');
+  });
+
+  it('?view=new はその回だけ新しい画面で開き、覚えた値 (前の画面) は変えない', () => {
+    window.localStorage.setItem('rakusuke.kaipoke.view', 'old');
+    window.history.replaceState(null, '', '/integrations/kaipoke?view=new#trouble');
+    render(<KaipokeIntegrationPage />);
+    expect(screen.getByTestId('month-prep')).toBeInTheDocument();
+    expect(within(screen.getByTestId('fold-trouble')).getAllByRole('button')[0]!).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(window.localStorage.getItem('rakusuke.kaipoke.view')).toBe('old');
+  });
 });
 
 describe('#印で開く・月をまとめて送る間の 1 行', () => {

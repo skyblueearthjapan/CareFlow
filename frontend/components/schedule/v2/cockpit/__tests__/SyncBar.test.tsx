@@ -1436,7 +1436,7 @@ describe('SyncBar — 1 行の帯 (連携の段階 3 §16)', () => {
     // 入れ替えて取り込むは帯に置かず、連携の［困ったとき］へ案内する。
     expect(screen.getByTestId('sync-in-trouble-link')).toHaveAttribute(
       'href',
-      '/integrations/kaipoke#trouble',
+      '/integrations/kaipoke?view=new#trouble',
     );
     expect(screen.getByTestId('sync-in-trouble-link')).toHaveTextContent(
       '入れ替えて取り込むは連携の［困ったとき］へ',
@@ -1528,7 +1528,7 @@ describe('SyncBar — 1 行の帯 (連携の段階 3 §16)', () => {
     expect(screen.getByTestId('sync-master-button')).toHaveTextContent('名簿を確かめる（約 1 分）');
     expect(screen.getByTestId('sync-more-system-link')).toHaveAttribute(
       'href',
-      '/integrations/kaipoke#system',
+      '/integrations/kaipoke?view=new#system',
     );
     // 帯の中の言葉: 「修正」「突合」「差分」「同期確認」は出さない。
     expect(screen.getByTestId('sync-bar').textContent).not.toMatch(/修正|突合|差分|同期確認/);
@@ -1583,7 +1583,7 @@ describe('SyncBar — 月をまたぐ週の ⇧ (段階 3 §16-3)', () => {
     expect(cross).toHaveTextContent(`この週は ${n1} 月と ${n2} 月にまたがります`);
     expect(screen.getByTestId('sync-out-cross-renkei-link')).toHaveAttribute(
       'href',
-      '/integrations/kaipoke#prep-step-2',
+      '/integrations/kaipoke?view=new#prep-step-2',
     );
   });
 

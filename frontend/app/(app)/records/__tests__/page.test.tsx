@@ -71,6 +71,11 @@ vi.mock('@/lib/queries/visit-recordings', async (importOriginal) => {
   });
 });
 
+// 月の実績タブ（管理者だけ）: 中身は monthlyActual.test.tsx で縛る。ここでは出し分けだけ見る。
+vi.mock('../_components/monthly-actual/MonthlyActualTab', () => ({
+  MonthlyActualTab: () => <div data-testid="monthly-actual-tab" />,
+}));
+
 // 実績を送るタブ（今日の同期の旗が ON の拠点があるときだけ）: ここでは出し分けだけ見る。
 vi.mock('../_components/actual-send/ActualSendTab', () => ({
   ActualSendTab: () => <div data-testid="actual-send-tab" />,
@@ -516,18 +521,13 @@ describe('RecordsPage — 実績を送るタブ（今日の同期）', () => {
 });
 
 describe('RecordsPage — 月の実績タブ（管理者だけ）', () => {
-  it('管理者には「月の実績」のタブが出て、?tab=monthly で開く・中身は連携の画面の「月の締め」への案内だけ', () => {
+  it('管理者には「月の実績」のタブが出て、?tab=monthly で開く・中身は前のとおりこのタブで使う (12/7)', () => {
     mockSearchParams.value = new Map([['tab', 'monthly']]);
     render(<RecordsPage />);
     expect(screen.getByRole('tab', { name: '月の実績' })).toHaveAttribute('aria-selected', 'true');
-    // 月の実績の流れは連携の画面へ移した (12/5)。ここでは描かない。
-    expect(screen.queryByTestId('monthly-actual-tab')).not.toBeInTheDocument();
-    const note = screen.getByTestId('monthly-moved-note');
-    expect(note).toHaveTextContent('カイポケ連携の『月の締め』で行います');
-    expect(screen.getByRole('link', { name: /カイポケ連携の『月の締め』を開く/ })).toHaveAttribute(
-      'href',
-      '/integrations/kaipoke#month-close',
-    );
+    expect(screen.getByTestId('monthly-actual-tab')).toBeInTheDocument();
+    // 12/5〜12/7 に出していた連携の画面への案内は外した。
+    expect(screen.queryByTestId('monthly-moved-note')).not.toBeInTheDocument();
   });
 
   it('管理者以外にはタブを出さず、?tab=monthly でも打刻履歴を開く', () => {
@@ -535,7 +535,7 @@ describe('RecordsPage — 月の実績タブ（管理者だけ）', () => {
     mockSearchParams.value = new Map([['tab', 'monthly']]);
     render(<RecordsPage />);
     expect(screen.queryByRole('tab', { name: '月の実績' })).not.toBeInTheDocument();
-    expect(screen.queryByTestId('monthly-moved-note')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('monthly-actual-tab')).not.toBeInTheDocument();
     expect(screen.getByRole('tab', { name: '打刻履歴' })).toHaveAttribute('aria-selected', 'true');
   });
 

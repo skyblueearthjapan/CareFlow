@@ -28,7 +28,7 @@ const PAGE = 20;
 /** 記録の下に出す、うまくいかなかった行の数 (残りは［詳しく］で見る)。 */
 const PROBLEM_ROWS = 3;
 
-const STATUS_TEXT: Record<string, string> = {
+export const STATUS_TEXT: Record<string, string> = {
   completed: '済み',
   failed: '失敗',
   running: '動いています',
@@ -188,7 +188,7 @@ export function detailWhatText(d: Record<string, unknown>): string {
 }
 
 /** 明細 1 行の理由。英字の混ざる理由は出さない。 */
-function detailReasonText(d: Record<string, unknown>, o: ItemProblem): string {
+export function detailReasonText(d: Record<string, unknown>, o: ItemProblem): string {
   const label = typeof d.reason_label === 'string' ? d.reason_label : '';
   if (label && !/[A-Za-z]/.test(label)) return label;
   return o === 'unknown'

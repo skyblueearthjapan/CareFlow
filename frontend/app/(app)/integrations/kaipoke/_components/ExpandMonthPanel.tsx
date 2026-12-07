@@ -12,6 +12,8 @@
  *   月全体をもう一度展開する道は出さない。
  * - variant="trouble"：「困ったとき」の［1 名だけもう一度展開する］。月をここで選び、1 名ずつの上書きと、
  *   月全体をもう一度展開する道を出す。まだ展開していない月の展開ボタンは出さない。
+ * - variant="legacy"：前の画面 (_legacy) の「① 展開」。月をここで選び、まだの月は展開し、展開済みの月は
+ *   月全体をもう一度展開する道と 1 名ずつの上書きを出す (12/5 より前と同じ・renkei-old-screen-default §3-1)。
  * 月全体の展開の確かめでは、月の名前に印を付けるまで押せない。
  */
 import { useState } from 'react';
@@ -52,7 +54,7 @@ export function ExpandMonthPanel({
   credentialsConfigured: boolean;
   /** 渡すと、その月に決める (月を選ぶ欄を出さない)。 */
   month?: string;
-  variant?: 'step' | 'trouble';
+  variant?: 'step' | 'trouble' | 'legacy';
 }) {
   const months = expandableMonths();
   const [pickedMonth, setMonth] = useState<string>(months[0] as string);
@@ -136,7 +138,7 @@ export function ExpandMonthPanel({
               ✓ 展開済み
               {data.expandedAt ? `（${fmtWhen(data.expandedAt) ?? ''}）` : ''}
             </span>
-            {variant === 'trouble' && (
+            {variant !== 'step' && (
               <button
                 type="button"
                 onClick={() => openConfirm({ kind: 'month', again: true })}
@@ -147,7 +149,7 @@ export function ExpandMonthPanel({
               </button>
             )}
           </>
-        ) : variant === 'step' ? (
+        ) : variant !== 'trouble' ? (
           <>
             <Button
               size="sm"

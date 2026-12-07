@@ -5,8 +5,8 @@
  * （PO 決定 2026-09-30・`docs/plans/visit-history-design-2026-09-30.md` §4）＋
  * 管理者だけの「月の実績」（2026-11-01・`kaipoke-actual-write-design-2026-11-01.md` §5-3）。
  * 「月の実績」は管理者以外にはタブ自体を出さない（`?tab=monthly` で開いても打刻履歴になる）。
- * 12/5 から、月の実績を合わせる作業はカイポケ連携の画面の「月の締め：実績を合わせる」で行う
- * （renkei-page-redesign §3-4-2）。このタブは、そこへの案内とリンクだけを出す。
+ * 12/7 から、このタブの中身を前のとおりに戻した（renkei-old-screen-default-design-2026-12-07 §5）。
+ * カイポケ連携の新しい画面の「月の締め」も同じ部品（MonthlyActualTab）を使う。
  *
  * タブは `?tab=history|voice|monthly`。既定は打刻履歴だが、`?patient=` / `?staff=` / `?visit=`
  * の付いた既存の導線（患者詳細・スタッフ詳細の「すべて見る」、モニターの
@@ -23,7 +23,6 @@
  * BE が `staff_id` を強制するため（FE では出し分けない）。
  */
 
-import Link from 'next/link';
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useSession } from 'next-auth/react';
@@ -55,6 +54,7 @@ import {
   type RecordsFilterState,
 } from './_components/RecordsFilterBar';
 import { ActualSendTab } from './_components/actual-send/ActualSendTab';
+import { MonthlyActualTab } from './_components/monthly-actual/MonthlyActualTab';
 import { VisitHistoryTab } from './_components/VisitHistoryTab';
 
 /** 1 ページの件数（設計 §11-2）。 */
@@ -89,7 +89,8 @@ const RECORDS_TABS: ReadonlyArray<{
     key: 'monthly',
     label: '月の実績',
     icon: CalendarCheck,
-    subtitle: '終わった月の実績をカイポケに合わせる作業は、カイポケ連携の画面で行います。',
+    subtitle:
+      'らく助の QR の実績とカイポケの実績を月ごとに突き合わせ、差がある行をカイポケへ送ります。',
     adminOnly: true,
   },
   {
@@ -211,7 +212,7 @@ function RecordsPageInner() {
             {t.key === 'history' ? (
               <VisitHistoryTab />
             ) : t.key === 'monthly' ? (
-              <MonthlyMovedNote />
+              <MonthlyActualTab />
             ) : t.key === 'actual_send' ? (
               <ActualSendTab offices={dailySyncOffices} />
             ) : (
@@ -221,27 +222,6 @@ function RecordsPageInner() {
         ) : null,
       )}
     </section>
-  );
-}
-
-/** 「月の実績」タブ — 中身はカイポケ連携の画面の「月の締め」へ移した（12/5）。案内とリンクだけ。 */
-function MonthlyMovedNote() {
-  return (
-    <div
-      className="flex flex-wrap items-center gap-3 rounded-md border border-border-default bg-bg-base p-4 text-sm"
-      data-testid="monthly-moved-note"
-    >
-      <p className="text-text-primary">
-        終わった月の実績をカイポケに合わせる作業（読む → 試しに流す →
-        送る）は、カイポケ連携の『月の締め』で行います。
-      </p>
-      <Link
-        href="/integrations/kaipoke#month-close"
-        className="font-medium text-brand-primary underline underline-offset-2"
-      >
-        カイポケ連携の『月の締め』を開く →
-      </Link>
-    </div>
   );
 }
 
