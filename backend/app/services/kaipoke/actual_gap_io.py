@@ -9,8 +9,9 @@
 * 合わせるときは、既存の「今週だけ移動」(``schedule_v2._apply_visit_move_week_only``)
   と同じ道を通る (2 名訪問の組も一緒に動く・``manual_week``・操作の記録)。
 * 人の答え (実績に合わせる／予定のままにする) は ``kaipoke_actual_gap_choices`` に覚える
-  (§8)。予定のままは一覧に出さず数だけ。実績に合わせた分が取り込み直しで予定の時刻に
-  戻っていれば、``/check`` のときに同じ道でもう一度合わせる。カイポケへは書かない。
+  (§8)。予定のままは一覧に出さず数だけ。実績に合わせた分が **取り込みで** 予定の時刻に
+  戻っていれば、``/check`` のときに同じ道でもう一度合わせる (人が戻した分は合わせ直さず、
+  もう一度聞く)。カイポケへは書かない。
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import csv
 import io
 import uuid
 from dataclasses import dataclass, field
-from datetime import date, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -44,7 +45,7 @@ from app.services.kaipoke.actual_gap import (
     month_dated_rows,
     week_dated_rows,
 )
-from app.services.kaipoke.inbound import load_checked_in_visit_ids
+from app.services.kaipoke.inbound import NOTE_STAMP_PREFIX, load_checked_in_visit_ids
 from app.services.kaipoke.plan_actual_compare import parse_rows
 from app.services.kaipoke.sources import KIND_ACTUAL_CSV, STATUS_OK, fetch_month_csv
 
@@ -59,6 +60,9 @@ MSG_ACTUAL_FAILED = "実績を読めなかったので、ずれは見ていま�
 MSG_ACTUAL_EMPTY = "カイポケに実績がまだ無いので、ずれは見ていません"
 MSG_NO_PLAN = "取り込みのときの予定が見つからないので、ずれは見ていません"
 MSG_BUSY = "別の読み込み中なので、ずれは見ていません"
+
+#: 合わせたとき訪問の ``note`` に足す行の頭 (取り込みの刻印 ``NOTE_STAMP_PREFIX`` とは別)。
+ALIGN_NOTE_PREFIX = "カイポケの実績に合わせる"
 
 
 class ActualGapNotChecked(Exception):  # noqa: N818 — 「見ていない」は失敗ではない
@@ -319,8 +323,10 @@ async def record_choices(
             db.add(row)
             existing[key] = row
         else:
+            # 同じ答えでも答え直した時刻にする (値が変わらないと onupdate が効かないため)。
             row.choice = choice
             row.chosen_by_user_id = user_id
+            row.updated_at = datetime.now(UTC)
     await db.flush()
 
 
@@ -336,19 +342,50 @@ class WeekGaps:
     checked_in_answered: list[ActualGap] = field(default_factory=list)
 
 
+def _import_wrote_last(note: str | None) -> bool:
+    """訪問の ``note`` の最後の行が取り込みの刻印 (``カイポケ取込 m/d: …``) か。
+
+    取り込みは訪問を書くとき必ずこの行を足す: 置換取込は訪問を消して作り直し
+    (新しい id・``note`` はこの 1 行)、差分取込は同じ訪問の時刻を書き換えてこの行を足す。
+    人の移動・「戻る」は ``note`` を変えず、合わせるとき (``align_visits``) は
+    ``ALIGN_NOTE_PREFIX`` の行を足す。なので、合わせた後に最後の行が取り込みの刻印なら、
+    合わせた後に取り込みが書いた訪問。"""
+    lines = [line for line in (note or "").splitlines() if line.strip()]
+    return bool(lines) and lines[-1].startswith(f"{NOTE_STAMP_PREFIX} ")
+
+
 async def list_week_gaps(
     db: AsyncSession, week_start: date, today: date, months: list[str] | None = None
 ) -> WeekGaps:
-    """ずれを出し、人の答えで分ける (RPA は呼ばない・訪問は変えない)。"""
+    """ずれを出し、人の答えで分ける (RPA は呼ばない・訪問は変えない)。
+
+    ``actual`` と答えたのに予定の時刻にあるずれは、合わせた後に **取り込みが** 訪問を
+    書いた (``_import_wrote_last``) ときだけ合わせ直しへ回す。人が「戻る」や移動で
+    予定の時刻へ戻したものは、ふつうのずれとして聞く (人の判断を自動で覆さない)。
+    訪問の作られた時刻 (``created_at``) は使わない: 差分取込は訪問を作り直さず、
+    その場で時刻を書き換えるため。
+    """
     result = await compute_week_gaps(db, week_start, today, months)
     choices = await load_choices(db, week_start)
     out = WeekGaps(result=result)
+    answered_actual = [g for g in result.gaps if choices.get(gap_key(g)) == CHOICE_ACTUAL]
+    notes: dict[uuid.UUID, str | None] = {}
+    if answered_actual:
+        notes = dict(
+            (
+                await db.execute(
+                    select(Visit.id, Visit.note).where(
+                        Visit.id.in_([g.visit_id for g in answered_actual])
+                    )
+                )
+            ).all()
+        )
     ask: list[ActualGap] = []
     for g in result.gaps:
         answer = choices.get(gap_key(g))
         if answer == CHOICE_PLAN:
             result.kept_plan += 1
-        elif answer == CHOICE_ACTUAL:
+        elif answer == CHOICE_ACTUAL and _import_wrote_last(notes.get(g.visit_id)):
             out.to_reapply.append(g)
         else:
             ask.append(g)
@@ -366,13 +403,15 @@ async def keep_plan(
     visit_ids: list[uuid.UUID],
     today: date,
     user_id: uuid.UUID,
+    months: list[str] | None = None,
 ) -> tuple[list[uuid.UUID], list[tuple[uuid.UUID, str]]]:
     """［予定のままにする］を覚える。訪問もカイポケも変えない。commit は呼び出し側。
 
-    目印は画面から受け取らず、合わせるときと同じく置いてある写しから出し直したずれで決める。
+    目印は画面から受け取らず、合わせるときと同じく置いてある写しから出し直したずれで決める
+    (``months`` = 最後の ``/check`` で読めた月だけ)。
     戻り値 = (覚えた訪問の id, 覚えなかった訪問の id と理由 ``no_longer_gap``)。
     """
-    gaps = {g.visit_id: g for g in (await compute_week_gaps(db, week_start, today)).gaps}
+    gaps = {g.visit_id: g for g in (await compute_week_gaps(db, week_start, today, months)).gaps}
     kept: list[ActualGap] = []
     skipped: list[tuple[uuid.UUID, str]] = []
     for vid in dict.fromkeys(visit_ids):
@@ -427,6 +466,8 @@ async def align_visits(
     today: date,
     user_id: uuid.UUID,
     skip_checked_in: bool = False,
+    clear_redo: bool = True,
+    months: list[str] | None = None,
 ) -> AlignResult:
     """ずれの訪問を実績の時刻に合わせ、答え (``actual``) を覚える。commit は呼び出し側。
 
@@ -434,6 +475,9 @@ async def align_visits(
     打刻が 1 つでも付いていれば (2 名訪問の組を含む) 何も変えずに
     ``ActualGapCheckedInError`` を投げる。``skip_checked_in=True`` (取り込みの後に
     合わせ直すとき) は投げずに、打刻のある訪問だけ ``checked_in`` で飛ばす。
+    ``clear_redo=False`` (自動の合わせ直し) は「戻る」の redo 枝を消さない (人が押した
+    ときだけ消す)。``months`` = 最後の ``/check`` で読めた月 (省けば置いてある月すべて)。
+    合わせた訪問の ``note`` に ``ALIGN_NOTE_PREFIX`` の行を足す (``_import_wrote_last``)。
     """
     from app.api.v1.schedule_v2 import _apply_visit_move_week_only
     from app.services.op_log_service import (
@@ -452,6 +496,7 @@ async def align_visits(
             await db.scalars(
                 select(Visit)
                 .where(Visit.id.in_(requested), Visit.deleted_at.is_(None))
+                .order_by(Visit.id)
                 .with_for_update()
             )
         ).all()
@@ -469,6 +514,7 @@ async def align_visits(
                         Visit.start_time == v.start_time,
                         Visit.deleted_at.is_(None),
                     )
+                    .order_by(Visit.id)
                     .with_for_update()
                 )
             ).all()
@@ -479,7 +525,7 @@ async def align_visits(
         raise ActualGapCheckedInError(sorted(checked, key=str))
     blocked = {vid for vid, ids in group_of.items() if ids & checked}
 
-    gaps = {g.visit_id: g for g in (await compute_week_gaps(db, week_start, today)).gaps}
+    gaps = {g.visit_id: g for g in (await compute_week_gaps(db, week_start, today, months)).gaps}
     by_id = {v.id: v for v in targets}
     result = AlignResult()
     op_group = uuid.uuid4()
@@ -529,7 +575,9 @@ async def align_visits(
         iso_year, iso_week, iso_wd = visit.visit_date.isocalendar()
         weekday = iso_wd - 1
         # 「戻る」の redo 枝は週ごとに 1 回だけ消す (各 record_op は clear_redo=False)。
-        if (iso_year, iso_week) not in cleared_weeks:
+        # 自動の合わせ直し (clear_redo=False) は消さない: 人が押していない操作で、
+        # 人の「やり直し」を失わせないため。
+        if clear_redo and (iso_year, iso_week) not in cleared_weeks:
             await clear_redo_branch(db, user_id=user_id, iso_year=iso_year, iso_week=iso_week)
             cleared_weeks.add((iso_year, iso_week))
         journal = partial(
@@ -557,8 +605,13 @@ async def align_visits(
             journal=journal,
         )
         # 「今週だけ移動」は長さを保つので、終わりの時刻は実績にそろえる。
+        # note の最後に合わせた行を足す (この後に取り込みが書けば、取り込みの刻印が最後になる)。
+        stamp = (
+            f"{ALIGN_NOTE_PREFIX} {today.month}/{today.day}: {_hhmm(old_start)}→{gap.actual_start}"
+        )
         for g in group:
             g.end_time = new_end
+            g.note = f"{g.note}\n{stamp}" if g.note else stamp
             moved_ids.add(g.id)
         await db.flush()
         await record_op(

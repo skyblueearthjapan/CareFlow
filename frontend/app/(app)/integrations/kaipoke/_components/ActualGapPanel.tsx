@@ -6,8 +6,10 @@
  * 設計 = docs/plans/inbound-actual-gap-design-2026-12-07.md §3-2。
  * 取り込みが終わったら、その週の今日までの日についてカイポケの実績を読み、
  * ずれがあるときだけ枠を出す。1 件ずつ［実績に合わせる］か［予定のままにする］を選ぶ。
- * 答えは backend が覚える (§8)。予定のままにした分は数だけ出し、前に実績に合わせた分が
- * 取り込み直しで予定の時刻に戻っていれば、確かめ (``/check``) のときにもう一度合わせて知らせる。
+ * 答えは backend が覚える (§8)。予定のままにした分は数だけ出し、前に実績に合わせた分を
+ * 取り込みが予定の時刻に書き戻していれば、確かめ (``/check``) のときにもう一度合わせて知らせる
+ * (人が「戻る」などで戻した分は合わせ直さず、もう一度聞く)。合わせ直さなかった分は理由ごとに出す。
+ * 確かめで読めた月 (``months``) を、出し直し・合わせる・予定のままにするへ渡す。
  * どちらの答えもカイポケへは書かない。
  */
 import { useEffect, useState } from 'react';
@@ -23,6 +25,7 @@ import {
 import type {
   ActualGap,
   ActualGapOverlap,
+  ActualGapReapplySkipped,
   ActualGaps,
   ActualGapsAlignResult,
 } from '@/lib/schemas/integration';
@@ -57,6 +60,31 @@ function skipMessage(reason: string, n: number): string {
   return SKIP_MESSAGES[reason]?.(n) ?? `${n} 件は合わせていません`;
 }
 
+/** 確かめで合わせ直さなかった理由 → 知らせの文 (backend ``reapplySkipped[].reason``)。 */
+const REAPPLY_SKIP_MESSAGES: Record<string, (n: number) => string> = {
+  checked_in: (n) =>
+    `前に実績に合わせた ${n} 件は、打刻があるため、もう一度は合わせていません（QR の時刻が正です）。`,
+  no_longer_gap: (n) =>
+    `前に実績に合わせた ${n} 件は、もうずれていないため、もう一度は合わせていません。`,
+  not_planned: (n) =>
+    `前に実績に合わせた ${n} 件は、予定の状態ではない（済み・取消など）ため、もう一度は合わせていません。`,
+  not_found: (n) =>
+    `前に実績に合わせた ${n} 件は、訪問が見つからないため、もう一度は合わせていません。`,
+};
+
+function reapplySkipMessage(reason: string, n: number): string {
+  return (
+    REAPPLY_SKIP_MESSAGES[reason]?.(n) ??
+    `前に実績に合わせた ${n} 件は、もう一度は合わせていません。`
+  );
+}
+
+function groupByReason(rows: ActualGapReapplySkipped[]): [string, ActualGapReapplySkipped[]][] {
+  const by = new Map<string, ActualGapReapplySkipped[]>();
+  for (const r of rows) by.set(r.reason, [...(by.get(r.reason) ?? []), r]);
+  return [...by];
+}
+
 function staffLabel(name: string): string {
   return name
     .split('・')
@@ -81,6 +109,9 @@ export function ActualGapPanel({
   const [failed, setFailed] = useState(false);
   const [lastAlign, setLastAlign] = useState<ActualGapsAlignResult | null>(null);
   const [reapply, setReapply] = useState<ReapplyNote | null>(null);
+  /** 確かめで読めた月。出し直し・合わせる・予定のままにするは、この月の写しだけを使う。 */
+  const [months, setMonths] = useState<string[]>([]);
+  const monthsArg = months.length > 0 ? { months } : {};
 
   useEffect(() => {
     let alive = true;
@@ -88,11 +119,13 @@ export function ActualGapPanel({
     setFailed(false);
     setLastAlign(null);
     setReapply(null);
+    setMonths([]);
     check
       .mutateAsync({ weekStart })
       .then((res) => {
         if (!alive) return;
         setData(res);
+        setMonths(res.months ?? []);
         setReapply({
           reapplied: res.reapplied ?? [],
           reapplySkipped: res.reapplySkipped ?? [],
@@ -114,7 +147,7 @@ export function ActualGapPanel({
   /** 置いてある写しから一覧を出し直す (GET・カイポケは呼ばない)。 */
   const reload = async () => {
     try {
-      const res = await check.mutateAsync({ weekStart, reload: true });
+      const res = await check.mutateAsync({ weekStart, reload: true, ...monthsArg });
       if (res.checked) setData(res);
     } catch {
       // 出し直せなくても、いまの一覧を残す。
@@ -126,6 +159,7 @@ export function ActualGapPanel({
       const res = await align.mutateAsync({
         weekStart,
         visitIds: targets.map((g) => g.visitId),
+        ...monthsArg,
       });
       setLastAlign(res);
       const done = new Set(res.aligned);
@@ -145,7 +179,11 @@ export function ActualGapPanel({
 
   const runKeepPlan = async (g: ActualGap) => {
     try {
-      const res = await keepPlan.mutateAsync({ weekStart, visitIds: [g.visitId] });
+      const res = await keepPlan.mutateAsync({
+        weekStart,
+        visitIds: [g.visitId],
+        ...monthsArg,
+      });
       const kept = new Set(res.kept);
       setData((d) =>
         d
@@ -222,16 +260,17 @@ export function ActualGapPanel({
         ) : null}
         {reapplySkipped.length > 0 ? (
           <div className="text-warning-strong" data-testid="actual-gap-reapply-skipped">
-            <p>
-              前に実績に合わせた {reapplySkipped.length}{' '}
-              件は、打刻があるため、もう一度は合わせていません（QR の時刻が正です）。
-            </p>
-            <ul className="ml-3">
-              {reapplySkipped.slice(0, 5).map((g) => (
-                <li key={actualGapKey(g)}>{gapLine(g)}</li>
-              ))}
-              {reapplySkipped.length > 5 ? <li>ほか {reapplySkipped.length - 5} 件</li> : null}
-            </ul>
+            {groupByReason(reapplySkipped).map(([reason, rows]) => (
+              <div key={reason} data-testid={`actual-gap-reapply-skipped-${reason}`}>
+                <p>{reapplySkipMessage(reason, rows.length)}</p>
+                <ul className="ml-3">
+                  {rows.slice(0, 5).map((g) => (
+                    <li key={actualGapKey(g)}>{gapLine(g)}</li>
+                  ))}
+                  {rows.length > 5 ? <li>ほか {rows.length - 5} 件</li> : null}
+                </ul>
+              </div>
+            ))}
           </div>
         ) : null}
         {overlaps.length > 0 ? (

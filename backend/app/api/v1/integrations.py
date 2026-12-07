@@ -34,6 +34,7 @@ from app.schemas._pagination import Paginated
 from app.schemas.integrations import (
     ActualGapOverlapRead,
     ActualGapRead,
+    ActualGapReapplySkippedRead,
     ActualGapsAlignRequest,
     ActualGapsAlignResult,
     ActualGapsCheckRequest,
@@ -6781,14 +6782,17 @@ def _actual_gaps_read(
     week_start: date,
     result,
     *,
+    months: list[str] | None = None,
     reapplied: list | None = None,
-    reapply_skipped: list | None = None,
+    reapply_skipped: list[tuple[Any, str]] | None = None,
     overlaps: list | None = None,
 ) -> ActualGapsRead:
+    """``reapply_skipped`` = (ずれ, 合わせ直さなかった理由) の組。"""
     reapplied = reapplied or []
     return ActualGapsRead(
         week_start=week_start,
         checked=True,
+        months=months or [],
         gaps=[_actual_gap_read(g) for g in result.gaps],
         unmatched=result.unmatched,
         checked_in=result.checked_in,
@@ -6796,7 +6800,12 @@ def _actual_gaps_read(
         kept_plan_count=result.kept_plan,
         reapplied_count=len(reapplied),
         reapplied=[_actual_gap_read(g) for g in reapplied],
-        reapply_skipped=[_actual_gap_read(g) for g in reapply_skipped or []],
+        reapply_skipped=[
+            ActualGapReapplySkippedRead(
+                **_actual_gap_read(g).model_dump(by_alias=False), reason=reason
+            )
+            for g, reason in reapply_skipped or []
+        ],
         overlaps=[_overlap_read(o) for o in overlaps or []],
     )
 
@@ -6818,16 +6827,26 @@ async def get_actual_gaps(
     db: DbDep,
     _user: Annotated[User, Depends(require_role("admin"))],
     week_start: Annotated[date, Query()],
+    months: Annotated[list[str] | None, Query(max_length=2)] = None,
 ) -> ActualGapsRead:
-    """答えてあるずれは出さない (予定のままは数だけ。実績に合わせ直すのは ``/check`` だけ)。"""
+    """答えてあるずれは出さない (予定のままは数だけ。実績に合わせ直すのは ``/check`` だけ)。
+
+    ``months`` = 最後の ``/check`` が返した読めた月。渡せばその月の写しだけを読む
+    (``/check`` で読めなかった月の古い写しを混ぜない)。
+    """
     from app.services.kaipoke.actual_gap_io import ActualGapNotChecked, list_week_gaps
 
     _ensure_monday(week_start)
     try:
-        week = await list_week_gaps(db, week_start, jst_today())
+        week = await list_week_gaps(db, week_start, jst_today(), months)
     except ActualGapNotChecked as exc:
         return ActualGapsRead(week_start=week_start, checked=False, message=exc.message)
-    return _actual_gaps_read(week_start, week.result, reapply_skipped=week.checked_in_answered)
+    return _actual_gaps_read(
+        week_start,
+        week.result,
+        months=months,
+        reapply_skipped=[(g, "checked_in") for g in week.checked_in_answered],
+    )
 
 
 @router.post(
@@ -6843,8 +6862,10 @@ async def check_actual_gaps(
 ) -> ActualGapsRead:
     """カイポケは読むだけ。実績が取れなくても失敗にせず ``checked=False`` で理由を返す。
 
-    前に「実績に合わせる」と答えたずれで、らく助の訪問が予定の時刻に戻っているもの
-    (取り込み直し) は、合わせるときと同じ道でもう一度合わせる (§8)。打刻があれば合わせない。
+    前に「実績に合わせる」と答えたずれで、合わせた後に取り込みがらく助の訪問を予定の時刻に
+    書き戻したものは、合わせるときと同じ道でもう一度合わせる (§8)。打刻があれば合わせない。
+    人が戻したものは合わせ直さず ``gaps`` で聞く。自動の合わせ直しは「戻る」の redo 枝を消さない。
+    返す ``months`` (読めた月) を、画面は GET・align・keep-plan へそのまま渡す。
     """
     from app.services.kaipoke.actual_gap_io import (
         MSG_ACTUAL_FAILED,
@@ -6879,7 +6900,7 @@ async def check_actual_gaps(
 
     result = week.result
     reapplied: list = []
-    reapply_skipped = list(week.checked_in_answered)
+    reapply_skipped: list[tuple[Any, str]] = [(g, "checked_in") for g in week.checked_in_answered]
     overlaps: list = []
     if week.to_reapply:
         by_id = {g.visit_id: g for g in week.to_reapply}
@@ -6891,6 +6912,8 @@ async def check_actual_gaps(
                 today=today,
                 user_id=user_id,
                 skip_checked_in=True,
+                clear_redo=False,
+                months=months,
             )
             await db.commit()
         except Exception:  # 合わせ直せなければ、人に聞く一覧へ戻す (取り込みの結果は壊さない)
@@ -6902,11 +6925,13 @@ async def check_actual_gaps(
             )
         else:
             reapplied = [by_id[v] for v in aligned.aligned if v in by_id]
-            reapply_skipped += [by_id[v] for v, r in aligned.skipped if r == "checked_in"]
+            # 合わせ直さなかった行は理由と一緒に返す (no_longer_gap・not_planned・not_found も)。
+            reapply_skipped += [(by_id[v], r) for v, r in aligned.skipped if v in by_id]
             overlaps = aligned.overlaps
     return _actual_gaps_read(
         week_start,
         result,
+        months=months,
         reapplied=reapplied,
         reapply_skipped=reapply_skipped,
         overlaps=overlaps,
@@ -6941,6 +6966,7 @@ async def align_actual_gaps(
             visit_ids=payload.visit_ids,
             today=jst_today(),
             user_id=user.id,
+            months=payload.months,
         )
         await db.commit()
     except ActualGapCheckedInError as exc:
@@ -6989,6 +7015,7 @@ async def keep_plan_actual_gaps(
             visit_ids=payload.visit_ids,
             today=jst_today(),
             user_id=user.id,
+            months=payload.months,
         )
         await db.commit()
     except ActualGapNotChecked as exc:

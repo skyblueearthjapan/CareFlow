@@ -299,7 +299,7 @@ describe('ActualGapPanel', () => {
       result([], {
         reappliedCount: 1,
         reapplied: [gap('v1', '加藤 花子', '16:35', '15:30')],
-        reapplySkipped: [gap('v2', '並木 太郎', '10:00', '10:30')],
+        reapplySkipped: [{ ...gap('v2', '並木 太郎', '10:00', '10:30'), reason: 'checked_in' }],
         overlaps: [
           {
             visitId: 'v1',
@@ -324,6 +324,58 @@ describe('ActualGapPanel', () => {
     );
     expect(screen.queryByTestId('actual-gap-panel')).toBeNull();
     expect(document.body.textContent).not.toMatch(/直す|修正/);
+  });
+
+  it('合わせ直さなかった分は、打刻以外の理由も理由ごとに知らせる', async () => {
+    checkMutateAsync.mockResolvedValue(
+      result([], {
+        reapplySkipped: [
+          { ...gap('v1', '加藤 花子', '16:35', '15:30'), reason: 'not_planned' },
+          { ...gap('v2', '並木 太郎', '10:00', '10:30'), reason: 'no_longer_gap' },
+          { ...gap('v3', '森 一郎', '11:00', '11:30'), reason: 'not_found' },
+        ],
+      }),
+    );
+    render(<Panel />);
+    const box = await screen.findByTestId('actual-gap-reapply-skipped');
+    expect(within(box).getByTestId('actual-gap-reapply-skipped-not_planned')).toHaveTextContent(
+      '前に実績に合わせた 1 件は、予定の状態ではない（済み・取消など）ため、もう一度は合わせていません。',
+    );
+    expect(within(box).getByTestId('actual-gap-reapply-skipped-not_planned')).toHaveTextContent(
+      '加藤 花子様',
+    );
+    expect(within(box).getByTestId('actual-gap-reapply-skipped-no_longer_gap')).toHaveTextContent(
+      'もうずれていないため、もう一度は合わせていません',
+    );
+    expect(within(box).getByTestId('actual-gap-reapply-skipped-not_found')).toHaveTextContent(
+      '訪問が見つからないため、もう一度は合わせていません',
+    );
+    expect(document.body.textContent).not.toMatch(/直す|修正/);
+  });
+
+  it('確かめで読めた月を、出し直し・合わせる・予定のままにするへ渡す', async () => {
+    const months = ['2026-12'];
+    checkMutateAsync
+      .mockResolvedValueOnce(
+        result(
+          [gap('v1', '加藤 花子', '16:35', '15:30'), gap('v2', '並木 太郎', '10:00', '10:30')],
+          { months },
+        ),
+      )
+      .mockResolvedValue(result([gap('v2', '並木 太郎', '10:00', '10:30')], { months }));
+    alignMutateAsync.mockResolvedValue({ aligned: ['v1'], skipped: [], overlaps: [] });
+    keepPlanMutateAsync.mockResolvedValue({ kept: ['v2'], skipped: [] });
+    const user = userEvent.setup();
+    render(<Panel />);
+    const rows = await screen.findAllByTestId('actual-gap-row');
+    await user.click(within(rows[0]!).getByTestId('actual-gap-align'));
+    expect(alignMutateAsync).toHaveBeenCalledWith({ weekStart: WEEK, visitIds: ['v1'], months });
+    await waitFor(() =>
+      expect(checkMutateAsync).toHaveBeenLastCalledWith({ weekStart: WEEK, reload: true, months }),
+    );
+    await waitFor(() => expect(screen.getAllByTestId('actual-gap-row')).toHaveLength(1));
+    await user.click(screen.getByTestId('actual-gap-keep'));
+    expect(keepPlanMutateAsync).toHaveBeenCalledWith({ weekStart: WEEK, visitIds: ['v2'], months });
   });
 
   it('合わせられなかった (打刻済みの 409) ときは、置いてある写しから一覧を出し直す', async () => {

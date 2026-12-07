@@ -1092,6 +1092,16 @@ class ActualGapRead(BaseModel):
     actual_end: str = Field(alias="actualEnd")
 
 
+class ActualGapReapplySkippedRead(ActualGapRead):
+    """前に実績に合わせると答えたが、``/check`` で合わせ直さなかったずれと理由。
+
+    ``reason`` = ``checked_in`` (打刻がある) / ``no_longer_gap`` (もうずれでない) /
+    ``not_planned`` (予定の状態でない) / ``not_found`` (訪問が無い)。
+    """
+
+    reason: str
+
+
 class ActualGapOverlapRead(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
     visit_id: UUID = Field(alias="visitId")
@@ -1105,14 +1115,16 @@ class ActualGapsRead(BaseModel):
     """週のずれの一覧。``checked=False`` のときは ``message`` に見ていない理由。
 
     ``gaps`` はまだ答えていないずれだけ (§8)。予定のままと答えた分は ``kept_plan_count``、
-    ``/check`` で実績の時刻に合わせ直した分は ``reapplied`` (打刻があって合わせ直さなかった
-    分は ``reapply_skipped``・重なりは ``overlaps``)。
+    ``/check`` で実績の時刻に合わせ直した分は ``reapplied`` (合わせ直さなかった分は理由と
+    一緒に ``reapply_skipped``・重なりは ``overlaps``)。``months`` = 実績を読んだ月 (``YYYY-MM``)。
+    画面は GET・align・keep-plan にこれを渡し、``/check`` で読めなかった月の古い写しを混ぜない。
     """
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
     week_start: date = Field(alias="weekStart")
     checked: bool
     message: str | None = None
+    months: list[str] = Field(default_factory=list)
     gaps: list[ActualGapRead] = Field(default_factory=list)
     unmatched: int = 0
     checked_in: int = Field(default=0, alias="checkedIn")
@@ -1120,7 +1132,9 @@ class ActualGapsRead(BaseModel):
     kept_plan_count: int = Field(default=0, alias="keptPlanCount")
     reapplied_count: int = Field(default=0, alias="reappliedCount")
     reapplied: list[ActualGapRead] = Field(default_factory=list)
-    reapply_skipped: list[ActualGapRead] = Field(default_factory=list, alias="reapplySkipped")
+    reapply_skipped: list[ActualGapReapplySkippedRead] = Field(
+        default_factory=list, alias="reapplySkipped"
+    )
     overlaps: list[ActualGapOverlapRead] = Field(default_factory=list)
 
 
@@ -1133,6 +1147,8 @@ class ActualGapsAlignRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
     week_start: date = Field(alias="weekStart")
     visit_ids: list[UUID] = Field(alias="visitIds", min_length=1, max_length=200)
+    #: 最後の ``/check`` で読めた月 (``YYYY-MM``)。省けば置いてある月すべて。
+    months: list[str] | None = Field(default=None, max_length=2)
 
 
 class ActualGapSkippedRead(BaseModel):

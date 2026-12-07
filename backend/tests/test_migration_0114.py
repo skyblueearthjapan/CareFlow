@@ -1,7 +1,7 @@
 """alembic migration 0114 (実績とのずれへの答えの表) のテスト.
 
 1. 0114 が 0113 から派生し、head が 1 つだけ (名前は見ない)。revision id は 32 文字以内。
-2. SQLite で upgrade → 表・choice の CHECK・目印の UNIQUE ができる。
+2. SQLite で upgrade → 表・choice の CHECK・目印の UNIQUE・名前の付いた主キーと外部キーができる。
 3. downgrade で表が消え、再 upgrade で戻る。
 """
 
@@ -80,6 +80,11 @@ def test_migration_0114_upgrade_downgrade(tmp_path: Path) -> None:
         "created_at",
         "updated_at",
     } <= cols
+    # 主キー・外部キーの名前はモデルの命名規約とそろえる。
+    assert insp.get_pk_constraint(_TABLE)["name"] == "pk_kaipoke_actual_gap_choices"
+    (fk,) = insp.get_foreign_keys(_TABLE)
+    assert fk["name"] == "fk_kaipoke_actual_gap_choices_chosen_by_user_id_users"
+    assert (fk["constrained_columns"], fk["referred_table"]) == (["chosen_by_user_id"], "users")
 
     with engine.begin() as conn:
         _insert(conn, "a1", "plan")

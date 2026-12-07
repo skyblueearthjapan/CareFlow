@@ -936,11 +936,22 @@ const ActualGapOverlapSchema = z.object({
 });
 export type ActualGapOverlap = z.infer<typeof ActualGapOverlapSchema>;
 
+/**
+ * 前に実績に合わせたが、確かめ (/check) で合わせ直さなかったずれと理由
+ * (checked_in・no_longer_gap・not_planned・not_found)。
+ */
+const ActualGapReapplySkippedSchema = ActualGapSchema.extend({
+  reason: z.string().default('checked_in'),
+});
+export type ActualGapReapplySkipped = z.infer<typeof ActualGapReapplySkippedSchema>;
+
 export const ActualGapsSchema = z.object({
   weekStart: z.string(),
   /** false = 実績を読めなかった・まだ無い (message に理由) */
   checked: z.boolean(),
   message: z.string().nullable().optional(),
+  /** 実績を読んだ月 (YYYY-MM)。GET・合わせる・予定のままにするへそのまま渡す */
+  months: z.array(z.string()).default([]),
   gaps: z.array(ActualGapSchema).default([]),
   /** 時刻ズレだが、らく助の訪問が 1 件に決まらなかった数 */
   unmatched: z.number().default(0),
@@ -951,8 +962,8 @@ export const ActualGapsSchema = z.object({
   /** 前に実績に合わせたのに予定の時刻に戻っていたので、/check がもう一度合わせた数と中身 */
   reappliedCount: z.number().default(0),
   reapplied: z.array(ActualGapSchema).default([]),
-  /** 前に実績に合わせたが、打刻があるので合わせ直さなかったずれ */
-  reapplySkipped: z.array(ActualGapSchema).default([]),
+  /** 前に実績に合わせたが、合わせ直さなかったずれ (理由つき) */
+  reapplySkipped: z.array(ActualGapReapplySkippedSchema).default([]),
   overlaps: z.array(ActualGapOverlapSchema).default([]),
 });
 export type ActualGaps = z.infer<typeof ActualGapsSchema>;

@@ -47,7 +47,7 @@ def _uuid() -> sa.types.TypeEngine:
 def upgrade() -> None:
     op.create_table(
         _TABLE,
-        sa.Column("id", _uuid(), primary_key=True),
+        sa.Column("id", _uuid(), nullable=False),
         sa.Column("visit_date", sa.Date(), nullable=False),
         sa.Column("patient_name", sa.String(255), nullable=False),
         sa.Column("staff_name", sa.String(255), nullable=False),
@@ -56,14 +56,17 @@ def upgrade() -> None:
         sa.Column("actual_start", sa.Time(), nullable=False),
         sa.Column("actual_end", sa.Time(), nullable=False),
         sa.Column("choice", sa.String(8), nullable=False),
-        sa.Column(
-            "chosen_by_user_id",
-            _uuid(),
-            sa.ForeignKey("users.id", ondelete="SET NULL"),
-            nullable=True,
-        ),
+        sa.Column("chosen_by_user_id", _uuid(), nullable=True),
         sa.Column("created_at", _TS, nullable=False, server_default=sa.func.now()),
         sa.Column("updated_at", _TS, nullable=False, server_default=sa.func.now()),
+        # 名前はモデルの命名規約 (app.db.base.NAMING_CONVENTION) とそろえる。
+        sa.PrimaryKeyConstraint("id", name=op.f("pk_kaipoke_actual_gap_choices")),
+        sa.ForeignKeyConstraint(
+            ["chosen_by_user_id"],
+            ["users.id"],
+            name=op.f("fk_kaipoke_actual_gap_choices_chosen_by_user_id_users"),
+            ondelete="SET NULL",
+        ),
         sa.CheckConstraint(_CHOICES, name=op.f("ck_kaipoke_actual_gap_choices_choice")),
         sa.UniqueConstraint(
             "visit_date",

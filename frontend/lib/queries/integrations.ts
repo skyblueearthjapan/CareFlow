@@ -1042,28 +1042,44 @@ export function useApplySmartInbound() {
 /**
  * 取り込みの後のずれの確かめ。``reload=false`` はカイポケの実績 CSV を読む (POST check)、
  * ``reload=true`` は置いてある写しから出し直す (GET・カイポケを呼ばない)。
+ * ``months`` = 確かめで読めた月。出し直しはその月の写しだけを読む。
+ * 確かめで前の答えどおり合わせ直した (reappliedCount > 0) ら、合わせるときと同じく
+ * 訪問・盤・実現性の印を読み直す。
  */
 export function useCheckActualGaps() {
   const { data: session } = useSession();
   const accessToken = session?.accessToken ?? null;
   const refreshToken = session?.refreshToken ?? null;
+  const qc = useQueryClient();
 
-  return useMutation<ActualGaps, Error, { weekStart: string; reload?: boolean }>({
-    mutationFn: ({ weekStart, reload }) =>
-      reload
-        ? fetcher<ActualGaps>(
-            `/api/v1/integrations/kaipoke/actual-gaps?week_start=${encodeURIComponent(weekStart)}`,
-            { accessToken, refreshToken },
-          )
-        : fetcher<ActualGaps>('/api/v1/integrations/kaipoke/actual-gaps/check', {
-            method: 'POST',
-            body: JSON.stringify({ weekStart }),
-            accessToken,
-            refreshToken,
-            signal: AbortSignal.timeout(240_000),
-          }),
-  });
+  return useMutation<ActualGaps, Error, { weekStart: string; reload?: boolean; months?: string[] }>(
+    {
+      mutationFn: ({ weekStart, reload, months }) =>
+        reload
+          ? fetcher<ActualGaps>(
+              `/api/v1/integrations/kaipoke/actual-gaps?week_start=${encodeURIComponent(weekStart)}` +
+                (months ?? []).map((m) => `&months=${encodeURIComponent(m)}`).join(''),
+              { accessToken, refreshToken },
+            )
+          : fetcher<ActualGaps>('/api/v1/integrations/kaipoke/actual-gaps/check', {
+              method: 'POST',
+              body: JSON.stringify({ weekStart }),
+              accessToken,
+              refreshToken,
+              signal: AbortSignal.timeout(240_000),
+            }),
+      onSuccess: (res) => {
+        if ((res.reappliedCount ?? 0) <= 0) return;
+        void qc.invalidateQueries({ queryKey: ['visits'] });
+        void qc.invalidateQueries({ queryKey: ['board'] });
+        void qc.invalidateQueries({ queryKey: FEASIBILITY_MARKS_KEY });
+      },
+    },
+  );
 }
+
+/** 合わせる・予定のままにするの要求 (``months`` = 確かめで読めた月)。 */
+type ActualGapsActionRequest = { weekStart: string; visitIds: string[]; months?: string[] };
 
 /** らく助の訪問を、カイポケの実績の時刻に合わせる。 */
 export function useAlignActualGaps() {
@@ -1072,7 +1088,7 @@ export function useAlignActualGaps() {
   const refreshToken = session?.refreshToken ?? null;
   const qc = useQueryClient();
 
-  return useMutation<ActualGapsAlignResult, Error, { weekStart: string; visitIds: string[] }>({
+  return useMutation<ActualGapsAlignResult, Error, ActualGapsActionRequest>({
     mutationFn: (payload) =>
       fetcher<ActualGapsAlignResult>('/api/v1/integrations/kaipoke/actual-gaps/align', {
         method: 'POST',
@@ -1094,7 +1110,7 @@ export function useKeepPlanActualGaps() {
   const accessToken = session?.accessToken ?? null;
   const refreshToken = session?.refreshToken ?? null;
 
-  return useMutation<ActualGapsKeepPlanResult, Error, { weekStart: string; visitIds: string[] }>({
+  return useMutation<ActualGapsKeepPlanResult, Error, ActualGapsActionRequest>({
     mutationFn: (payload) =>
       fetcher<ActualGapsKeepPlanResult>('/api/v1/integrations/kaipoke/actual-gaps/keep-plan', {
         method: 'POST',
