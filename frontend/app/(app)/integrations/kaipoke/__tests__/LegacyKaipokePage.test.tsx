@@ -23,6 +23,8 @@ const state = vi.hoisted(() => ({
   monthSend: undefined as unknown,
   stopMutate: vi.fn(),
   stopMonthSend: vi.fn(),
+  diffMutate: vi.fn(),
+  scheduleRows: [] as unknown[],
 }));
 
 vi.mock('next-auth/react', () => ({
@@ -39,9 +41,9 @@ vi.mock('@/lib/queries/integrations', () => ({
   }),
   useExpandStatus: () => ({ ...idleQuery, data: { expanded: false }, refetch: vi.fn() }),
   useStartExpand: () => ({ ...idleMutation }),
-  useStartDiffLocal: () => ({ ...idleMutation, error: null }),
+  useStartDiffLocal: () => ({ ...idleMutation, mutateAsync: state.diffMutate, error: null }),
   useStartApply: () => ({ ...idleMutation }),
-  useWeekSchedule: () => ({ ...idleQuery, data: { rows: [] } }),
+  useWeekSchedule: () => ({ ...idleQuery, data: { rows: state.scheduleRows } }),
   useCorrectionItems: () => ({ ...idleQuery, data: { items: [] } }),
   useInboundEligibility: () => ({ ...idleQuery, data: { eligible: true } }),
   useInboundSnapshots: () => ({ ...idleQuery, data: { snapshots: [] } }),
@@ -76,11 +78,14 @@ function renderPage() {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
+  const ui = () => (
     <QueryClientProvider client={qc}>
       <LegacyKaipokePage onUseNew={onUseNew} onPeekNew={onPeekNew} />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const result = render(ui());
+  // 同じ QueryClient のまま描き直す (月をまとめて送り始めた後の姿を見る)。
+  return { ...result, rerender: () => result.rerender(ui()) };
 }
 
 function job(over: Record<string, unknown> = {}) {
@@ -106,6 +111,7 @@ beforeEach(() => {
   state.credentials = { configured: true };
   state.recent = [];
   state.monthSend = undefined;
+  state.scheduleRows = [];
 });
 
 describe('前の画面の並び', () => {
@@ -253,10 +259,15 @@ describe('月をまとめて送っている間の 1 行', () => {
     renderPage();
     const line = screen.getByTestId('legacy-month-send-line');
     expect(line).toHaveTextContent('12月の予定をまとめて送っています');
+    expect(within(line).queryByRole('button', { name: '予約を取り消す' })).toBeNull();
     // 「新しい画面で見る」は覚えさせず、その回だけ新しい画面の「月末の準備」の 2 へ。
+    // 送っている月も URL で渡し、新しい画面の月の欄をその月にする。
     await user.click(within(line).getByRole('button', { name: '新しい画面で見る' }));
     expect(onPeekNew).toHaveBeenCalledTimes(1);
     expect(onUseNew).not.toHaveBeenCalled();
+    const params = new URLSearchParams(window.location.search);
+    expect(params.get('view')).toBe('new');
+    expect(params.get('month')).toBe('2026-12');
     expect(window.location.hash).toBe('#prep-step-2');
     await user.click(within(line).getByRole('button', { name: /止める/ }));
     const dialog = screen.getByRole('dialog');
@@ -268,14 +279,56 @@ describe('月をまとめて送っている間の 1 行', () => {
     expect(state.stopMonthSend).toHaveBeenCalledWith('run-1', expect.anything());
   });
 
-  it('今夜送る予約が入っているときも 1 行を出す', () => {
+  it('今夜送る予約が入っているときも 1 行を出し、ボタンは［予約を取り消す］(確かめの窓なし)', async () => {
+    const user = userEvent.setup();
     state.monthSend = {
       active: { ...run, state: 'scheduled', scheduled_at: '2026-12-07T13:00:00Z' },
     };
     renderPage();
-    expect(screen.getByTestId('legacy-month-send-line')).toHaveTextContent(
-      '12月の予定をまとめて送ります',
-    );
+    const line = screen.getByTestId('legacy-month-send-line');
+    expect(line).toHaveTextContent('12月の予定をまとめて送ります');
+    expect(within(line).queryByRole('button', { name: '止める' })).toBeNull();
+    await user.click(within(line).getByRole('button', { name: '予約を取り消す' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(state.stopMonthSend).toHaveBeenCalledWith('run-1', expect.anything());
+  });
+
+  it('まとめて送っている間は、［この週を送る］と月の展開を押せない', async () => {
+    // 週が月をまたがない日に決める (Date だけを止め、userEvent のタイマーは本物のまま)。
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-08T03:00:00Z'));
+    try {
+      const user = userEvent.setup();
+      state.scheduleRows = [
+        {
+          patientName: '山田',
+          startTime: '09:00',
+          weekday: 1,
+          courseCode: 'A',
+          officeName: '本店',
+          staff1: '佐藤',
+        },
+      ];
+      state.diffMutate.mockResolvedValue({
+        sheetId: 'sheet-1',
+        summary: { total: 3, add: 1, update: 2 },
+      });
+      const page = renderPage();
+      const weekly = within(screen.getByTestId('legacy-weekly-apply'));
+      await user.click(weekly.getByRole('button', { name: 'カイポケを読んで確かめる' }));
+      // 送っていないときは押せる
+      expect(await weekly.findByRole('button', { name: '⇧ この週を送る' })).toBeEnabled();
+      expect(weekly.getByRole('button', { name: '⇧ この月を展開する' })).toBeEnabled();
+
+      state.monthSend = { active: run };
+      page.rerender();
+      expect(screen.getByTestId('legacy-month-send-line')).toBeInTheDocument();
+      expect(weekly.getByRole('button', { name: '⇧ この週を送る' })).toBeDisabled();
+      expect(weekly.getByRole('button', { name: '試しに流す（書かない）' })).toBeDisabled();
+      expect(weekly.getByRole('button', { name: '⇧ この月を展開する' })).toBeDisabled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('何も動いていなければ 1 行は出ない', () => {

@@ -120,8 +120,11 @@ export function LegacyKaipokePage({
           run={monthSendRun}
           stopPending={stopMonthSend.isPending}
           onGoTo={() => {
-            // 新しい画面の「月末の準備」の 2 へ (#印は新しい画面が開いてから読む)。
+            // 新しい画面の「月末の準備」の 2 へ、送っている月を選んだ形で開く
+            // (?month= と #印は新しい画面が開いてから読む)。
             const url = new URL(window.location.href);
+            url.searchParams.set('view', 'new');
+            url.searchParams.set('month', monthSendRun.month);
             url.hash = 'prep-step-2';
             window.history.replaceState(
               window.history.state,
@@ -173,7 +176,7 @@ export function LegacyKaipokePage({
 /**
  * 月をまとめて送っている・今夜送る予約が入っている間の 1 行 (設計 §4)。
  * 送っている間は、この画面の［この週を送る］や月の実績の送信が断られるので、その理由をここで伝える。
- * ［止める］は月をまとめて送る 1 回を止める (予約中なら予約を取り消す)。
+ * 送っている間は［止める］(確かめてから止める)。予約中は［予約を取り消す］(月末の準備の 2 と同じ言葉)。
  */
 function MonthSendLine({
   run,
@@ -223,7 +226,14 @@ function MonthSendLine({
         >
           新しい画面で見る
         </button>
-        {!run.stop_requested && <EmergencyStopButton pending={stopPending} onConfirm={onStop} />}
+        {!run.stop_requested &&
+          (run.state === 'scheduled' ? (
+            <Button variant="outline" size="sm" disabled={stopPending} onClick={onStop}>
+              予約を取り消す
+            </Button>
+          ) : (
+            <EmergencyStopButton pending={stopPending} onConfirm={onStop} />
+          ))}
       </span>
     </div>
   );

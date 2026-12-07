@@ -34,7 +34,7 @@ import { useMonthSend, useStopMonthSend } from '@/lib/queries/monthSend';
 
 import { MonthlyActualTab } from '../../../records/_components/monthly-actual/MonthlyActualTab';
 import { KaipokeJobsList } from '../../_components/KaipokeJobsList';
-import { expandableMonths } from './expandMonth';
+import { expandableMonths, prepMonths } from './expandMonth';
 import { FoldSection, foldForHash } from './FoldSection';
 import { IntegrationSettingsMenu } from './IntegrationSettingsMenu';
 import { MonthPrepSection } from './MonthPrepSection';
@@ -70,7 +70,15 @@ export function NewKaipokePage({ onUseOld }: { onUseOld: () => void }) {
   // 仕組みのようすは既定で閉じ、動いているものがあっても自動では開かない (12/5 PO)。
   const [systemOpen, setSystemOpen] = useState(false);
   // 「月末の準備」の月と、2 の札が開いているか (上の 1 行の［そこへ行く］の行き先に使う)。
-  const [prepMonth, setPrepMonth] = useState<string>(() => expandableMonths()[0] as string);
+  // 前の画面の「新しい画面で見る」は ?month= で送っている月を渡す。開いたときに 1 回だけ読み、
+  // 月の欄で選べる月のときだけ使う (それ以外は来月)。
+  const [prepMonth, setPrepMonth] = useState<string>(() => {
+    const asked =
+      typeof window === 'undefined'
+        ? null
+        : new URLSearchParams(window.location.search).get('month');
+    return asked && prepMonths().includes(asked) ? asked : (expandableMonths()[0] as string);
+  });
   const [prepSendOpen, setPrepSendOpen] = useState(false);
   const [sendWeek, setSendWeek] = useState<Date | null>(null);
   const [activeArea, setActiveArea] = useState<ActiveArea>('month_prep');

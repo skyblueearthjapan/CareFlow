@@ -252,6 +252,36 @@ describe('ExpandMonthPanel', () => {
     expect(screen.getByText(/上の「月末の準備」の 1 で展開します/)).toBeInTheDocument();
   });
 
+  it('前の画面 (legacy) は、展開済みの月に月全体をもう一度展開する道と 1 名ずつの上書きを出す', async () => {
+    state.data = RESULT;
+    const user = userEvent.setup();
+    render(<ExpandMonthPanel busy={false} credentialsConfigured variant="legacy" />);
+    // 月はここで選ぶ
+    expect(screen.getByLabelText('展開する月')).toBeInTheDocument();
+    expect(screen.getByText(/✓ 展開済み/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '⇧ この月を展開する' })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: '上書きして展開' })).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: '月全体をもう一度展開' }));
+    await user.click(screen.getByTestId('expand-confirm-month-check'));
+    await user.click(screen.getByRole('button', { name: '展開する' }));
+    expect(state.mutateAsync).toHaveBeenCalledWith({
+      month: expandableMonths()[0],
+      confirmReexpand: true,
+    });
+  });
+
+  it('前の画面 (legacy) は、まだ展開していない月に展開のボタンを出す', async () => {
+    state.data = { month: 'x', expanded: false };
+    const user = userEvent.setup();
+    render(<ExpandMonthPanel busy={false} credentialsConfigured variant="legacy" />);
+    expect(screen.queryByRole('button', { name: '月全体をもう一度展開' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/上の「月末の準備」の 1 で展開します/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '⇧ この月を展開する' }));
+    await user.click(screen.getByTestId('expand-confirm-month-check'));
+    await user.click(screen.getByRole('button', { name: '展開する' }));
+    expect(state.mutateAsync).toHaveBeenCalledWith({ month: expandableMonths()[0] });
+  });
+
   it('1 名の上書きの確かめには月の印が要らない', async () => {
     state.data = RESULT;
     const user = userEvent.setup();

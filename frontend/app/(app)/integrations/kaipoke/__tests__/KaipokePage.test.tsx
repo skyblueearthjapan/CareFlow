@@ -46,8 +46,8 @@ vi.mock('@/components/brand/Rakusuke', () => ({
   ),
 }));
 vi.mock('../_components/MonthPrepSection', () => ({
-  MonthPrepSection: () => (
-    <div data-testid="month-prep">
+  MonthPrepSection: ({ month }: { month: string }) => (
+    <div data-testid="month-prep" data-month={month}>
       <div id="prep-step-1" />
       <div id="prep-step-2" />
     </div>
@@ -82,6 +82,7 @@ vi.mock('../_components/IntegrationSettingsMenu', () => ({
 }));
 
 import { currentScreenContext } from '@/components/agent/screenContext';
+import { expandableMonths, prepMonths } from '../_components/expandMonth';
 import KaipokeIntegrationPage from '../page';
 
 function render(ui: ReactElement) {
@@ -155,6 +156,26 @@ describe('前の画面と新しい画面の切り替え (renkei-old-screen-defau
       'true',
     );
     expect(window.localStorage.getItem('rakusuke.kaipoke.view')).toBe('old');
+  });
+
+  it('?month= が月の欄で選べる月なら、月末の準備をその月で開く (前の画面の「新しい画面で見る」)', () => {
+    const month = prepMonths()[0] as string;
+    window.history.replaceState(
+      null,
+      '',
+      `/integrations/kaipoke?view=new&month=${month}#prep-step-2`,
+    );
+    render(<KaipokeIntegrationPage />);
+    expect(screen.getByTestId('month-prep')).toHaveAttribute('data-month', month);
+  });
+
+  it('?month= が選べない月や壊れた値なら、いつもどおり来月で開く', () => {
+    for (const bad of ['2020-01', 'abc']) {
+      window.history.replaceState(null, '', `/integrations/kaipoke?view=new&month=${bad}`);
+      const { unmount } = render(<KaipokeIntegrationPage />);
+      expect(screen.getByTestId('month-prep')).toHaveAttribute('data-month', expandableMonths()[0]);
+      unmount();
+    }
   });
 });
 

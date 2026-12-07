@@ -8,12 +8,23 @@
  * - 新しい画面 (_components/NewKaipokePage)：月末の準備・月の締め・困ったとき (12/5 の並び)。
  * どちらを開くかは人ごとにブラウザへ覚えさせる (useKaipokeView)。送る仕組みはどちらも同じ。
  */
+import { Suspense } from 'react';
+
 import { useKaipokeView } from '@/lib/hooks/useKaipokeView';
 
 import { NewKaipokePage } from './_components/NewKaipokePage';
 import { LegacyKaipokePage } from './_legacy/LegacyKaipokePage';
 
 export default function KaipokeIntegrationPage() {
+  // useKaipokeView が useSearchParams を使うため Suspense で包む (打刻履歴 /records と同じ)。
+  return (
+    <Suspense fallback={null}>
+      <KaipokeIntegrationView />
+    </Suspense>
+  );
+}
+
+function KaipokeIntegrationView() {
   const { view, setView } = useKaipokeView();
   if (view === null) return null;
   return view === 'new' ? (
