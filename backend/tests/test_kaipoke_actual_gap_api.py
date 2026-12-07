@@ -5,7 +5,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time
+import uuid
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 import pytest
@@ -149,7 +150,16 @@ async def _seed(db, *, two: bool = False) -> dict[str, Any]:
         source_op="smart-apply",
     )
     await db.commit()
-    return {"visit": visit, "neighbor": neighbor, "patient": patient, "staff": staff}
+    return {
+        "visit": visit,
+        "neighbor": neighbor,
+        "patient": patient,
+        "staff": staff,
+        # 要求の後に属性を読み直さない (試験の DB は 1 本の接続を要求と分け合うため)。
+        "visit_id": visit.id,
+        "patient_id": patient.id,
+        "staff_id": staff.id,
+    }
 
 
 def _actual_csv(two: bool = False) -> str:
@@ -294,8 +304,6 @@ async def test_align_two_person_visit_moves_both_staff(client, db, stub) -> None
 @pytest.mark.asyncio
 async def test_align_legacy_pair_moves_partner_row(client, db, stub) -> None:
     """古い 2 名訪問 (1 人 1 行・visit_group_id 共有) は相方の行も一緒に動く。"""
-    import uuid
-
     seeded = await _seed(db)
     group = uuid.uuid4()
     seeded["visit"].visit_group_id = group
@@ -328,26 +336,24 @@ async def test_align_legacy_pair_moves_partner_row(client, db, stub) -> None:
     assert (p.start_time, p.end_time) == (time(15, 30), time(16, 5))
 
 
-@pytest.mark.asyncio
-async def test_align_checked_in_visit_is_409(client, db, stub) -> None:
-    """打刻の付いた訪問を合わせようとすると 409 で、何も変えない。
+def _checkin(seeded: dict[str, Any]) -> VisitCheckin:
+    return VisitCheckin(
+        visit_id=seeded["visit_id"],
+        patient_id=seeded["patient_id"],
+        staff_id=seeded["staff_id"],
+        kind="arrival",
+        scanned_at=datetime(2026, 12, 7, 6, 30, tzinfo=UTC),
+        match_status="match",
+        threshold_snapshot={"v": 1},
+    )
 
-    (一覧の後に打刻された場合と同じ: 合わせる側は一覧に頼らず打刻を確かめ直す。)
-    """
+
+@pytest.mark.asyncio
+async def test_checked_in_visit_is_not_listed(client, db, stub) -> None:
+    """打刻のある訪問は QR の時刻が正なので一覧に出さず、checkedIn に数える。"""
     seeded = await _seed(db)
     admin = await _make_admin(db)
-    vid = seeded["visit"].id
-    db.add(
-        VisitCheckin(
-            visit_id=vid,
-            patient_id=seeded["patient"].id,
-            staff_id=seeded["staff"].id,
-            kind="arrival",
-            scanned_at=datetime(2026, 12, 7, 6, 30, tzinfo=UTC),
-            match_status="match",
-            threshold_snapshot={"v": 1},
-        )
-    )
+    db.add(_checkin(seeded))
     await db.commit()
     stub.by_month["2026-12"] = _actual_csv()
     res = await client.post(
@@ -355,6 +361,28 @@ async def test_align_checked_in_visit_is_409(client, db, stub) -> None:
     )
     assert res.json()["gaps"] == []
     assert res.json()["checkedIn"] == 1
+
+
+@pytest.mark.asyncio
+async def test_align_visit_checked_in_after_listing_is_409(client, db, stub) -> None:
+    """一覧に出た後に打刻された訪問を合わせようとすると 409 で、何も変えない。
+
+    合わせる側は一覧に頼らず、訪問の行を押さえて (FOR UPDATE) から打刻を確かめ直す。
+    押さえている間に打刻の書き込みが待つこと (同時の要求) は PostgreSQL の働きで、
+    SQLite のここでは確かめられない。ここで見るのは「確かめ直し」のほう。
+    """
+    from app.services.kaipoke.actual_gap_io import compute_week_gaps, fetch_week_actuals
+
+    seeded = await _seed(db)
+    admin = await _make_admin(db)
+    vid = seeded["visit_id"]
+    stub.by_month["2026-12"] = _actual_csv()
+    # 一覧は試験の接続でそのまま作る (要求の後に同じ接続で commit すると SQLite が嫌うため)。
+    await fetch_week_actuals(db, stub, WEEK, TODAY)  # type: ignore[arg-type]
+    listed = await compute_week_gaps(db, WEEK, TODAY)
+    assert [g.visit_id for g in listed.gaps] == [vid]
+    db.add(_checkin(seeded))
+    await db.commit()
     res = await client.post(
         f"{BASE}/align",
         headers=_bearer(admin),
@@ -371,17 +399,23 @@ async def test_align_checked_in_visit_is_409(client, db, stub) -> None:
 @pytest.mark.asyncio
 async def test_align_unknown_visit_is_skipped(client, db, stub) -> None:
     seeded = await _seed(db)
+    missing = uuid.uuid4()
     admin = await _make_admin(db)
     stub.by_month["2026-12"] = _actual_csv()
     await client.post(f"{BASE}/check", headers=_bearer(admin), json={"weekStart": WEEK.isoformat()})
     res = await client.post(
         f"{BASE}/align",
         headers=_bearer(admin),
-        json={"weekStart": WEEK.isoformat(), "visitIds": [str(seeded["neighbor"].id)]},
+        json={
+            "weekStart": WEEK.isoformat(),
+            "visitIds": [str(seeded["neighbor"].id), str(missing)],
+        },
     )
     assert res.status_code == 200, res.text
     assert res.json()["aligned"] == []
-    assert res.json()["skipped"][0]["reason"] == "not_found"
+    reasons = {s["visitId"]: s["reason"] for s in res.json()["skipped"]}
+    # ずれの一覧に無い訪問 = no_longer_gap・訪問そのものが無い = not_found
+    assert reasons == {str(seeded["neighbor"].id): "no_longer_gap", str(missing): "not_found"}
 
 
 @pytest.mark.asyncio
@@ -432,4 +466,167 @@ async def test_check_skips_while_source_job_runs(client, db, stub) -> None:
     assert res.status_code == 200, res.text
     assert res.json()["checked"] is False
     assert "見ていません" in res.json()["message"]
+    assert stub.calls == []
+
+
+@pytest.mark.asyncio
+async def test_check_skips_while_rpa_busy(client, db, stub, monkeypatch) -> None:
+    """RPA が作業中 (ジョブが無くても) なら export を呼ばず「見ていません」を返す。"""
+
+    async def _busy_status() -> dict[str, Any]:
+        return {"current_task": {"running": True}}
+
+    await _seed(db)
+    admin = await _make_admin(db)
+    monkeypatch.setattr(stub, "status", _busy_status)
+    stub.by_month["2026-12"] = _actual_csv()
+    res = await client.post(
+        f"{BASE}/check", headers=_bearer(admin), json={"weekStart": WEEK.isoformat()}
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["checked"] is False
+    assert res.json()["message"] == "別の読み込み中なので、ずれは見ていません"
+    assert stub.calls == []
+
+
+@pytest.mark.asyncio
+async def test_month_crossing_week_skips_empty_month(client, db, stub, monkeypatch) -> None:
+    """月をまたぐ週 (11/30〜12/6): 11 月の実績が空でも、12 月の分でずれを見る。"""
+    cross = date(2026, 11, 30)
+    seeded = await _seed(db)
+    await save_snapshot(
+        db,
+        office_id=None,
+        month="2026-12",
+        week_start=cross,
+        csv_text=_csv(_kp(WEEK - timedelta(days=6), time(16, 35), time(17, 10))),
+        source_op="smart-apply",
+    )
+    # 12/1 (火) の訪問
+    v = seeded["visit"]
+    v.visit_date = date(2026, 12, 1)
+    await db.commit()
+    admin = await _make_admin(db)
+    stub.by_month["2026-11"] = _csv()  # ヘッダだけ = 空
+    stub.by_month["2026-12"] = _csv(
+        _kp(date(2026, 12, 1), time(15, 30), time(16, 5)),
+    )
+    res = await client.post(
+        f"{BASE}/check", headers=_bearer(admin), json={"weekStart": cross.isoformat()}
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["checked"] is True, body
+    assert [g["visitId"] for g in body["gaps"]] == [str(v.id)]
+    assert sorted(c["month"] for c in stub.calls) == ["2026-11", "2026-12"]
+    # GET も空の月を飛ばして同じ一覧を返す
+    res = await client.get(BASE, headers=_bearer(admin), params={"week_start": cross.isoformat()})
+    assert res.json()["checked"] is True
+    assert len(res.json()["gaps"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_month_crossing_week_all_months_empty_not_checked(client, db, stub) -> None:
+    admin = await _make_admin(db)
+    stub.by_month["2026-11"] = _csv()
+    stub.by_month["2026-12"] = _csv()
+    res = await client.post(
+        f"{BASE}/check", headers=_bearer(admin), json={"weekStart": "2026-11-30"}
+    )
+    assert res.json()["checked"] is False
+    assert res.json()["message"] == "カイポケに実績がまだ無いので、ずれは見ていません"
+
+
+@pytest.mark.asyncio
+async def test_align_clears_redo_branch_once(client, db, stub) -> None:
+    """合わせると、その週の自分の「やり直し」の枝 (戻した操作) を消す (ほかの移動と同じ)。"""
+    seeded = await _seed(db)
+    admin = await _make_admin(db)
+    iso = WEEK.isocalendar()
+    db.add(
+        ScheduleOpLog(
+            user_id=admin.id,
+            iso_year=iso.year,
+            iso_week=iso.week,
+            op_group_id=uuid.uuid4(),
+            op_kind="move_visit_week_only",
+            label="前に戻した操作",
+            forward_payload={},
+            inverse_payload={},
+            undone=True,
+        )
+    )
+    await db.commit()
+    stub.by_month["2026-12"] = _actual_csv()
+    await client.post(f"{BASE}/check", headers=_bearer(admin), json={"weekStart": WEEK.isoformat()})
+    res = await client.post(
+        f"{BASE}/align",
+        headers=_bearer(admin),
+        json={"weekStart": WEEK.isoformat(), "visitIds": [str(seeded["visit"].id)]},
+    )
+    assert res.status_code == 200, res.text
+    logs = (await db.scalars(select(ScheduleOpLog).execution_options(populate_existing=True))).all()
+    assert not any(log.undone for log in logs)
+    assert any("カイポケの実績" in log.label for log in logs)
+
+
+@pytest.mark.asyncio
+async def test_align_legacy_pair_both_ids_moves_once(client, db, stub) -> None:
+    """古い 2 名訪問の 2 行とも頼まれても、組は 1 回だけ動かし、記録も 1 つ。相方は合わせた数に入る。"""
+    seeded = await _seed(db)
+    group = uuid.uuid4()
+    seeded["visit"].visit_group_id = group
+    partner = Visit(
+        patient_id=seeded["patient"].id,
+        visit_date=WEEK,
+        start_time=time(16, 35),
+        end_time=time(17, 10),
+        type="regular",
+        status="planned",
+        source="auto",
+        required_staff_count=1,
+        primary_staff_id=None,
+        visit_group_id=group,
+    )
+    db.add(partner)
+    await db.commit()
+    admin = await _make_admin(db)
+    stub.by_month["2026-12"] = _actual_csv()
+    await client.post(f"{BASE}/check", headers=_bearer(admin), json={"weekStart": WEEK.isoformat()})
+    ids = [str(seeded["visit"].id), str(partner.id)]
+    res = await client.post(
+        f"{BASE}/align",
+        headers=_bearer(admin),
+        json={"weekStart": WEEK.isoformat(), "visitIds": ids},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["aligned"] == ids
+    assert res.json()["skipped"] == []
+    logs = (await db.scalars(select(ScheduleOpLog))).all()
+    assert sum("カイポケの実績" in log.label for log in logs) == 1
+    p = await db.scalar(
+        select(Visit).where(Visit.id == partner.id).execution_options(populate_existing=True)
+    )
+    assert (p.start_time, p.end_time) == (time(15, 30), time(16, 5))
+
+
+@pytest.mark.asyncio
+async def test_staff_role_is_403_on_all_endpoints(client, db, stub) -> None:
+    from app.core.security import hash_password
+    from app.models.user import User
+
+    user = User(email="gap-staff@example.com", password_hash=hash_password("x"), role="staff")
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    headers = _bearer(user)
+    week = {"weekStart": WEEK.isoformat()}
+    res = await client.get(BASE, headers=headers, params={"week_start": WEEK.isoformat()})
+    assert res.status_code == 403
+    res = await client.post(f"{BASE}/check", headers=headers, json=week)
+    assert res.status_code == 403
+    res = await client.post(
+        f"{BASE}/align", headers=headers, json={**week, "visitIds": [str(uuid.uuid4())]}
+    )
+    assert res.status_code == 403
     assert stub.calls == []

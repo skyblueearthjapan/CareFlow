@@ -8,10 +8,14 @@
 
 1. 組んだ結果が「時刻ズレ」(担当は同じ・時刻だけ違う)。担当違い・相違・予定のみ・
    実績のみは出さない (取り違えのおそれがあるため。月の予実比較で見る)。
-2. 予定の行に当たるらく助の訪問が 1 件に決まる (日・利用者・開始時刻・担当)。
+2. 組み違えのおそれが無い: 重複 (予定側・実績側) の目印が無く、その組の職員ごとに
+   (日・利用者) の予定の行と実績の行の数が同じ。同じ方・同じ職員で 1 日 2 回の予定に
+   実績が 1 行だけのとき、貪欲な組み方は別の回と組みうる (9:00 の予定 × 14:20 の実績)。
+   この条件に掛かれば出さず、``unmatched`` に数える。
+3. 予定の行に当たるらく助の訪問が 1 件に決まる (日・利用者・開始時刻・担当)。
    決まらなければ出さず、``unmatched`` に数える。
-3. その訪問に QR の打刻が無い (打刻があれば QR が正。``checked_in`` に数える)。
-4. その訪問の時刻が、まだ実績の時刻と違う (合わせた後は ``already_aligned`` に数える)。
+4. その訪問に QR の打刻が無い (打刻があれば QR が正。``checked_in`` に数える)。
+5. その訪問の時刻が、まだ実績の時刻と違う (合わせた後は ``already_aligned`` に数える)。
 
 予定の時刻の訪問が無く、実績の時刻の訪問がある (一度合わせた後) ときも
 ``already_aligned`` に数える (予定の CSV は取り込みのときのままなので)。
@@ -27,6 +31,8 @@ from datetime import date, timedelta
 from app.services.kaipoke.name_match import normalize_name_key
 from app.services.kaipoke.plan_actual_compare import (
     CAT_TIME,
+    TAG_DUP_ACTUAL,
+    TAG_DUP_PLAN,
     PARow,
     _pair_group,
     _staff_key,
@@ -116,6 +122,24 @@ def _staff_label(row: PARow) -> str:
     return "・".join(names)
 
 
+def _ambiguous(
+    tags: list[str], p: PARow, a: PARow, plans: list[PARow], actuals: list[PARow]
+) -> bool:
+    """組み違えのおそれがあるか (重複の目印・職員ごとの予定と実績の行の数の違い)。
+
+    同日複数 (同じ職員が別々の時刻に 2 行以上) の目印だけでは止めない。予定と実績が
+    同じ数なら、時刻の順に組むので取り違えない (午前・午後とも実績がある運用)。
+    """
+    if TAG_DUP_PLAN in tags or TAG_DUP_ACTUAL in tags:
+        return True
+    for k in p.staff_set | a.staff_set:
+        n_plan = sum(1 for r in plans if k in r.staff_set)
+        n_actual = sum(1 for r in actuals if k in r.staff_set)
+        if n_plan != n_actual:
+            return True
+    return False
+
+
 def _pick_visit(
     candidates: list[GapVisit], *, staff_key: str, start: str, end: str | None = None
 ) -> list[GapVisit]:
@@ -165,6 +189,9 @@ def find_actual_gaps(
             if e.category != CAT_TIME or e.plan is None or e.actual is None:
                 continue
             p, a = e.plan, e.actual
+            if _ambiguous(e.tags, p, a, plans[key], actuals[key]):
+                result.unmatched += 1
+                continue
             candidates = [v for v in visits_by_key.get(key, []) if v.id not in used]
             hits = _pick_visit(candidates, staff_key=p.staff_key, start=p.start)
             if len(hits) != 1:

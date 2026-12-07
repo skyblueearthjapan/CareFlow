@@ -163,6 +163,48 @@ def test_same_patient_twice_a_day_paired_correctly() -> None:
     assert res.gaps[0].actual_start == "09:40"
 
 
+def test_twice_a_day_with_one_actual_is_not_listed() -> None:
+    """同じ方・同じ職員の 1 日 2 回 (9:00・14:00) に実績が 14:20 の 1 行だけ。
+
+    貪欲に組むと「9:00 → 14:20」になりうる。どちらの回か決まらないので出さず、
+    ``unmatched`` に数える。
+    """
+    am = _visit(MON, "A様", "09:00", "09:30", "職員1")
+    pm = _visit(MON, "A様", "14:00", "14:30", "職員1")
+    res = find_actual_gaps(
+        [
+            _row(MON, "A様", "職員1", "09:00", "09:30"),
+            _row(MON, "A様", "職員1", "14:00", "14:30"),
+        ],
+        [_row(MON, "A様", "職員1", "14:20", "14:50")],
+        [am, pm],
+        set(),
+        TODAY,
+    )
+    assert res.gaps == []
+    assert res.unmatched == 1
+
+
+def test_duplicate_plan_rows_not_listed() -> None:
+    """予定側に同じ担当・同じ時刻の行が 2 本 (重複) → 組み違えのおそれがあるので出さない。"""
+    v = _visit(MON, "A様", "09:00", "09:30", "職員1")
+    res = find_actual_gaps(
+        [
+            _row(MON, "A様", "職員1", "09:00", "09:30"),
+            _row(MON, "A様", "職員1", "09:00", "09:30"),
+        ],
+        [
+            _row(MON, "A様", "職員1", "10:00", "10:30"),
+            _row(MON, "A様", "職員1", "11:00", "11:30"),
+        ],
+        [v],
+        set(),
+        TODAY,
+    )
+    assert res.gaps == []
+    assert res.unmatched == 2
+
+
 def test_two_person_staff_swap_is_not_a_gap() -> None:
     """2 名訪問で職員名１・２が入れ替わっただけ (時刻は同じ) → 出さない。"""
     v = _visit(MON, "A様", "09:00", "09:30", "職員1", "職員2")

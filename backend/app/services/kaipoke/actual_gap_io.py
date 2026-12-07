@@ -49,6 +49,7 @@ MSG_FUTURE = "まだ実績の無い週なので、ずれは見ていません"
 MSG_ACTUAL_FAILED = "実績を読めなかったので、ずれは見ていません"
 MSG_ACTUAL_EMPTY = "カイポケに実績がまだ無いので、ずれは見ていません"
 MSG_NO_PLAN = "取り込みのときの予定が見つからないので、ずれは見ていません"
+MSG_BUSY = "別の読み込み中なので、ずれは見ていません"
 
 
 class ActualGapNotChecked(Exception):  # noqa: N818 — 「見ていない」は失敗ではない
@@ -89,17 +90,36 @@ def _rows_to_csv(rows: list[dict[str, Any]]) -> str:
 
 async def fetch_week_actuals(
     db: AsyncSession, client: KaipokeClient, week_start: date, today: date
-) -> None:
-    """週の今日までの日を含む月の実績 CSV を取って置く。取れなければ ``ActualGapNotChecked``。"""
+) -> list[str]:
+    """週の今日までの日を含む月の実績 CSV を取って置き、取れた月 (``YYYY-MM``) を返す。
+
+    RPA が塞がっていれば export を呼ばずに ``ActualGapNotChecked(MSG_BUSY)``
+    (``fetch_month_csv(wait=False)`` は空きを待たないため、ここで 1 回だけ確かめる)。
+    月をまたぐ週で片方の月が空・失敗なら、その月は飛ばして取れた月だけで見る。
+    どの月も取れなければ ``ActualGapNotChecked``。
+    """
+    from app.services.kaipoke.sources import _MSG_JOB_RUNNING, _MSG_RPA_BUSY, _rpa_busy_reason
+
     days = past_week_days(week_start, today)
     if not days:
         raise ActualGapNotChecked(MSG_FUTURE)
+    busy = await _rpa_busy_reason(db, client, job_id=None)
+    if busy is not None:
+        # 状態を確かめられなかったときは「読めなかった」(塞がっているとは限らない)。
+        raise ActualGapNotChecked(
+            MSG_BUSY if busy in (_MSG_JOB_RUNNING, _MSG_RPA_BUSY) else MSG_ACTUAL_FAILED
+        )
+    fetched: list[str] = []
+    failed = False
     for month in months_of(days):
         result = await fetch_month_csv(db, client, KIND_ACTUAL_CSV, month, wait=False)
-        if result.status != STATUS_OK:
-            raise ActualGapNotChecked(
-                MSG_ACTUAL_EMPTY if result.error is None else MSG_ACTUAL_FAILED
-            )
+        if result.status == STATUS_OK:
+            fetched.append(month)
+        elif result.error is not None:
+            failed = True
+    if not fetched:
+        raise ActualGapNotChecked(MSG_ACTUAL_FAILED if failed else MSG_ACTUAL_EMPTY)
+    return fetched
 
 
 async def _plan_rows(db: AsyncSession, week_start: date) -> list[DatedRow]:
@@ -136,12 +156,22 @@ async def _plan_rows(db: AsyncSession, week_start: date) -> list[DatedRow]:
     return out
 
 
-async def _actual_rows(db: AsyncSession, week_start: date, today: date) -> list[DatedRow]:
+async def _actual_rows(
+    db: AsyncSession, week_start: date, today: date, months: list[str] | None = None
+) -> list[DatedRow]:
+    """置いてある実績の写し → 週の今日までの日の行。
+
+    ``months`` を渡せばその月だけを読む (いま取れた月)。実績の無い月・読めなかった月は
+    飛ばし、どの月も無いときだけ ``ActualGapNotChecked``。
+    """
     days = past_week_days(week_start, today)
     if not days:
         raise ActualGapNotChecked(MSG_FUTURE)
     out: list[DatedRow] = []
+    found = False
     for month in months_of(days):
+        if months is not None and month not in months:
+            continue
         year, mon = int(month[:4]), int(month[5:7])
         snap = await db.scalar(
             select(KaipokeSourceSnapshot).where(
@@ -150,10 +180,13 @@ async def _actual_rows(db: AsyncSession, week_start: date, today: date) -> list[
             )
         )
         if snap is None or snap.status != STATUS_OK:
-            raise ActualGapNotChecked(MSG_ACTUAL_FAILED)
+            continue
+        found = True
         out += month_dated_rows(
             parse_rows(_rows_to_csv(snap.rows or [])), year=year, month=mon, week_start=week_start
         )
+    if not found:
+        raise ActualGapNotChecked(MSG_ACTUAL_FAILED)
     return out
 
 
@@ -191,9 +224,14 @@ async def _week_visits(db: AsyncSession, week_start: date, today: date) -> list[
     ]
 
 
-async def compute_week_gaps(db: AsyncSession, week_start: date, today: date) -> ActualGapResult:
-    """置いてある予定・実績の写しと、いまのらく助の訪問からずれを出す (RPA は呼ばない)。"""
-    actual = await _actual_rows(db, week_start, today)
+async def compute_week_gaps(
+    db: AsyncSession, week_start: date, today: date, months: list[str] | None = None
+) -> ActualGapResult:
+    """置いてある予定・実績の写しと、いまのらく助の訪問からずれを出す (RPA は呼ばない)。
+
+    ``months`` は実績を読む月 (``fetch_week_actuals`` が返した月)。省けば置いてある月すべて。
+    """
+    actual = await _actual_rows(db, week_start, today, months)
     plan = await _plan_rows(db, week_start)
     visits = await _week_visits(db, week_start, today)
     checked = await load_checked_in_visit_ids(db, [v.id for v in visits])
@@ -223,7 +261,8 @@ class AlignOverlap:
 @dataclass
 class AlignResult:
     aligned: list[uuid.UUID] = field(default_factory=list)
-    #: 合わせなかった訪問 → 理由 (``not_found`` = もうずれていない / ``not_planned``)。
+    #: 合わせなかった訪問 → 理由 (``not_found`` = 訪問が無い / ``no_longer_gap`` =
+    #: もうずれの一覧に無い (合わせ済み・予定や実績が変わった) / ``not_planned`` = 予定でない)。
     skipped: list[tuple[uuid.UUID, str]] = field(default_factory=list)
     overlaps: list[AlignOverlap] = field(default_factory=list)
 
@@ -247,28 +286,40 @@ async def align_visits(
     ``ActualGapCheckedInError`` を投げる。
     """
     from app.api.v1.schedule_v2 import _apply_visit_move_week_only
-    from app.services.op_log_service import fmt_time, fmt_weekday, record_op
+    from app.services.op_log_service import (
+        clear_redo_branch,
+        fmt_time,
+        fmt_weekday,
+        record_op,
+    )
 
     requested = list(dict.fromkeys(visit_ids))
+    # 訪問の行を FOR UPDATE で押さえてから打刻を確かめる。打刻の行は訪問を外部キーで
+    # 指すので、PostgreSQL では押さえている間の打刻の書き込みが commit まで待つ
+    # (確かめた後に打刻が入って時刻だけ動く、を防ぐ)。SQLite では何もしない。
     targets = list(
         (
             await db.scalars(
-                select(Visit).where(Visit.id.in_(requested), Visit.deleted_at.is_(None))
+                select(Visit)
+                .where(Visit.id.in_(requested), Visit.deleted_at.is_(None))
+                .with_for_update()
             )
         ).all()
     )
-    # 2 名訪問の組 (同じ方・日・開始) も打刻を確かめる (組ごと動くため)。
+    # 2 名訪問の組 (同じ方・日・開始) も押さえて打刻を確かめる (組ごと動くため)。
     group_ids: set[uuid.UUID] = set()
     for v in targets:
         group_ids.update(
             (
                 await db.scalars(
-                    select(Visit.id).where(
+                    select(Visit.id)
+                    .where(
                         Visit.patient_id == v.patient_id,
                         Visit.visit_date == v.visit_date,
                         Visit.start_time == v.start_time,
                         Visit.deleted_at.is_(None),
                     )
+                    .with_for_update()
                 )
             ).all()
         )
@@ -281,11 +332,21 @@ async def align_visits(
     result = AlignResult()
     op_group = uuid.uuid4()
     moved_ids: set[uuid.UUID] = set()
+    #: 実際に動かした訪問 (組の相手として一緒に動いたものは入れない・重なりを 2 度出さない)。
+    moved_heads: list[Visit] = []
+    cleared_weeks: set[tuple[int, int]] = set()
     for vid in requested:
+        if vid in moved_ids:
+            # 古い 2 名訪問 (1 人 1 行) の相手: 先の訪問と組で動いた。もう一度は動かさない。
+            result.aligned.append(vid)
+            continue
         gap = gaps.get(vid)
         visit = by_id.get(vid)
-        if gap is None or visit is None:
+        if visit is None:
             result.skipped.append((vid, "not_found"))
+            continue
+        if gap is None:
+            result.skipped.append((vid, "no_longer_gap"))
             continue
         if visit.status != VISIT_STATUS_PLANNED:
             result.skipped.append((vid, "not_planned"))
@@ -308,6 +369,10 @@ async def align_visits(
         )
         iso_year, iso_week, iso_wd = visit.visit_date.isocalendar()
         weekday = iso_wd - 1
+        # 「戻る」の redo 枝は週ごとに 1 回だけ消す (各 record_op は clear_redo=False)。
+        if (iso_year, iso_week) not in cleared_weeks:
+            await clear_redo_branch(db, user_id=user_id, iso_year=iso_year, iso_week=iso_week)
+            cleared_weeks.add((iso_year, iso_week))
         journal = partial(
             record_op,
             db,
@@ -370,9 +435,10 @@ async def align_visits(
             },
             clear_redo=False,
         )
+        moved_heads.append(visit)
         result.aligned.append(vid)
 
-    result.overlaps = await _find_overlaps(db, [by_id[v] for v in result.aligned], moved_ids)
+    result.overlaps = await _find_overlaps(db, moved_heads, moved_ids)
     return result
 
 

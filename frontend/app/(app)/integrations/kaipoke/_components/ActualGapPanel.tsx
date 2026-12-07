@@ -33,6 +33,20 @@ export function actualGapKey(g: ActualGap): string {
   ].join('|');
 }
 
+/**
+ * 合わせなかった理由 → 知らせの文 (backend ``AlignResult.skipped`` の理由)。
+ * 打刻のある訪問は 1 件でもあれば全体が 409 になり、エラーの知らせで出る。
+ */
+const SKIP_MESSAGES: Record<string, (n: number) => string> = {
+  no_longer_gap: (n) => `${n} 件は、もうずれていないため合わせていません`,
+  not_planned: (n) => `${n} 件は、予定の状態ではない（済み・取消など）ため合わせていません`,
+  not_found: (n) => `${n} 件は、訪問が見つからないため合わせていません`,
+};
+
+function skipMessage(reason: string, n: number): string {
+  return SKIP_MESSAGES[reason]?.(n) ?? `${n} 件は合わせていません`;
+}
+
 function staffLabel(name: string): string {
   return name
     .split('・')
@@ -83,6 +97,16 @@ export function ActualGapPanel({
     [data, kept],
   );
 
+  /** 置いてある写しから一覧を出し直す (GET・カイポケは呼ばない)。 */
+  const reload = async () => {
+    try {
+      const res = await check.mutateAsync({ weekStart, reload: true });
+      if (res.checked) setData(res);
+    } catch {
+      // 出し直せなくても、いまの一覧を残す。
+    }
+  };
+
   const runAlign = async (targets: ActualGap[]) => {
     try {
       const res = await align.mutateAsync({
@@ -95,18 +119,14 @@ export function ActualGapPanel({
       if (res.aligned.length > 0) {
         toast.success(`${res.aligned.length} 件をカイポケの実績の時刻に合わせました`);
       }
-      if (res.skipped.length > 0) {
-        toast.warning(`${res.skipped.length} 件は、もうずれていないため合わせていません`);
-      }
+      const skippedBy = new Map<string, number>();
+      for (const s of res.skipped) skippedBy.set(s.reason, (skippedBy.get(s.reason) ?? 0) + 1);
+      for (const [reason, n] of skippedBy) toast.warning(skipMessage(reason, n));
     } catch (e) {
       toast.error(apiErrorMessage(e, '実績の時刻に合わせられませんでした'));
-      // 打刻された訪問などを一覧から外すため、置いてある写しから出し直す。
-      try {
-        setData(await check.mutateAsync({ weekStart, reload: true }));
-      } catch {
-        // 出し直せなくても、いまの一覧を残す。
-      }
     }
+    // 合わせなかった行 (打刻された・もうずれていない など) を一覧に合わせるため、出し直す。
+    await reload();
   };
 
   const alignAll = () => {

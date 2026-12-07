@@ -578,7 +578,8 @@ async def fetch_month_csv(
     """予定 (``plan_csv``) か実績 (``actual_csv``) の CSV を 1 か月 (``YYYY-MM``) 取って置く。
 
     ``wait=False`` は RPA の空きを待たずに 1 回だけ呼ぶ (画面の 1 回の要求の中で使うため。
-    塞がっていれば失敗として残す)。
+    塞がっていれば失敗として残す)。空きの確かめはしないので、呼び出し側が先に
+    ``_rpa_busy_reason`` で 1 回確かめる (``actual_gap_io.fetch_week_actuals``)。
     """
     division = _CSV_DIVISIONS.get(kind)
     if division is None:

@@ -6818,6 +6818,7 @@ async def check_actual_gaps(
     """読み取りだけ。実績が取れなくても失敗にせず ``checked=False`` で理由を返す。"""
     from app.services.kaipoke.actual_gap_io import (
         MSG_ACTUAL_FAILED,
+        MSG_BUSY,
         ActualGapNotChecked,
         compute_week_gaps,
         fetch_week_actuals,
@@ -6829,15 +6830,13 @@ async def check_actual_gaps(
         # 取り直し (段階 0) のジョブが RPA を使っている間は呼ばない (知らせなので 409 にはしない)。
         await _raise_if_source_job_running(db)
     except HTTPException:
-        return ActualGapsRead(
-            week_start=week_start,
-            checked=False,
-            message="カイポケの別の読み込み中なので、ずれは見ていません",
-        )
+        return ActualGapsRead(week_start=week_start, checked=False, message=MSG_BUSY)
     today = jst_today()
     try:
-        await fetch_week_actuals(db, kaipoke, week_start, today)
-        result = await compute_week_gaps(db, week_start, today)
+        # ほかの RPA のジョブ・RPA の作業が動いている間も export を呼ばず「見ていません」
+        # (確かめは fetch_week_actuals の中で 1 回だけ)。
+        months = await fetch_week_actuals(db, kaipoke, week_start, today)
+        result = await compute_week_gaps(db, week_start, today, months)
     except ActualGapNotChecked as exc:
         return ActualGapsRead(week_start=week_start, checked=False, message=exc.message)
     except Exception:  # 知らせのための読み取り。取り込みの結果を壊さない

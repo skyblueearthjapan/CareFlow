@@ -143,24 +143,71 @@ describe('ActualGapPanel', () => {
     expect(screen.queryByTestId('actual-gap-panel')).toBeNull();
   });
 
-  it('［実績に合わせる］はその 1 件を送り、合わせた行を外す', async () => {
-    checkMutateAsync.mockResolvedValue(
-      result([gap('v1', '加藤 花子', '16:35', '15:30'), gap('v2', '並木 太郎', '10:00', '10:30')]),
-    );
+  it('［実績に合わせる］はその 1 件を送り、合わせた後に一覧を出し直す', async () => {
+    checkMutateAsync
+      .mockResolvedValueOnce(
+        result([
+          gap('v1', '加藤 花子', '16:35', '15:30'),
+          gap('v2', '並木 太郎', '10:00', '10:30'),
+        ]),
+      )
+      .mockResolvedValueOnce(result([gap('v2', '並木 太郎', '10:00', '10:30')]));
     alignMutateAsync.mockResolvedValue({ aligned: ['v1'], skipped: [], overlaps: [] });
     const user = userEvent.setup();
     render(<Panel />);
     const rows = await screen.findAllByTestId('actual-gap-row');
     await user.click(within(rows[0]!).getByTestId('actual-gap-align'));
     expect(alignMutateAsync).toHaveBeenCalledWith({ weekStart: WEEK, visitIds: ['v1'] });
+    await waitFor(() =>
+      expect(checkMutateAsync).toHaveBeenLastCalledWith({ weekStart: WEEK, reload: true }),
+    );
     await waitFor(() => expect(screen.getAllByTestId('actual-gap-row')).toHaveLength(1));
     expect(screen.getByTestId('actual-gap-row')).toHaveTextContent('並木 太郎様');
   });
 
-  it('［N 件とも実績に合わせる］は確かめの窓のあとで全部を送り、重なりを知らせる', async () => {
-    checkMutateAsync.mockResolvedValue(
-      result([gap('v1', '加藤 花子', '16:35', '15:30'), gap('v2', '並木 太郎', '10:00', '10:30')]),
+  it('合わせなかった行は出し直した一覧に合わせ、理由ごとに知らせる', async () => {
+    const { toast } = await import('sonner');
+    vi.mocked(toast.warning).mockClear();
+    checkMutateAsync
+      .mockResolvedValueOnce(
+        result([
+          gap('v1', '加藤 花子', '16:35', '15:30'),
+          gap('v2', '並木 太郎', '10:00', '10:30'),
+          gap('v3', '小俣 一郎', '11:00', '11:30'),
+        ]),
+      )
+      // 出し直し: v2 はもうずれていない・v3 は予定でない (どちらも一覧から消える)
+      .mockResolvedValueOnce(result([], { alreadyAligned: 1 }));
+    alignMutateAsync.mockResolvedValue({
+      aligned: ['v1'],
+      skipped: [
+        { visitId: 'v2', reason: 'no_longer_gap' },
+        { visitId: 'v3', reason: 'not_planned' },
+      ],
+      overlaps: [],
+    });
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const user = userEvent.setup();
+    render(<Panel />);
+    await user.click(await screen.findByTestId('actual-gap-align-all'));
+    await waitFor(() => expect(screen.queryByTestId('actual-gap-panel')).toBeNull());
+    expect(checkMutateAsync).toHaveBeenLastCalledWith({ weekStart: WEEK, reload: true });
+    expect(toast.warning).toHaveBeenCalledWith('1 件は、もうずれていないため合わせていません');
+    expect(toast.warning).toHaveBeenCalledWith(
+      '1 件は、予定の状態ではない（済み・取消など）ため合わせていません',
     );
+    confirmSpy.mockRestore();
+  });
+
+  it('［N 件とも実績に合わせる］は確かめの窓のあとで全部を送り、重なりを知らせる', async () => {
+    checkMutateAsync
+      .mockResolvedValueOnce(
+        result([
+          gap('v1', '加藤 花子', '16:35', '15:30'),
+          gap('v2', '並木 太郎', '10:00', '10:30'),
+        ]),
+      )
+      .mockResolvedValueOnce(result([], { alreadyAligned: 2 }));
     alignMutateAsync.mockResolvedValue({
       aligned: ['v1', 'v2'],
       skipped: [],
