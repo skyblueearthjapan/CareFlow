@@ -56,8 +56,10 @@ export function useKaipokeView(): {
       // 覚えさせられなくても (プライベートの窓など)、この回は切り替える。
     }
     const url = new URL(window.location.href);
-    if (url.searchParams.has('view')) {
+    // ?month= は「新しい画面で見る」からの 1 回だけの指定なので、切り替えたら一緒に外す
+    if (url.searchParams.has('view') || url.searchParams.has('month')) {
       url.searchParams.delete('view');
+      url.searchParams.delete('month');
       window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
     }
     setChosen({ view: v });

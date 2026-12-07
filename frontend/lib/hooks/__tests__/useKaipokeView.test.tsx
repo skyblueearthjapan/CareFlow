@@ -81,6 +81,18 @@ describe('useKaipokeView', () => {
     expect(window.localStorage.getItem(KAIPOKE_VIEW_KEY)).toBe('old');
   });
 
+  it('setView を呼ぶと ?month= (1 回だけの指定) も一緒に外す', () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/integrations/kaipoke?view=new&month=2026-12#prep-step-2',
+    );
+    const { result } = renderHook(() => useKaipokeView());
+    act(() => result.current.setView('old'));
+    expect(window.location.search).toBe('');
+    expect(window.location.hash).toBe('#prep-step-2');
+  });
+
   it('同じページのまま ?view= が変わると、それに付いていく (覚えた値は変えない)', () => {
     window.localStorage.setItem(KAIPOKE_VIEW_KEY, 'old');
     nav.params = new URLSearchParams('');
