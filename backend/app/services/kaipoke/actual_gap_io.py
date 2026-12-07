@@ -24,7 +24,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import and_, delete, or_, select
 
 from app.models.kaipoke_actual_gap_choice import (
     CHOICE_ACTUAL,
@@ -369,7 +369,6 @@ async def list_week_gaps(
     訪問を刻印付きで作り直したとき、人が戻したものを自動で合わせ直してしまうため。
     """
     result = await compute_week_gaps(db, week_start, today, months)
-    read_at = datetime.now(UTC)
     choice_rows = await _choice_rows(db, {week_start + timedelta(days=i) for i in range(7)})
     choices = {k: c.choice for k, c in choice_rows.items()}
     out = WeekGaps(result=result)
@@ -399,14 +398,23 @@ async def list_week_gaps(
             ask.append(g)
     result.gaps = ask
     if forget_human_reverted and human_reverted:
-        # 1 文で消す: 同時の /check が同じ行を消しても StaleDataError にならず、
-        # 読んだ後に［実績に合わせる］で覚え直した答え (updated_at が新しい) は残る。
+        # 1 文で消す: 同時の /check が同じ行を消しても StaleDataError にならない。
+        # 行ごとに「読んだときの updated_at より新しくない」ものだけ消すので、読んだ後に
+        # ［実績に合わせる］で覚え直した答えは、時計や commit の順に関係なく残る。
+        seen = [choice_rows[gap_key(g)] for g in human_reverted]
         await db.execute(
             delete(KaipokeActualGapChoice)
             .where(
-                KaipokeActualGapChoice.id.in_([choice_rows[gap_key(g)].id for g in human_reverted]),
                 KaipokeActualGapChoice.choice == CHOICE_ACTUAL,
-                KaipokeActualGapChoice.updated_at <= read_at,
+                or_(
+                    *(
+                        and_(
+                            KaipokeActualGapChoice.id == c.id,
+                            KaipokeActualGapChoice.updated_at <= c.updated_at,
+                        )
+                        for c in seen
+                    )
+                ),
             )
             .execution_options(synchronize_session="fetch")
         )

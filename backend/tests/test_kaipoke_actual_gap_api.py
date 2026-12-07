@@ -1296,8 +1296,13 @@ async def test_restore_snapshot_is_not_reapplied(client, db, stub) -> None:
 
 
 @pytest.mark.asyncio
-async def test_choice_updated_after_read_is_not_forgotten(db, stub) -> None:
-    """人が戻したずれの答えを外すとき、読んだ後に覚え直した答え (updated_at が新しい) は残す。"""
+async def test_choice_updated_after_read_is_not_forgotten(db, stub, monkeypatch) -> None:
+    """人が戻したずれの答えを外すとき、読んだ後に覚え直した答え (updated_at が新しい) は残し、
+    読んだときのままの答えは消す (境目の両側)。"""
+    from sqlalchemy import update
+
+    from app.models.kaipoke_actual_gap_choice import KaipokeActualGapChoice
+    from app.services.kaipoke import actual_gap_io
     from app.services.kaipoke.actual_gap_io import list_week_gaps
 
     seeded = await _seed(db)
@@ -1306,15 +1311,31 @@ async def test_choice_updated_after_read_is_not_forgotten(db, stub) -> None:
     stub.by_month["2026-12"] = _actual_csv()
     await _answer(db, stub, seeded, admin_id, "actual")
     await _undo(db, admin_id)
-    # 読んだ後に［実績に合わせる］で覚え直した (別の要求) のと同じ: updated_at が読んだ時刻より後
-    (c,) = await _choices(db)
-    c.updated_at = datetime.now(UTC) + timedelta(minutes=5)
-    await db.commit()
 
+    real_choice_rows = actual_gap_io._choice_rows
+
+    async def rows_then_realigned(session, days):
+        rows = await real_choice_rows(session, days)
+        # 読んだ直後に、別の要求が［実績に合わせる］で覚え直したのと同じ (ORM の写しは古いまま)
+        await session.execute(
+            update(KaipokeActualGapChoice)
+            .values(updated_at=datetime.now(UTC) + timedelta(minutes=5))
+            .execution_options(synchronize_session=False)
+        )
+        return rows
+
+    monkeypatch.setattr(actual_gap_io, "_choice_rows", rows_then_realigned)
     out = await list_week_gaps(db, WEEK, TODAY, forget_human_reverted=True)
     await db.commit()
     assert [g.visit_id for g in out.result.gaps] == [seeded["visit_id"]]
     assert [c.choice for c in await _choices(db)] == ["actual"]
+
+    # 覚え直しが無ければ (読んだときのまま) 消える
+    monkeypatch.setattr(actual_gap_io, "_choice_rows", real_choice_rows)
+    db.expire_all()
+    await list_week_gaps(db, WEEK, TODAY, forget_human_reverted=True)
+    await db.commit()
+    assert await _choices(db) == []
 
 
 @pytest.mark.asyncio
