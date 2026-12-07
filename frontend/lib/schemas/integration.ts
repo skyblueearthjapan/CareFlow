@@ -912,3 +912,47 @@ export const PlanActualCompareRequestSchema = z.object({
   month: z.string().regex(/^\d{4}-\d{2}$/, 'YYYY-MM で入力してください'),
 });
 export type PlanActualCompareRequest = z.infer<typeof PlanActualCompareRequestSchema>;
+
+// --- 実績だけ時刻が変わった訪問 (inbound-actual-gap-design-2026-12-07) -------------
+
+export const ActualGapSchema = z.object({
+  visitId: z.string(),
+  visitDate: z.string(),
+  patientName: z.string(),
+  staffName: z.string(),
+  planStart: z.string(),
+  planEnd: z.string(),
+  actualStart: z.string(),
+  actualEnd: z.string(),
+});
+export type ActualGap = z.infer<typeof ActualGapSchema>;
+
+export const ActualGapsSchema = z.object({
+  weekStart: z.string(),
+  /** false = 実績を読めなかった・まだ無い (message に理由) */
+  checked: z.boolean(),
+  message: z.string().nullable().optional(),
+  gaps: z.array(ActualGapSchema).default([]),
+  /** 時刻ズレだが、らく助の訪問が 1 件に決まらなかった数 */
+  unmatched: z.number().default(0),
+  checkedIn: z.number().default(0),
+  alreadyAligned: z.number().default(0),
+});
+export type ActualGaps = z.infer<typeof ActualGapsSchema>;
+
+export const ActualGapsAlignResultSchema = z.object({
+  aligned: z.array(z.string()).default([]),
+  skipped: z.array(z.object({ visitId: z.string(), reason: z.string() })).default([]),
+  overlaps: z
+    .array(
+      z.object({
+        visitId: z.string(),
+        staffName: z.string(),
+        otherPatientName: z.string(),
+        otherStart: z.string(),
+        otherEnd: z.string(),
+      }),
+    )
+    .default([]),
+});
+export type ActualGapsAlignResult = z.infer<typeof ActualGapsAlignResultSchema>;

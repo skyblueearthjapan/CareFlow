@@ -167,6 +167,13 @@ export function useInbound({
   // 成功後は計画を消す (resetPlan) が、これはトーストと違って画面に残す。
   // 次の読み込み・週の切り替え・次の取り込みで消す。
   const [importFeasibility, setImportFeasibility] = useState<ImportFeasibility | null>(null);
+  // 取り込みの後に、カイポケで実績だけ時刻が変わった訪問を確かめる週 (設計
+  // inbound-actual-gap-design-2026-12-07 §3-2)。今日までの日を含む週の訪問を取り込んだときだけ。
+  // 次の読み込み・週の切り替え・次の取り込みで消す。
+  const [actualGapWeek, setActualGapWeek] = useState<string | null>(null);
+  // ［予定のままにする］を選んだずれ (この画面を開いている間だけ・週を替えても残す)。
+  const [keptActualGaps, setKeptActualGaps] = useState<ReadonlySet<string>>(() => new Set());
+  const keepActualGap = (key: string) => setKeptActualGaps((prev) => new Set(prev).add(key));
   const [confirm, setConfirm] = useState(false);
   // 取り込み対象 (kaipoke-event-two-way-design.md §3-③): false = 訪問＋イベント (従来) /
   // true = イベントのみ (訪問には一切触れない・RPA 1オペで所要も約半分)
@@ -317,17 +324,20 @@ export function useInbound({
     setWeekOffset((o) => Math.min(MAX_FUTURE_WEEKS, o + delta));
     resetPlan();
     setImportFeasibility(null);
+    setActualGapWeek(null);
   };
 
   const goToThisWeek = () => {
     setWeekOffset(0);
     resetPlan();
     setImportFeasibility(null);
+    setActualGapWeek(null);
   };
 
   const runDiff = async () => {
     resetPlan();
     setImportFeasibility(null);
+    setActualGapWeek(null);
     // ❶ 訪問(smart) → イベント を直列で取得 (RPA は単一スロットのため並列不可)。
     // 片方が失敗しても他方は続行し、失敗側は Alert / eventsError で明示する。
     // イベントのみモードでは訪問取得を丸ごとスキップする (訪問盤面に一切触れない)。
@@ -374,6 +384,7 @@ export function useInbound({
     setApplyError(null);
     setApplyRetryable(false);
     setImportFeasibility(null);
+    setActualGapWeek(null);
     const parts: string[] = [];
     let failed = false;
     let feasibility: ImportFeasibility | null = null;
@@ -400,6 +411,8 @@ export function useInbound({
         }
         feasibility = res.feasibility ?? null;
         setImportFeasibility(feasibility);
+        // 今日までの日を含む週なら、カイポケの実績とのずれを確かめる (失敗しても取り込みは済んでいる)。
+        if (weekStart.getTime() <= Date.now()) setActualGapWeek(weekStartStr);
       } catch (e) {
         failed = true;
         if (e instanceof ApiError && e.status === 409 && apiErrorMessage(e) === 'kaipoke busy') {
@@ -500,6 +513,10 @@ export function useInbound({
     applyRetryable,
     /** 取り込みで新しく出た無理・注意 (成功後も画面に残す) */
     importFeasibility,
+    /** 実績だけ時刻が変わった訪問を確かめる週 (取り込みの後だけ) */
+    actualGapWeek,
+    keptActualGaps,
+    keepActualGap,
     hasEventChanges,
     // 取り込み対象モード (③イベントのみ取込)
     eventsOnly,

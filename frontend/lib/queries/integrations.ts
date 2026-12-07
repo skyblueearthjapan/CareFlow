@@ -15,6 +15,8 @@ import { fetcher } from '@/lib/api/fetcher';
 import { FEASIBILITY_MARKS_KEY } from '@/lib/queries/feasibility';
 import { SMART_PREVIEW_DETACHED } from '@/lib/kaipokeOps';
 import type {
+  ActualGaps,
+  ActualGapsAlignResult,
   InboundSnapshotList,
   SnapshotRestoreResult,
   ApplyInboundRequest,
@@ -1030,6 +1032,57 @@ export function useApplySmartInbound() {
       // 実現性の印と、取り込み後の確認のベルを読み直す。
       void qc.invalidateQueries({ queryKey: FEASIBILITY_MARKS_KEY });
       void qc.invalidateQueries({ queryKey: ['notifications'] });
+    },
+  });
+}
+
+// --- 実績だけ時刻が変わった訪問 (inbound-actual-gap-design-2026-12-07) -------------
+
+/**
+ * 取り込みの後のずれの確かめ。``reload=false`` はカイポケの実績 CSV を読む (POST check)、
+ * ``reload=true`` は置いてある写しから出し直す (GET・カイポケを呼ばない)。
+ */
+export function useCheckActualGaps() {
+  const { data: session } = useSession();
+  const accessToken = session?.accessToken ?? null;
+  const refreshToken = session?.refreshToken ?? null;
+
+  return useMutation<ActualGaps, Error, { weekStart: string; reload?: boolean }>({
+    mutationFn: ({ weekStart, reload }) =>
+      reload
+        ? fetcher<ActualGaps>(
+            `/api/v1/integrations/kaipoke/actual-gaps?week_start=${encodeURIComponent(weekStart)}`,
+            { accessToken, refreshToken },
+          )
+        : fetcher<ActualGaps>('/api/v1/integrations/kaipoke/actual-gaps/check', {
+            method: 'POST',
+            body: JSON.stringify({ weekStart }),
+            accessToken,
+            refreshToken,
+            signal: AbortSignal.timeout(240_000),
+          }),
+  });
+}
+
+/** らく助の訪問を、カイポケの実績の時刻に合わせる。 */
+export function useAlignActualGaps() {
+  const { data: session } = useSession();
+  const accessToken = session?.accessToken ?? null;
+  const refreshToken = session?.refreshToken ?? null;
+  const qc = useQueryClient();
+
+  return useMutation<ActualGapsAlignResult, Error, { weekStart: string; visitIds: string[] }>({
+    mutationFn: (payload) =>
+      fetcher<ActualGapsAlignResult>('/api/v1/integrations/kaipoke/actual-gaps/align', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        accessToken,
+        refreshToken,
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['visits'] });
+      void qc.invalidateQueries({ queryKey: ['board'] });
+      void qc.invalidateQueries({ queryKey: FEASIBILITY_MARKS_KEY });
     },
   });
 }

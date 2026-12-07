@@ -47,6 +47,12 @@ vi.mock('@/lib/queries/integrations', () => ({
     error: null,
   }),
   useCorrectionItems: () => ({ ...idleQuery, data: { items: [] } }),
+  // 取り込みの後のずれの確かめ (この試験では 0 件)。
+  useCheckActualGaps: () => ({
+    ...idleMutation,
+    mutateAsync: () => Promise.resolve({ weekStart: '', checked: true, gaps: [], unmatched: 0 }),
+  }),
+  useAlignActualGaps: () => ({ ...idleMutation }),
 }));
 
 const toastSuccess = vi.fn();

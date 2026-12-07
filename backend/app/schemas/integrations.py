@@ -1075,3 +1075,64 @@ class ReverseSheetResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
     sheet_id: UUID
     item_count: int
+
+
+# --- 実績だけ時刻が変わった訪問 (inbound-actual-gap-design-2026-12-07) ----------
+
+
+class ActualGapRead(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    visit_id: UUID = Field(alias="visitId")
+    visit_date: date = Field(alias="visitDate")
+    patient_name: str = Field(alias="patientName")
+    staff_name: str = Field(alias="staffName")
+    plan_start: str = Field(alias="planStart")
+    plan_end: str = Field(alias="planEnd")
+    actual_start: str = Field(alias="actualStart")
+    actual_end: str = Field(alias="actualEnd")
+
+
+class ActualGapsRead(BaseModel):
+    """週のずれの一覧。``checked=False`` のときは ``message`` に見ていない理由。"""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    week_start: date = Field(alias="weekStart")
+    checked: bool
+    message: str | None = None
+    gaps: list[ActualGapRead] = Field(default_factory=list)
+    unmatched: int = 0
+    checked_in: int = Field(default=0, alias="checkedIn")
+    already_aligned: int = Field(default=0, alias="alreadyAligned")
+
+
+class ActualGapsCheckRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    week_start: date = Field(alias="weekStart")
+
+
+class ActualGapsAlignRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    week_start: date = Field(alias="weekStart")
+    visit_ids: list[UUID] = Field(alias="visitIds", min_length=1, max_length=200)
+
+
+class ActualGapSkippedRead(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    visit_id: UUID = Field(alias="visitId")
+    reason: str
+
+
+class ActualGapOverlapRead(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    visit_id: UUID = Field(alias="visitId")
+    staff_name: str = Field(alias="staffName")
+    other_patient_name: str = Field(alias="otherPatientName")
+    other_start: str = Field(alias="otherStart")
+    other_end: str = Field(alias="otherEnd")
+
+
+class ActualGapsAlignResult(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    aligned: list[UUID] = Field(default_factory=list)
+    skipped: list[ActualGapSkippedRead] = Field(default_factory=list)
+    overlaps: list[ActualGapOverlapRead] = Field(default_factory=list)

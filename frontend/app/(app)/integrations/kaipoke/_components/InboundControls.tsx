@@ -32,6 +32,7 @@ import type {
 
 import { SyncReportButton } from '@/components/integrations/SyncReportButton';
 import { EventVisitConflictNotice } from '@/components/schedule/v2/EventVisitConflictNotice';
+import { ActualGapPanel } from './ActualGapPanel';
 import { ImportFeasibilityPanel } from './ImportFeasibilityPanel';
 import { type InboundVm, fmtDayLabel, fmtRelativeWeek, fmtWeekLabel } from './useInbound';
 
@@ -442,6 +443,15 @@ export function InboundControls({
 
       {/* ── 取り込み後の確認 (新しく出た無理・注意)。成功後も次の読み込みまで残す ── */}
       <ImportFeasibilityPanel feasibility={importFeasibility} />
+
+      {/* ── 取り込みの後: カイポケで実績だけ時刻が変わっている訪問 (今日までの日を含む週だけ) ── */}
+      {vm.actualGapWeek ? (
+        <ActualGapPanel
+          weekStart={vm.actualGapWeek}
+          kept={vm.keptActualGaps}
+          onKeep={vm.keepActualGap}
+        />
+      ) : null}
 
       {/* ── 確認ダイアログ ── */}
       {/* ── 直近の取り込み (PO 要望 2026-08-09: どの週を取り込んだかを枠内で見える化)。

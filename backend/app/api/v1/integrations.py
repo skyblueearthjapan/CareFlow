@@ -32,6 +32,13 @@ from app.models.patient import Patient
 from app.models.user import User
 from app.schemas._pagination import Paginated
 from app.schemas.integrations import (
+    ActualGapOverlapRead,
+    ActualGapRead,
+    ActualGapsAlignRequest,
+    ActualGapsAlignResult,
+    ActualGapsCheckRequest,
+    ActualGapSkippedRead,
+    ActualGapsRead,
     CorrectionBulkSelect,
     CorrectionItemRead,
     CorrectionItemUpdate,
@@ -6737,4 +6744,169 @@ async def smart_inbound_apply(
         diff=diff_result,
         replace=replace_read,
         feasibility=feasibility_read,
+    )
+
+
+# --- 実績だけ時刻が変わった訪問 (inbound-actual-gap-design-2026-12-07) ------------
+# 取り込みの後に画面が ``/actual-gaps/check`` を呼び、カイポケの実績 CSV を読んで
+# ずれを出す。取り込みの要求そのものには入れない (RPA の export が加わると、取り込みの
+# 要求が Cloudflare の 100 秒を超えうるため。取り込みは実績の失敗と無関係に終わる)。
+
+
+def _actual_gaps_read(week_start: date, result) -> ActualGapsRead:
+    return ActualGapsRead(
+        week_start=week_start,
+        checked=True,
+        gaps=[
+            ActualGapRead(
+                visit_id=g.visit_id,
+                visit_date=g.visit_date,
+                patient_name=g.patient_name,
+                staff_name=g.staff_name,
+                plan_start=g.plan_start,
+                plan_end=g.plan_end,
+                actual_start=g.actual_start,
+                actual_end=g.actual_end,
+            )
+            for g in result.gaps
+        ],
+        unmatched=result.unmatched,
+        checked_in=result.checked_in,
+        already_aligned=result.already_aligned,
+    )
+
+
+def _ensure_monday(week_start: date) -> None:
+    if week_start.weekday() != 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="weekStart は月曜日を指定してください",
+        )
+
+
+@router.get(
+    "/kaipoke/actual-gaps",
+    response_model=ActualGapsRead,
+    summary="実績だけ時刻が変わった訪問の一覧 (置いてある写しから・RPA を呼ばない・admin)",
+)
+async def get_actual_gaps(
+    db: DbDep,
+    _user: Annotated[User, Depends(require_role("admin"))],
+    week_start: Annotated[date, Query()],
+) -> ActualGapsRead:
+    from app.services.kaipoke.actual_gap_io import ActualGapNotChecked, compute_week_gaps
+
+    _ensure_monday(week_start)
+    try:
+        result = await compute_week_gaps(db, week_start, jst_today())
+    except ActualGapNotChecked as exc:
+        return ActualGapsRead(week_start=week_start, checked=False, message=exc.message)
+    return _actual_gaps_read(week_start, result)
+
+
+@router.post(
+    "/kaipoke/actual-gaps/check",
+    response_model=ActualGapsRead,
+    summary="取り込みの後: カイポケの実績 CSV を読み、実績だけ時刻が変わった訪問を出す (admin)",
+)
+async def check_actual_gaps(
+    payload: ActualGapsCheckRequest,
+    db: DbDep,
+    _user: Annotated[User, Depends(require_role("admin"))],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+) -> ActualGapsRead:
+    """読み取りだけ。実績が取れなくても失敗にせず ``checked=False`` で理由を返す。"""
+    from app.services.kaipoke.actual_gap_io import (
+        MSG_ACTUAL_FAILED,
+        ActualGapNotChecked,
+        compute_week_gaps,
+        fetch_week_actuals,
+    )
+
+    week_start = payload.week_start
+    _ensure_monday(week_start)
+    try:
+        # 取り直し (段階 0) のジョブが RPA を使っている間は呼ばない (知らせなので 409 にはしない)。
+        await _raise_if_source_job_running(db)
+    except HTTPException:
+        return ActualGapsRead(
+            week_start=week_start,
+            checked=False,
+            message="カイポケの別の読み込み中なので、ずれは見ていません",
+        )
+    today = jst_today()
+    try:
+        await fetch_week_actuals(db, kaipoke, week_start, today)
+        result = await compute_week_gaps(db, week_start, today)
+    except ActualGapNotChecked as exc:
+        return ActualGapsRead(week_start=week_start, checked=False, message=exc.message)
+    except Exception:  # 知らせのための読み取り。取り込みの結果を壊さない
+        logger.exception("actual-gaps check failed: week=%s", week_start)
+        await db.rollback()
+        return ActualGapsRead(week_start=week_start, checked=False, message=MSG_ACTUAL_FAILED)
+    await db.commit()
+    return _actual_gaps_read(week_start, result)
+
+
+@router.post(
+    "/kaipoke/actual-gaps/align",
+    response_model=ActualGapsAlignResult,
+    summary="らく助の訪問を、カイポケの実績の時刻に合わせる (admin)",
+)
+async def align_actual_gaps(
+    payload: ActualGapsAlignRequest,
+    db: DbDep,
+    user: Annotated[User, Depends(require_role("admin"))],
+) -> ActualGapsAlignResult:
+    """既存の「今週だけ移動」と同じ道で動かす (2 名訪問の組も一緒・操作の記録を残す)。
+
+    打刻が付いた訪問が 1 件でもあれば何も変えずに 409。
+    """
+    from app.services.kaipoke.actual_gap_io import (
+        ActualGapCheckedInError,
+        ActualGapNotChecked,
+        align_visits,
+    )
+
+    _ensure_monday(payload.week_start)
+    try:
+        result = await align_visits(
+            db,
+            week_start=payload.week_start,
+            visit_ids=payload.visit_ids,
+            today=jst_today(),
+            user_id=user.id,
+        )
+        await db.commit()
+    except ActualGapCheckedInError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"打刻された訪問が {len(exc.visit_ids)} 件あります（QR の時刻が正です）。"
+                "一覧を読み直してください"
+            ),
+        ) from exc
+    except ActualGapNotChecked as exc:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.message) from exc
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="同じ方・同じ時刻の訪問がすでにあるため、合わせられませんでした",
+        ) from exc
+    return ActualGapsAlignResult(
+        aligned=result.aligned,
+        skipped=[ActualGapSkippedRead(visit_id=v, reason=r) for v, r in result.skipped],
+        overlaps=[
+            ActualGapOverlapRead(
+                visit_id=o.visit_id,
+                staff_name=o.staff_name,
+                other_patient_name=o.other_patient_name,
+                other_start=o.other_start,
+                other_end=o.other_end,
+            )
+            for o in result.overlaps
+        ],
     )

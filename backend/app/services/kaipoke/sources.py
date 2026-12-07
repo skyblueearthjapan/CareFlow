@@ -573,23 +573,28 @@ async def fetch_month_csv(
     month: str,
     *,
     job_id: uuid.UUID | None = None,
+    wait: bool = True,
 ) -> SourceFetchResult:
-    """予定 (``plan_csv``) か実績 (``actual_csv``) の CSV を 1 か月 (``YYYY-MM``) 取って置く。"""
+    """予定 (``plan_csv``) か実績 (``actual_csv``) の CSV を 1 か月 (``YYYY-MM``) 取って置く。
+
+    ``wait=False`` は RPA の空きを待たずに 1 回だけ呼ぶ (画面の 1 回の要求の中で使うため。
+    塞がっていれば失敗として残す)。
+    """
     division = _CSV_DIVISIONS.get(kind)
     if division is None:
         raise ValueError(f"not a csv kind: {kind}")
     period_start = _month_start(month)
     credentials = await get_credentials_payload(db)
     await db.commit()
+
+    def _call() -> Awaitable[str]:
+        return _export_one(client=client, month=month, division=division, credentials=credentials)
+
     try:
-        csv_text = await call_when_idle(
-            db,
-            client,
-            job_id=job_id,
-            call=lambda: _export_one(
-                client=client, month=month, division=division, credentials=credentials
-            ),
-        )
+        if wait:
+            csv_text = await call_when_idle(db, client, job_id=job_id, call=_call)
+        else:
+            csv_text = await _call()
     except (RpaUnavailableError, KaipokeApiError) as exc:
         return await _store(
             db, kind=kind, period_start=period_start, job_id=job_id, error=_short(exc)
