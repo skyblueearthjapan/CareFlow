@@ -379,8 +379,12 @@ async def build_events_plan(
     week_start: date,
     tasks: list[dict[str, Any]],
     covered_dates: set[date] | None = None,
+    read_started_at: datetime | None = None,
 ) -> EventsPlan:
     """RPA の tasks と staff_events(source='kaipoke') を突合して差分計画を作る。
+
+    ``read_started_at`` = 読みのジョブを始めた時刻 (started_at・無ければ created_at)。
+    「カイポケに見当たらない控え」を数えるとき、それより後に置いた控えを数えない。
 
     ``covered_dates`` = RPA が実際に表示できた週の日付集合 (result["week_dates"])。
     月跨ぎ週では要求週の一部 (例: 8/31) が表示されないことがあり、その日は
@@ -465,7 +469,12 @@ async def build_events_plan(
     plan.seen_keys = seen_keys
     plan.read_days = sorted(week_days - set(plan.uncovered_days) - keyless_days)
     plan.kaipoke_deletes_not_found = len(
-        await find_not_found_deletes(db, seen_keys=seen_keys, days=set(plan.read_days))
+        await find_not_found_deletes(
+            db,
+            seen_keys=seen_keys,
+            days=set(plan.read_days),
+            read_started_at=read_started_at,
+        )
     )
     to_delete = await active_delete_external_ids(db)
 

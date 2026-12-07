@@ -21,11 +21,11 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.api.v1 import integrations as integrations_module
 from app.core.security import create_access_token, hash_password
@@ -793,6 +793,47 @@ async def test_start_with_only_running_deletes_is_409(
     assert stub_kaipoke.calls == []
 
 
+@pytest.mark.asyncio
+async def test_start_returns_count_of_running_deletes_skipped(
+    client, db, stub_kaipoke, fixed_today
+) -> None:
+    """ほかの行と一緒に送るとき、送っている途中の控えは送らず、その件数を返す。"""
+    admin = await _admin(db)
+    staff = await _staff(db)
+    evs = [await _event(db, staff, d) for d in (date(2026, 12, 9), date(2026, 12, 10))]
+    for ev in evs:
+        await _delete(client, admin, ev)
+    in_flight, other = sorted(await _tombstones(db), key=lambda r: r.event_date)
+    await _running_outbound_job(db, [str(in_flight.id)])
+
+    res = await client.post(
+        START_URL,
+        headers=_bearer(admin),
+        json={
+            "weekStart": WEEK.isoformat(),
+            "eventIds": [],
+            "deleteIds": [str(in_flight.id), str(other.id)],
+        },
+    )
+    assert res.status_code == 202, res.text
+    assert res.json()["deleteCount"] == 1
+    assert res.json()["deleteSkippedRunning"] == 1
+    assert [d["external_ref"] for d in stub_kaipoke.calls[-1]["deletes"]] == [str(other.id)]
+
+    # 送っている途中の控えが無ければ 0
+    await _delete(client, admin, await _event(db, staff, date(2026, 12, 11)))
+    (third,) = [t for t in await _tombstones(db) if t.event_date == date(2026, 12, 11)]
+    await db.execute(update(KaipokeJob).values(status="completed"))
+    await db.commit()
+    res = await client.post(
+        START_URL,
+        headers=_bearer(admin),
+        json={"weekStart": WEEK.isoformat(), "eventIds": [], "deleteIds": [str(third.id)]},
+    )
+    assert res.status_code == 202, res.text
+    assert res.json()["deleteSkippedRunning"] == 0
+
+
 async def _outbound_jobs(db) -> list[KaipokeJob]:
     stmt = (
         select(KaipokeJob)
@@ -1080,6 +1121,61 @@ async def test_not_found_note_skips_tombstone_after_read(
         PREVIEW_URL, headers=_bearer(admin), json={"weekStart": WEEK.isoformat()}
     )
     assert [r["note"] for r in res.json()["deletes"]] == [NOT_FOUND_NOTE]
+
+
+@pytest.mark.asyncio
+async def test_inbound_not_found_count_skips_tombstone_placed_during_read(client, db) -> None:
+    """読みの途中 (読み始めた後) に置いた控えは、取り込みの「見当たらない」にも数えない。
+
+    送る窓の「見当たりません」(build_delete_rows) と同じ決め方にそろえる。
+    """
+    from app.services.kaipoke.events_delete import find_not_found_deletes
+    from app.services.kaipoke.events_inbound import build_events_plan
+
+    admin = await _admin(db)
+    staff = await _staff(db)
+    d = date(2026, 12, 9)
+    await _delete(client, admin, await _event(db, staff, d))
+    (t,) = await _tombstones(db)
+    t.requested_at = datetime(2026, 12, 8, 10, 20, tzinfo=UTC)
+    await db.commit()
+
+    read_10 = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
+    read_1030 = datetime(2026, 12, 8, 10, 30, tzinfo=UTC)
+    plan = await build_events_plan(db, week_start=WEEK, tasks=[], read_started_at=read_10)
+    assert plan.kaipoke_deletes_not_found == 0
+    plan = await build_events_plan(db, week_start=WEEK, tasks=[], read_started_at=read_1030)
+    assert plan.kaipoke_deletes_not_found == 1
+
+    # 時刻の無い (naive) 読み始めも UTC として比べる
+    naive = await find_not_found_deletes(
+        db, seen_keys=set(), days={d}, read_started_at=read_10.replace(tzinfo=None)
+    )
+    assert naive == []
+    assert await find_not_found_deletes(db, seen_keys=set(), days={d}) == [t.external_id]
+
+
+@pytest.mark.asyncio
+async def test_inbound_preview_counts_only_tombstones_before_read(
+    client, db, stub_kaipoke, fixed_today
+) -> None:
+    """取り込みのプレビュー (API) が、読みのジョブの読み始めを数え方に渡す。"""
+    admin = await _admin(db)
+    staff = await _staff(db)
+    await _delete(client, admin, await _event(db, staff, date(2026, 12, 9)))
+    (t,) = await _tombstones(db)
+    # 控えを未来に置いた形 (読み始めより後) にする
+    t.requested_at = datetime.now(UTC) + timedelta(hours=1)
+    await db.commit()
+
+    stub_kaipoke.tasks = []
+    res = await client.post(
+        "/api/v1/integrations/events-inbound-preview",
+        headers=_bearer(admin),
+        json={"weekStart": WEEK.isoformat()},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["kaipokeDeletesNotFound"] == 0
 
 
 # ---------------------------------------------------------------------------

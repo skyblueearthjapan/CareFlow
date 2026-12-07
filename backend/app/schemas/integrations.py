@@ -781,6 +781,8 @@ class EventsOutboundStartRead(BaseModel):
     status: Literal["running"] = "running"
     count: int
     delete_count: int = Field(default=0, alias="deleteCount")
+    # 選んだ控えのうち、送っている途中のため今回は送らなかった件数 (無ければ 0)。
+    delete_skipped_running: int = Field(default=0, alias="deleteSkippedRunning")
 
 
 class EventsOutboundStatusRead(BaseModel):

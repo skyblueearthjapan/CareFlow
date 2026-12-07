@@ -240,24 +240,32 @@ async def find_not_found_deletes(
     *,
     seen_keys: set[str],
     days: set[date],
+    read_started_at: datetime | None = None,
 ) -> list[str]:
     """読めた日の「まだ消す」控えのうち、カイポケの読みに番号が無いものの番号。read-only。
 
     人がカイポケで先に消したらしい控え。ここでは書き換えない (プレビューは読むだけ・
     済みにするのは送ったときの RPA の already_gone だけ)。``days`` は番号の有無を
     言える日 (月〜土・表示された日・番号の無い行が無い日) だけを渡す。
+    ``read_started_at`` (読み始めた時刻) を渡すと、それより前に置いた控えだけを数える
+    (build_delete_rows の「見当たりません」と同じ — 読みの途中に置いた控えは数えない)。
     """
     if not days:
         return []
     rows = (
-        await db.scalars(
-            select(StaffEventKaipokeDelete.external_id).where(
+        await db.execute(
+            select(StaffEventKaipokeDelete.external_id, StaffEventKaipokeDelete.requested_at).where(
                 StaffEventKaipokeDelete.status.in_(ACTIVE_DELETE_STATUSES),
                 StaffEventKaipokeDelete.event_date.in_(days),
             )
         )
     ).all()
-    return sorted(ext for ext in rows if ext not in seen_keys)
+    return sorted(
+        ext
+        for ext, requested_at in rows
+        if ext not in seen_keys
+        and (read_started_at is None or as_utc(read_started_at) > as_utc(requested_at))
+    )
 
 
 async def latest_event_read(

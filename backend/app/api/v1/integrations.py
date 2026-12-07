@@ -4488,6 +4488,7 @@ async def events_inbound_preview(
         week_start=payload.week_start,
         tasks=result["tasks"],
         covered_dates=_events_covered_dates(result),
+        read_started_at=job.started_at or job.created_at,
     )
 
     from app.services.kaipoke.events_inbound import find_event_visit_conflicts
@@ -4696,6 +4697,7 @@ async def events_inbound_preview_status(
         week_start=job.week_start,
         tasks=result["tasks"],
         covered_dates=_events_covered_dates(result),
+        read_started_at=job.started_at or job.created_at,
     )
     from app.services.kaipoke.events_inbound import find_event_visit_conflicts
 
@@ -5022,6 +5024,7 @@ async def events_outbound_apply_start(
     # items とは別の欄 deletes で渡す (§3-4)。
     sent_deletes = []
     running_only = False
+    skipped_running = 0
     if payload.delete_ids:
         wanted_deletes = set(payload.delete_ids)
         wanted_rows = [
@@ -5031,6 +5034,8 @@ async def events_outbound_apply_start(
         ]
         sent_deletes = [r for r in wanted_rows if r.sendable][:MAX_DELETES_PER_SEND]
         running_only = bool(wanted_rows) and all(r.reason == RUNNING_REASON for r in wanted_rows)
+        # ほかの行と一緒に送るとき、送っている途中の控えは今回は送らない — 件数を画面に返す。
+        skipped_running = sum(1 for r in wanted_rows if r.reason == RUNNING_REASON)
     deletes = to_rpa_deletes(sent_deletes)
     if not items and not deletes and running_only:
         # 選んだ控えがどれも送っている途中: 「送れるものが無い」ではなく、待ってもらう。
@@ -5093,14 +5098,17 @@ async def events_outbound_apply_start(
     except BaseException:
         # 思わぬ例外・取り消し (CancelledError): ジョブを running のまま残さない
         # (残すと月をまとめて送るが 409 のまま止まる)。片づけは取り消されないよう守る。
+        # 取り消しが重なると、守った片づけが動いている間に依存の後始末がリクエストの
+        # セッションを閉じる — 片づけは自前のセッションで、ジョブを番号で取り直して行う。
+        job_id = job.id
         try:
             await asyncio.shield(
-                _fail_outbound_job(
-                    db, job, "RPA の呼び出しが途中で止まりました。結果を確かめてください"
+                _fail_outbound_job_in_new_session(
+                    job_id, "RPA の呼び出しが途中で止まりました。結果を確かめてください"
                 )
             )
         except BaseException:
-            logger.exception("events-outbound: 止まったジョブの片づけに失敗しました job=%s", job.id)
+            logger.exception("events-outbound: 止まったジョブの片づけに失敗しました job=%s", job_id)
         raise
     if not resp.get("success"):
         error = str(resp.get("error") or "individual-tasks-apply の起動に失敗しました")
@@ -5108,7 +5116,23 @@ async def events_outbound_apply_start(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=error)
 
     await _commit_or_409(db)
-    return EventsOutboundStartRead(job_id=job.id, count=len(items), delete_count=len(deletes))
+    return EventsOutboundStartRead(
+        job_id=job.id,
+        count=len(items),
+        delete_count=len(deletes),
+        delete_skipped_running=skipped_running,
+    )
+
+
+async def _fail_outbound_job_in_new_session(job_id: UUID, error: str) -> None:
+    """リクエストのセッションを使わずに、送っているジョブを失敗で閉じる。"""
+    from app.db.session import get_session_factory
+
+    async with get_session_factory()() as fresh:
+        job = await fresh.scalar(select(KaipokeJob).where(KaipokeJob.id == job_id))
+        if job is None or job.status != "running":
+            return
+        await _fail_outbound_job(fresh, job, error)
 
 
 async def _fail_outbound_job(db, job: KaipokeJob, error: str) -> EventsOutboundStatusRead:
