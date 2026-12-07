@@ -229,7 +229,7 @@ export function KaipokeConsole({
           </Card>
 
           <Card className="flex-1 space-y-4 p-5" data-testid="legacy-inbound">
-            <InboundControls vm={inbound} />
+            <InboundControls vm={inbound} typeCount={false} />
             <div className="space-y-2 border-t border-border-default pt-3">
               <h3 className="text-sm font-bold text-text-primary">この時点に戻す</h3>
               <p className="text-xs text-text-muted">

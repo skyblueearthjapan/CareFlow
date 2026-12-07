@@ -112,7 +112,14 @@ export function InboundSnapshotList({ vm }: { vm: InboundVm }) {
   );
 }
 
-export function InboundControls({ vm }: { vm: InboundVm }) {
+export function InboundControls({
+  vm,
+  typeCount = true,
+}: {
+  vm: InboundVm;
+  /** 確かめの窓で、変わる件数の打ち込みを求めるか (前の画面では求めない・PO 12/7)。 */
+  typeCount?: boolean;
+}) {
   const {
     busy,
     credentialsConfigured,
@@ -147,7 +154,7 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
   // 確かめの窓で打ち込んだ件数。窓を開くたびに空へ戻す。
   const [typedCount, setTypedCount] = useState('');
   const affected = inboundAffectedCount(smartPlan, eventsPlan);
-  const countOk = affected === 0 || typedCount.trim() === String(affected);
+  const countOk = !typeCount || affected === 0 || typedCount.trim() === String(affected);
   // ボタンと確かめの窓の言葉は、その週で実際にすることに合わせる
   // (イベントだけ・打刻のある日だけの週は、丸ごと入れ替えない)。
   const action: 'replace' | 'diff' | 'events' =
@@ -606,19 +613,21 @@ export function InboundControls({ vm }: { vm: InboundVm }) {
                 <span className="tnum font-bold" data-testid="inbound-confirm-expected">
                   {affected}
                 </span>{' '}
-                件です。続けるときは、この件数を打ち込んでください。
+                件です。{typeCount && '続けるときは、この件数を打ち込んでください。'}
               </p>
-              <label className="flex items-center gap-2">
-                <Input
-                  inputMode="numeric"
-                  value={typedCount}
-                  onChange={(e) => setTypedCount(e.target.value)}
-                  aria-label="変わる件数"
-                  className="h-8 w-24"
-                  data-testid="inbound-confirm-count"
-                />
-                件
-              </label>
+              {typeCount && (
+                <label className="flex items-center gap-2">
+                  <Input
+                    inputMode="numeric"
+                    value={typedCount}
+                    onChange={(e) => setTypedCount(e.target.value)}
+                    aria-label="変わる件数"
+                    className="h-8 w-24"
+                    data-testid="inbound-confirm-count"
+                  />
+                  件
+                </label>
+              )}
             </div>
           )}
           <DialogFooter>

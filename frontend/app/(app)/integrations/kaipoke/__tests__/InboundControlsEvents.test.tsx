@@ -341,6 +341,31 @@ describe('InboundControls — smart-inbound', () => {
     expect(runApply).toHaveBeenCalledTimes(1);
   });
 
+  it('⑤-3 前の画面 (typeCount=false)：件数は見せるが、打ち込まずに［取り込む］を押せる (PO 12/7)', () => {
+    const runApply = vi.fn();
+    render(
+      <InboundControls
+        typeCount={false}
+        vm={makeVm({
+          smartPlan: SMART_PLAN,
+          eventsPlan: EVENTS_PLAN,
+          hasEventChanges: true,
+          canApply: true,
+          confirm: true,
+          runApply,
+        })}
+      />,
+    );
+    const expected = inboundAffectedCount(SMART_PLAN, EVENTS_PLAN);
+    expect(screen.getByTestId('inbound-confirm-expected')).toHaveTextContent(String(expected));
+    expect(screen.queryByTestId('inbound-confirm-count')).not.toBeInTheDocument();
+    expect(screen.queryByText(/この件数を打ち込んでください/)).not.toBeInTheDocument();
+    const ok = screen.getByRole('button', { name: '取り込む' });
+    expect(ok).toBeEnabled();
+    fireEvent.click(ok);
+    expect(runApply).toHaveBeenCalledTimes(1);
+  });
+
   it('⑤ 確認ダイアログ: 置換日ありのとき PO指示の削除警告文言と🔒保護日が表示される', () => {
     render(
       <InboundControls
