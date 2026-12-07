@@ -1311,15 +1311,21 @@ async def test_choice_updated_after_read_is_not_forgotten(db, stub, monkeypatch)
     stub.by_month["2026-12"] = _actual_csv()
     await _answer(db, stub, seeded, admin_id, "actual")
     await _undo(db, admin_id)
+    # 答えを少し過去の時刻にしておく (覚え直しの時刻も「今より前」にして、時計の時刻で
+    # 比べる作りでは消えてしまう場合を作るため)
+    (c,) = await _choices(db)
+    c.updated_at = datetime.now(UTC) - timedelta(minutes=10)
+    await db.commit()
 
     real_choice_rows = actual_gap_io._choice_rows
 
     async def rows_then_realigned(session, days):
         rows = await real_choice_rows(session, days)
-        # 読んだ直後に、別の要求が［実績に合わせる］で覚え直したのと同じ (ORM の写しは古いまま)
+        # 読んだ直後に、別の要求が［実績に合わせる］で覚え直したのと同じ (ORM の写しは古いまま)。
+        # 覚え直しの時刻は読んだ値より新しいが今より前 (PG の now() はトランザクションの始まり)。
         await session.execute(
             update(KaipokeActualGapChoice)
-            .values(updated_at=datetime.now(UTC) + timedelta(minutes=5))
+            .values(updated_at=datetime.now(UTC) - timedelta(minutes=5))
             .execution_options(synchronize_session=False)
         )
         return rows
