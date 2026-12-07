@@ -34,6 +34,7 @@ from app.models.staff_event_kaipoke_delete import (
     ACTIVE_DELETE_STATUSES,
     StaffEventKaipokeDelete,
 )
+from app.services.checkin.actuals import as_utc
 from app.services.kaipoke.events_inbound import RE_EXTERNAL_ID
 from app.services.kaipoke.events_outbound import EVENT_SOURCE_KAIPOKE
 
@@ -196,14 +197,23 @@ async def build_delete_rows(db: AsyncSession, week_start: date, today: date) -> 
             for s in (await db.scalars(select(Staff).where(Staff.id.in_(staff_ids)))).all()
         }
     running = await running_delete_ids(db) if rows else set()
-    read_days, seen_keys = await latest_event_read(db, week_start) if rows else (set(), set())
+    read_days, seen_keys, read_at = (
+        await latest_event_read(db, week_start) if rows else (set(), set(), None)
+    )
     out: list[DeleteRow] = []
     for r in rows:
         in_flight = r.id in running
         notes = []
         if r.event_date < today:
             notes.append(PAST_DATE_NOTE)
-        if r.event_date in read_days and r.external_id not in seen_keys:
+        # 読んだ後に置いた控えには添えない: らく助から送って番号が付いた行は、
+        # その読みのときカイポケにまだ無かっただけ (見当たらないとは言えない)。
+        if (
+            read_at is not None
+            and as_utc(read_at) > as_utc(r.requested_at)
+            and r.event_date in read_days
+            and r.external_id not in seen_keys
+        ):
             notes.append(NOT_FOUND_NOTE)
         out.append(
             DeleteRow(
@@ -250,10 +260,13 @@ async def find_not_found_deletes(
     return sorted(ext for ext in rows if ext not in seen_keys)
 
 
-async def latest_event_read(db: AsyncSession, week_start: date) -> tuple[set[date], set[str]]:
-    """その週を最後に読めた取り込みのプレビュー (完了したジョブ) の、読めた日と見えた番号。
+async def latest_event_read(
+    db: AsyncSession, week_start: date
+) -> tuple[set[date], set[str], datetime | None]:
+    """その週を最後に読めた取り込みのプレビュー (完了したジョブ) の、読めた日・見えた番号・
+    読み始めた時刻 (started_at・無ければ created_at)。
 
-    記録の無い古いジョブ・読めていない週は (空, 空) を返す (何も添えない)。
+    記録の無い古いジョブ・読めていない週は (空, 空, None) を返す (何も添えない)。
     """
     jobs = (
         await db.scalars(
@@ -272,15 +285,16 @@ async def latest_event_read(db: AsyncSession, week_start: date) -> tuple[set[dat
             continue
         record = (job.result_summary or {}).get("event_read")
         if not isinstance(record, dict):
-            return set(), set()
+            return set(), set(), None
         days: set[date] = set()
         for raw in record.get("days") or []:
             try:
                 days.add(date.fromisoformat(str(raw)))
             except ValueError:
                 continue
-        return days, {str(k) for k in record.get("seen_keys") or []}
-    return set(), set()
+        read_at = job.started_at or job.created_at
+        return days, {str(k) for k in record.get("seen_keys") or []}, read_at
+    return set(), set(), None
 
 
 def to_rpa_deletes(rows: list[DeleteRow]) -> list[dict[str, Any]]:

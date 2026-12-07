@@ -770,6 +770,113 @@ async def test_running_send_blocks_withdraw_and_resend(
     assert "送っている途中" in row["reason"]
 
 
+@pytest.mark.asyncio
+async def test_start_with_only_running_deletes_is_409(
+    client, db, stub_kaipoke, fixed_today
+) -> None:
+    """選んだ控えがどれも送っている途中なら、422 ではなく 409 と「待ってください」を返す。"""
+    from app.services.kaipoke.events_delete import RUNNING_REASON
+
+    admin = await _admin(db)
+    staff = await _staff(db)
+    await _delete(client, admin, await _event(db, staff, date(2026, 12, 9)))
+    (t,) = await _tombstones(db)
+    await _running_outbound_job(db, [str(t.id)])
+
+    res = await client.post(
+        START_URL,
+        headers=_bearer(admin),
+        json={"weekStart": WEEK.isoformat(), "eventIds": [], "deleteIds": [str(t.id)]},
+    )
+    assert res.status_code == 409, res.text
+    assert res.json()["detail"] == RUNNING_REASON
+    assert stub_kaipoke.calls == []
+
+
+async def _outbound_jobs(db) -> list[KaipokeJob]:
+    stmt = (
+        select(KaipokeJob)
+        .where(KaipokeJob.job_type == "push")
+        .execution_options(populate_existing=True)
+    )
+    return [
+        j for j in (await db.scalars(stmt)).all() if (j.params or {}).get("op") == "events-outbound"
+    ]
+
+
+async def _job_item_statuses(db, job: KaipokeJob) -> list[str]:
+    from app.models import KaipokeJobItem
+
+    stmt = (
+        select(KaipokeJobItem.status)
+        .where(KaipokeJobItem.job_id == job.id)
+        .execution_options(populate_existing=True)
+    )
+    return list((await db.scalars(stmt)).all())
+
+
+@pytest.mark.asyncio
+async def test_start_rpa_api_error_keeps_report_meta(
+    client, db, stub_kaipoke, fixed_today, monkeypatch
+) -> None:
+    """RPA の起動が 502/504 で失敗: ジョブは失敗・report_meta は残し・明細は pending のままにしない。"""
+    admin = await _admin(db)
+    staff = await _staff(db)
+    await _delete(client, admin, await _event(db, staff, date(2026, 12, 9)))
+    (t,) = await _tombstones(db)
+
+    async def boom(payload, *, timeout=None):
+        raise kc_module.KaipokeApiError(504, None)
+
+    monkeypatch.setattr(stub_kaipoke, "individual_tasks_apply", boom)
+    res = await client.post(
+        START_URL,
+        headers=_bearer(admin),
+        json={"weekStart": WEEK.isoformat(), "eventIds": [], "deleteIds": [str(t.id)]},
+    )
+    assert res.status_code == 502, res.text
+    (job,) = await _outbound_jobs(db)
+    assert job.status == "failed"
+    assert job.completed_at is not None
+    assert "report_meta" in job.result_summary
+    assert "504" in job.result_summary["error"]
+    statuses = await _job_item_statuses(db, job)
+    assert statuses and "pending" not in statuses
+
+
+@pytest.mark.asyncio
+async def test_start_unexpected_error_does_not_leave_job_running(
+    client, db, stub_kaipoke, fixed_today, monkeypatch
+) -> None:
+    """RPA の呼び出しで思わぬ例外: ジョブを running のまま残さず失敗にして、例外はそのまま上げる。"""
+    from app.services.kaipoke.sources import active_rpa_jobs
+
+    admin = await _admin(db)
+    staff = await _staff(db)
+    await _delete(client, admin, await _event(db, staff, date(2026, 12, 9)))
+    (t,) = await _tombstones(db)
+
+    async def boom(payload, *, timeout=None):
+        raise RuntimeError("思わぬ例外")
+
+    monkeypatch.setattr(stub_kaipoke, "individual_tasks_apply", boom)
+    with pytest.raises(RuntimeError, match="思わぬ例外"):
+        await client.post(
+            START_URL,
+            headers=_bearer(admin),
+            json={"weekStart": WEEK.isoformat(), "eventIds": [], "deleteIds": [str(t.id)]},
+        )
+    (job,) = await _outbound_jobs(db)
+    assert job.status == "failed"
+    assert "report_meta" in job.result_summary
+    assert job.result_summary["error"]
+    assert "pending" not in await _job_item_statuses(db, job)
+    assert [j for j in await active_rpa_jobs(db) if j.id == job.id] == []
+    # 控えは「まだ消す」のまま (もう一度送れる)
+    (t,) = await _tombstones(db)
+    assert t.status == "pending"
+
+
 # ---------------------------------------------------------------------------
 # 7) 休みの行・同時に消す
 # ---------------------------------------------------------------------------
@@ -918,6 +1025,61 @@ async def test_not_found_note_follows_latest_read(client, db, stub_kaipoke, fixe
         PREVIEW_URL, headers=_bearer(admin), json={"weekStart": WEEK.isoformat()}
     )
     assert [r["note"] for r in res.json()["deletes"]] == [None]
+
+
+async def _set_last_read_at(db, at: datetime) -> None:
+    """最後に完了した読み (completed_at が一番新しい fetch ジョブ) の読み始めを at にする。"""
+    stmt = (
+        select(KaipokeJob)
+        .where(KaipokeJob.job_type == "fetch")
+        .order_by(KaipokeJob.completed_at.desc())
+        .limit(1)
+    )
+    job = await db.scalar(stmt.execution_options(populate_existing=True))
+    job.started_at = at
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_not_found_note_skips_tombstone_after_read(
+    client, db, stub_kaipoke, fixed_today
+) -> None:
+    """読んだ後にらく助から送って番号が付き、それを消した控えには、まだ添えない。
+
+    10:00 読む → 10:10 送って番号 (source=kaipoke) → 10:20 消す: その読みに番号が無いのは
+    当たり前なので添えない。番号の無いまま読み直したら (10:30) 添える。
+    """
+    from app.services.kaipoke.events_delete import NOT_FOUND_NOTE
+
+    admin = await _admin(db)
+    staff = await _staff(db)
+    d = date(2026, 12, 9)
+    url = "/api/v1/integrations/events-inbound-preview"
+    stub_kaipoke.tasks = []
+
+    res = await client.post(url, headers=_bearer(admin), json={"weekStart": WEEK.isoformat()})
+    assert res.status_code == 200, res.text
+    await _set_last_read_at(db, datetime(2026, 12, 8, 10, 0, tzinfo=UTC))
+
+    # 10:10 らく助から送って番号が付いた行 (promote_sent_events の後の形)
+    ev = await _event(db, staff, d, external_id=f"901:{KID}:{d.isoformat()}")
+    await _delete(client, admin, ev)
+    (t,) = await _tombstones(db)
+    t.requested_at = datetime(2026, 12, 8, 10, 20, tzinfo=UTC)
+    await db.commit()
+
+    res = await client.post(
+        PREVIEW_URL, headers=_bearer(admin), json={"weekStart": WEEK.isoformat()}
+    )
+    assert [r["note"] for r in res.json()["deletes"]] == [None]
+
+    res = await client.post(url, headers=_bearer(admin), json={"weekStart": WEEK.isoformat()})
+    assert res.status_code == 200, res.text
+    await _set_last_read_at(db, datetime(2026, 12, 8, 10, 30, tzinfo=UTC))
+    res = await client.post(
+        PREVIEW_URL, headers=_bearer(admin), json={"weekStart": WEEK.isoformat()}
+    )
+    assert [r["note"] for r in res.json()["deletes"]] == [NOT_FOUND_NOTE]
 
 
 # ---------------------------------------------------------------------------

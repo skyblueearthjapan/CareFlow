@@ -8,6 +8,7 @@ relay endpoints to the existing kaipoke-api (Flask + Playwright) so the
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -4990,6 +4991,7 @@ async def events_outbound_apply_start(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     from app.services.kaipoke.events_delete import (
         MAX_DELETES_PER_SEND,
+        RUNNING_REASON,
         build_delete_rows,
         to_rpa_deletes,
     )
@@ -5019,14 +5021,20 @@ async def events_outbound_apply_start(
     # 1 回 3 件まで (PO 12/6 Q3〜Q5)。送っている途中の控えは送らない。
     # items とは別の欄 deletes で渡す (§3-4)。
     sent_deletes = []
+    running_only = False
     if payload.delete_ids:
         wanted_deletes = set(payload.delete_ids)
-        sent_deletes = [
+        wanted_rows = [
             r
             for r in await build_delete_rows(db, payload.week_start, jst_today())
-            if r.sendable and r.delete_id in wanted_deletes
-        ][:MAX_DELETES_PER_SEND]
+            if r.delete_id in wanted_deletes
+        ]
+        sent_deletes = [r for r in wanted_rows if r.sendable][:MAX_DELETES_PER_SEND]
+        running_only = bool(wanted_rows) and all(r.reason == RUNNING_REASON for r in wanted_rows)
     deletes = to_rpa_deletes(sent_deletes)
+    if not items and not deletes and running_only:
+        # 選んだ控えがどれも送っている途中: 「送れるものが無い」ではなく、待ってもらう。
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=RUNNING_REASON)
     if not items and not deletes:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -5079,17 +5087,24 @@ async def events_outbound_apply_start(
         await _commit_or_409(db)
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="kaipoke busy") from exc
     except KaipokeApiError as exc:
-        job.status = "failed"
-        job.completed_at = datetime.now(UTC)
-        job.result_summary = {"error": str(exc)}
-        await _commit_or_409(db)
+        # 502/504 など: report_meta を残し、送った明細を「結果不明」で閉じる。
+        await _fail_outbound_job(db, job, str(exc))
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    except BaseException:
+        # 思わぬ例外・取り消し (CancelledError): ジョブを running のまま残さない
+        # (残すと月をまとめて送るが 409 のまま止まる)。片づけは取り消されないよう守る。
+        try:
+            await asyncio.shield(
+                _fail_outbound_job(
+                    db, job, "RPA の呼び出しが途中で止まりました。結果を確かめてください"
+                )
+            )
+        except BaseException:
+            logger.exception("events-outbound: 止まったジョブの片づけに失敗しました job=%s", job.id)
+        raise
     if not resp.get("success"):
         error = str(resp.get("error") or "individual-tasks-apply の起動に失敗しました")
-        job.status = "failed"
-        job.completed_at = datetime.now(UTC)
-        job.result_summary = {"error": error}
-        await _commit_or_409(db)
+        await _fail_outbound_job(db, job, error)
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=error)
 
     await _commit_or_409(db)
