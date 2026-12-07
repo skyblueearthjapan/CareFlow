@@ -927,6 +927,15 @@ export const ActualGapSchema = z.object({
 });
 export type ActualGap = z.infer<typeof ActualGapSchema>;
 
+const ActualGapOverlapSchema = z.object({
+  visitId: z.string(),
+  staffName: z.string(),
+  otherPatientName: z.string(),
+  otherStart: z.string(),
+  otherEnd: z.string(),
+});
+export type ActualGapOverlap = z.infer<typeof ActualGapOverlapSchema>;
+
 export const ActualGapsSchema = z.object({
   weekStart: z.string(),
   /** false = 実績を読めなかった・まだ無い (message に理由) */
@@ -937,22 +946,27 @@ export const ActualGapsSchema = z.object({
   unmatched: z.number().default(0),
   checkedIn: z.number().default(0),
   alreadyAligned: z.number().default(0),
+  /** 「予定のままにする」と答えてあるので出さなかった数 (§8) */
+  keptPlanCount: z.number().default(0),
+  /** 前に実績に合わせたのに予定の時刻に戻っていたので、/check がもう一度合わせた数と中身 */
+  reappliedCount: z.number().default(0),
+  reapplied: z.array(ActualGapSchema).default([]),
+  /** 前に実績に合わせたが、打刻があるので合わせ直さなかったずれ */
+  reapplySkipped: z.array(ActualGapSchema).default([]),
+  overlaps: z.array(ActualGapOverlapSchema).default([]),
 });
 export type ActualGaps = z.infer<typeof ActualGapsSchema>;
 
 export const ActualGapsAlignResultSchema = z.object({
   aligned: z.array(z.string()).default([]),
   skipped: z.array(z.object({ visitId: z.string(), reason: z.string() })).default([]),
-  overlaps: z
-    .array(
-      z.object({
-        visitId: z.string(),
-        staffName: z.string(),
-        otherPatientName: z.string(),
-        otherStart: z.string(),
-        otherEnd: z.string(),
-      }),
-    )
-    .default([]),
+  overlaps: z.array(ActualGapOverlapSchema).default([]),
 });
 export type ActualGapsAlignResult = z.infer<typeof ActualGapsAlignResultSchema>;
+
+/** ［予定のままにする］を覚えた結果 (訪問もカイポケも変えない)。 */
+export const ActualGapsKeepPlanResultSchema = z.object({
+  kept: z.array(z.string()).default([]),
+  skipped: z.array(z.object({ visitId: z.string(), reason: z.string() })).default([]),
+});
+export type ActualGapsKeepPlanResult = z.infer<typeof ActualGapsKeepPlanResultSchema>;

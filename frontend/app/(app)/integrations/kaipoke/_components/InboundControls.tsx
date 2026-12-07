@@ -445,13 +445,7 @@ export function InboundControls({
       <ImportFeasibilityPanel feasibility={importFeasibility} />
 
       {/* ── 取り込みの後: カイポケで実績だけ時刻が変わっている訪問 (今日までの日を含む週だけ) ── */}
-      {vm.actualGapWeek ? (
-        <ActualGapPanel
-          weekStart={vm.actualGapWeek}
-          kept={vm.keptActualGaps}
-          onKeep={vm.keepActualGap}
-        />
-      ) : null}
+      {vm.actualGapWeek ? <ActualGapPanel weekStart={vm.actualGapWeek} /> : null}
 
       {/* ── 確認ダイアログ ── */}
       {/* ── 直近の取り込み (PO 要望 2026-08-09: どの週を取り込んだかを枠内で見える化)。

@@ -171,9 +171,6 @@ export function useInbound({
   // inbound-actual-gap-design-2026-12-07 §3-2)。今日までの日を含む週の訪問を取り込んだときだけ。
   // 次の読み込み・週の切り替え・次の取り込みで消す。
   const [actualGapWeek, setActualGapWeek] = useState<string | null>(null);
-  // ［予定のままにする］を選んだずれ (この画面を開いている間だけ・週を替えても残す)。
-  const [keptActualGaps, setKeptActualGaps] = useState<ReadonlySet<string>>(() => new Set());
-  const keepActualGap = (key: string) => setKeptActualGaps((prev) => new Set(prev).add(key));
   const [confirm, setConfirm] = useState(false);
   // 取り込み対象 (kaipoke-event-two-way-design.md §3-③): false = 訪問＋イベント (従来) /
   // true = イベントのみ (訪問には一切触れない・RPA 1オペで所要も約半分)
@@ -515,8 +512,6 @@ export function useInbound({
     importFeasibility,
     /** 実績だけ時刻が変わった訪問を確かめる週 (取り込みの後だけ) */
     actualGapWeek,
-    keptActualGaps,
-    keepActualGap,
     hasEventChanges,
     // 取り込み対象モード (③イベントのみ取込)
     eventsOnly,

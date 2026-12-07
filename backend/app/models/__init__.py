@@ -16,6 +16,7 @@ from app.models.course import Course
 from app.models.course_template import CourseTemplate
 from app.models.geocoding_cache import GeocodingCache
 from app.models.inbound_snapshot import InboundSnapshot
+from app.models.kaipoke_actual_gap_choice import KaipokeActualGapChoice
 from app.models.kaipoke_credential import KaipokeCredential
 from app.models.kaipoke_csv_snapshot import KaipokeCsvSnapshot
 from app.models.kaipoke_job import KaipokeJob, KaipokeJobItem
@@ -101,6 +102,7 @@ __all__ = [
     "City",
     "CorrectionSheet",
     "CorrectionSheetItem",
+    "KaipokeActualGapChoice",
     "KaipokeCredential",
     "KaipokeCsvSnapshot",
     "Course",

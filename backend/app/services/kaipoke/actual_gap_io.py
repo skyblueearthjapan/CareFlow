@@ -8,6 +8,9 @@
 * 予定の側は、取り込みで保存した週の現況 CSV (``kaipoke_csv_snapshots``) をそのまま使う。
 * 合わせるときは、既存の「今週だけ移動」(``schedule_v2._apply_visit_move_week_only``)
   と同じ道を通る (2 名訪問の組も一緒に動く・``manual_week``・操作の記録)。
+* 人の答え (実績に合わせる／予定のままにする) は ``kaipoke_actual_gap_choices`` に覚える
+  (§8)。予定のままは一覧に出さず数だけ。実績に合わせた分が取り込み直しで予定の時刻に
+  戻っていれば、``/check`` のときに同じ道でもう一度合わせる。カイポケへは書かない。
 """
 
 from __future__ import annotations
@@ -22,12 +25,18 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import or_, select
 
+from app.models.kaipoke_actual_gap_choice import (
+    CHOICE_ACTUAL,
+    CHOICE_PLAN,
+    KaipokeActualGapChoice,
+)
 from app.models.kaipoke_csv_snapshot import KaipokeCsvSnapshot
 from app.models.kaipoke_source_snapshot import KaipokeSourceSnapshot
 from app.models.patient import Patient
 from app.models.staff import Staff
 from app.models.visit import VISIT_STATUS_CANCELLED, VISIT_STATUS_PLANNED, Visit
 from app.services.kaipoke.actual_gap import (
+    ActualGap,
     ActualGapResult,
     DatedRow,
     GapVisit,
@@ -238,6 +247,144 @@ async def compute_week_gaps(
     return find_actual_gaps(plan, actual, visits, checked, today)
 
 
+# --- 人の答え (§8) ---------------------------------------------------------------
+
+#: ずれの目印 = 日・利用者・担当・予定の開始と終わり・実績の開始と終わり (訪問の id は使わない)。
+GapKey = tuple[date, str, str, str, str, str, str]
+
+
+def gap_key(g: ActualGap) -> GapKey:
+    return (
+        g.visit_date,
+        g.patient_name,
+        g.staff_name,
+        g.plan_start,
+        g.plan_end,
+        g.actual_start,
+        g.actual_end,
+    )
+
+
+def _choice_key(c: KaipokeActualGapChoice) -> GapKey:
+    return (
+        c.visit_date,
+        c.patient_name,
+        c.staff_name,
+        _hhmm(c.plan_start),
+        _hhmm(c.plan_end),
+        _hhmm(c.actual_start),
+        _hhmm(c.actual_end),
+    )
+
+
+async def _choice_rows(db: AsyncSession, days: set[date]) -> dict[GapKey, KaipokeActualGapChoice]:
+    if not days:
+        return {}
+    rows = (
+        await db.scalars(
+            select(KaipokeActualGapChoice).where(KaipokeActualGapChoice.visit_date.in_(days))
+        )
+    ).all()
+    return {_choice_key(c): c for c in rows}
+
+
+async def load_choices(db: AsyncSession, week_start: date) -> dict[GapKey, str]:
+    """週の日の答え (目印 → ``actual`` / ``plan``)。"""
+    rows = await _choice_rows(db, {week_start + timedelta(days=i) for i in range(7)})
+    return {k: c.choice for k, c in rows.items()}
+
+
+async def record_choices(
+    db: AsyncSession, gaps: list[ActualGap], choice: str, user_id: uuid.UUID
+) -> None:
+    """答えを覚える (同じ目印があれば答えを置き換える)。commit は呼び出し側。"""
+    if not gaps:
+        return
+    existing = await _choice_rows(db, {g.visit_date for g in gaps})
+    for g in gaps:
+        key = gap_key(g)
+        row = existing.get(key)
+        if row is None:
+            row = KaipokeActualGapChoice(
+                visit_date=g.visit_date,
+                patient_name=g.patient_name,
+                staff_name=g.staff_name,
+                plan_start=time.fromisoformat(g.plan_start),
+                plan_end=time.fromisoformat(g.plan_end),
+                actual_start=time.fromisoformat(g.actual_start),
+                actual_end=time.fromisoformat(g.actual_end),
+                choice=choice,
+                chosen_by_user_id=user_id,
+            )
+            db.add(row)
+            existing[key] = row
+        else:
+            row.choice = choice
+            row.chosen_by_user_id = user_id
+    await db.flush()
+
+
+@dataclass
+class WeekGaps:
+    """人に聞くずれと、答えてあるずれ。"""
+
+    #: ``gaps`` = まだ答えていないずれだけ。``kept_plan`` = 予定のままと答えた数。
+    result: ActualGapResult
+    #: 実績に合わせると答えたのに、らく助の訪問が予定の時刻に戻っているずれ (合わせ直す)。
+    to_reapply: list[ActualGap] = field(default_factory=list)
+    #: 実績に合わせると答えたのに、もう打刻があるので合わせ直さないずれ。
+    checked_in_answered: list[ActualGap] = field(default_factory=list)
+
+
+async def list_week_gaps(
+    db: AsyncSession, week_start: date, today: date, months: list[str] | None = None
+) -> WeekGaps:
+    """ずれを出し、人の答えで分ける (RPA は呼ばない・訪問は変えない)。"""
+    result = await compute_week_gaps(db, week_start, today, months)
+    choices = await load_choices(db, week_start)
+    out = WeekGaps(result=result)
+    ask: list[ActualGap] = []
+    for g in result.gaps:
+        answer = choices.get(gap_key(g))
+        if answer == CHOICE_PLAN:
+            result.kept_plan += 1
+        elif answer == CHOICE_ACTUAL:
+            out.to_reapply.append(g)
+        else:
+            ask.append(g)
+    result.gaps = ask
+    out.checked_in_answered = [
+        g for g in result.checked_in_gaps if choices.get(gap_key(g)) == CHOICE_ACTUAL
+    ]
+    return out
+
+
+async def keep_plan(
+    db: AsyncSession,
+    *,
+    week_start: date,
+    visit_ids: list[uuid.UUID],
+    today: date,
+    user_id: uuid.UUID,
+) -> tuple[list[uuid.UUID], list[tuple[uuid.UUID, str]]]:
+    """［予定のままにする］を覚える。訪問もカイポケも変えない。commit は呼び出し側。
+
+    目印は画面から受け取らず、合わせるときと同じく置いてある写しから出し直したずれで決める。
+    戻り値 = (覚えた訪問の id, 覚えなかった訪問の id と理由 ``no_longer_gap``)。
+    """
+    gaps = {g.visit_id: g for g in (await compute_week_gaps(db, week_start, today)).gaps}
+    kept: list[ActualGap] = []
+    skipped: list[tuple[uuid.UUID, str]] = []
+    for vid in dict.fromkeys(visit_ids):
+        g = gaps.get(vid)
+        if g is None:
+            skipped.append((vid, "no_longer_gap"))
+        else:
+            kept.append(g)
+    await record_choices(db, kept, CHOICE_PLAN, user_id)
+    return [g.visit_id for g in kept], skipped
+
+
 # --- 合わせる ------------------------------------------------------------------
 
 
@@ -262,7 +409,8 @@ class AlignOverlap:
 class AlignResult:
     aligned: list[uuid.UUID] = field(default_factory=list)
     #: 合わせなかった訪問 → 理由 (``not_found`` = 訪問が無い / ``no_longer_gap`` =
-    #: もうずれの一覧に無い (合わせ済み・予定や実績が変わった) / ``not_planned`` = 予定でない)。
+    #: もうずれの一覧に無い (合わせ済み・予定や実績が変わった) / ``not_planned`` = 予定でない /
+    #: ``checked_in`` = 打刻がある (``skip_checked_in=True`` のときだけ))。
     skipped: list[tuple[uuid.UUID, str]] = field(default_factory=list)
     overlaps: list[AlignOverlap] = field(default_factory=list)
 
@@ -278,12 +426,14 @@ async def align_visits(
     visit_ids: list[uuid.UUID],
     today: date,
     user_id: uuid.UUID,
+    skip_checked_in: bool = False,
 ) -> AlignResult:
-    """ずれの訪問を実績の時刻に合わせる。commit は呼び出し側。
+    """ずれの訪問を実績の時刻に合わせ、答え (``actual``) を覚える。commit は呼び出し側。
 
     実績の時刻は画面から受け取らず、置いてある写しから出し直したずれの一覧で決める。
     打刻が 1 つでも付いていれば (2 名訪問の組を含む) 何も変えずに
-    ``ActualGapCheckedInError`` を投げる。
+    ``ActualGapCheckedInError`` を投げる。``skip_checked_in=True`` (取り込みの後に
+    合わせ直すとき) は投げずに、打刻のある訪問だけ ``checked_in`` で飛ばす。
     """
     from app.api.v1.schedule_v2 import _apply_visit_move_week_only
     from app.services.op_log_service import (
@@ -307,9 +457,9 @@ async def align_visits(
         ).all()
     )
     # 2 名訪問の組 (同じ方・日・開始) も押さえて打刻を確かめる (組ごと動くため)。
-    group_ids: set[uuid.UUID] = set()
+    group_of: dict[uuid.UUID, set[uuid.UUID]] = {}
     for v in targets:
-        group_ids.update(
+        group_of[v.id] = set(
             (
                 await db.scalars(
                     select(Visit.id)
@@ -323,9 +473,11 @@ async def align_visits(
                 )
             ).all()
         )
+    group_ids = set().union(*group_of.values())
     checked = await load_checked_in_visit_ids(db, list(group_ids))
-    if checked:
+    if checked and not skip_checked_in:
         raise ActualGapCheckedInError(sorted(checked, key=str))
+    blocked = {vid for vid, ids in group_of.items() if ids & checked}
 
     gaps = {g.visit_id: g for g in (await compute_week_gaps(db, week_start, today)).gaps}
     by_id = {v.id: v for v in targets}
@@ -335,15 +487,22 @@ async def align_visits(
     #: 実際に動かした訪問 (組の相手として一緒に動いたものは入れない・重なりを 2 度出さない)。
     moved_heads: list[Visit] = []
     cleared_weeks: set[tuple[int, int]] = set()
+    #: 合わせたずれ (答え ``actual`` を覚える)。
+    answered: list[ActualGap] = []
     for vid in requested:
         if vid in moved_ids:
             # 古い 2 名訪問 (1 人 1 行) の相手: 先の訪問と組で動いた。もう一度は動かさない。
             result.aligned.append(vid)
+            if vid in gaps:
+                answered.append(gaps[vid])
             continue
         gap = gaps.get(vid)
         visit = by_id.get(vid)
         if visit is None:
             result.skipped.append((vid, "not_found"))
+            continue
+        if vid in blocked:
+            result.skipped.append((vid, "checked_in"))
             continue
         if gap is None:
             result.skipped.append((vid, "no_longer_gap"))
@@ -437,7 +596,9 @@ async def align_visits(
         )
         moved_heads.append(visit)
         result.aligned.append(vid)
+        answered.append(gap)
 
+    await record_choices(db, answered, CHOICE_ACTUAL, user_id)
     result.overlaps = await _find_overlaps(db, moved_heads, moved_ids)
     return result
 

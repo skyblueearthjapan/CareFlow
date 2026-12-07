@@ -37,6 +37,7 @@ from app.schemas.integrations import (
     ActualGapsAlignRequest,
     ActualGapsAlignResult,
     ActualGapsCheckRequest,
+    ActualGapsKeepPlanResult,
     ActualGapSkippedRead,
     ActualGapsRead,
     CorrectionBulkSelect,
@@ -6753,26 +6754,50 @@ async def smart_inbound_apply(
 # 要求が Cloudflare の 100 秒を超えうるため。取り込みは実績の失敗と無関係に終わる)。
 
 
-def _actual_gaps_read(week_start: date, result) -> ActualGapsRead:
+def _actual_gap_read(g) -> ActualGapRead:
+    return ActualGapRead(
+        visit_id=g.visit_id,
+        visit_date=g.visit_date,
+        patient_name=g.patient_name,
+        staff_name=g.staff_name,
+        plan_start=g.plan_start,
+        plan_end=g.plan_end,
+        actual_start=g.actual_start,
+        actual_end=g.actual_end,
+    )
+
+
+def _overlap_read(o) -> ActualGapOverlapRead:
+    return ActualGapOverlapRead(
+        visit_id=o.visit_id,
+        staff_name=o.staff_name,
+        other_patient_name=o.other_patient_name,
+        other_start=o.other_start,
+        other_end=o.other_end,
+    )
+
+
+def _actual_gaps_read(
+    week_start: date,
+    result,
+    *,
+    reapplied: list | None = None,
+    reapply_skipped: list | None = None,
+    overlaps: list | None = None,
+) -> ActualGapsRead:
+    reapplied = reapplied or []
     return ActualGapsRead(
         week_start=week_start,
         checked=True,
-        gaps=[
-            ActualGapRead(
-                visit_id=g.visit_id,
-                visit_date=g.visit_date,
-                patient_name=g.patient_name,
-                staff_name=g.staff_name,
-                plan_start=g.plan_start,
-                plan_end=g.plan_end,
-                actual_start=g.actual_start,
-                actual_end=g.actual_end,
-            )
-            for g in result.gaps
-        ],
+        gaps=[_actual_gap_read(g) for g in result.gaps],
         unmatched=result.unmatched,
         checked_in=result.checked_in,
         already_aligned=result.already_aligned,
+        kept_plan_count=result.kept_plan,
+        reapplied_count=len(reapplied),
+        reapplied=[_actual_gap_read(g) for g in reapplied],
+        reapply_skipped=[_actual_gap_read(g) for g in reapply_skipped or []],
+        overlaps=[_overlap_read(o) for o in overlaps or []],
     )
 
 
@@ -6794,14 +6819,15 @@ async def get_actual_gaps(
     _user: Annotated[User, Depends(require_role("admin"))],
     week_start: Annotated[date, Query()],
 ) -> ActualGapsRead:
-    from app.services.kaipoke.actual_gap_io import ActualGapNotChecked, compute_week_gaps
+    """答えてあるずれは出さない (予定のままは数だけ。実績に合わせ直すのは ``/check`` だけ)。"""
+    from app.services.kaipoke.actual_gap_io import ActualGapNotChecked, list_week_gaps
 
     _ensure_monday(week_start)
     try:
-        result = await compute_week_gaps(db, week_start, jst_today())
+        week = await list_week_gaps(db, week_start, jst_today())
     except ActualGapNotChecked as exc:
         return ActualGapsRead(week_start=week_start, checked=False, message=exc.message)
-    return _actual_gaps_read(week_start, result)
+    return _actual_gaps_read(week_start, week.result, reapply_skipped=week.checked_in_answered)
 
 
 @router.post(
@@ -6812,19 +6838,25 @@ async def get_actual_gaps(
 async def check_actual_gaps(
     payload: ActualGapsCheckRequest,
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    user: Annotated[User, Depends(require_role("admin"))],
     kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
 ) -> ActualGapsRead:
-    """読み取りだけ。実績が取れなくても失敗にせず ``checked=False`` で理由を返す。"""
+    """カイポケは読むだけ。実績が取れなくても失敗にせず ``checked=False`` で理由を返す。
+
+    前に「実績に合わせる」と答えたずれで、らく助の訪問が予定の時刻に戻っているもの
+    (取り込み直し) は、合わせるときと同じ道でもう一度合わせる (§8)。打刻があれば合わせない。
+    """
     from app.services.kaipoke.actual_gap_io import (
         MSG_ACTUAL_FAILED,
         MSG_BUSY,
         ActualGapNotChecked,
-        compute_week_gaps,
+        align_visits,
         fetch_week_actuals,
+        list_week_gaps,
     )
 
     week_start = payload.week_start
+    user_id = user.id
     _ensure_monday(week_start)
     try:
         # 取り直し (段階 0) のジョブが RPA を使っている間は呼ばない (知らせなので 409 にはしない)。
@@ -6836,7 +6868,7 @@ async def check_actual_gaps(
         # ほかの RPA のジョブ・RPA の作業が動いている間も export を呼ばず「見ていません」
         # (確かめは fetch_week_actuals の中で 1 回だけ)。
         months = await fetch_week_actuals(db, kaipoke, week_start, today)
-        result = await compute_week_gaps(db, week_start, today, months)
+        week = await list_week_gaps(db, week_start, today, months)
     except ActualGapNotChecked as exc:
         return ActualGapsRead(week_start=week_start, checked=False, message=exc.message)
     except Exception:  # 知らせのための読み取り。取り込みの結果を壊さない
@@ -6844,7 +6876,41 @@ async def check_actual_gaps(
         await db.rollback()
         return ActualGapsRead(week_start=week_start, checked=False, message=MSG_ACTUAL_FAILED)
     await db.commit()
-    return _actual_gaps_read(week_start, result)
+
+    result = week.result
+    reapplied: list = []
+    reapply_skipped = list(week.checked_in_answered)
+    overlaps: list = []
+    if week.to_reapply:
+        by_id = {g.visit_id: g for g in week.to_reapply}
+        try:
+            aligned = await align_visits(
+                db,
+                week_start=week_start,
+                visit_ids=list(by_id),
+                today=today,
+                user_id=user_id,
+                skip_checked_in=True,
+            )
+            await db.commit()
+        except Exception:  # 合わせ直せなければ、人に聞く一覧へ戻す (取り込みの結果は壊さない)
+            logger.exception("actual-gaps reapply failed: week=%s", week_start)
+            await db.rollback()
+            result.gaps = sorted(
+                [*result.gaps, *week.to_reapply],
+                key=lambda g: (g.visit_date, g.plan_start, g.patient_name),
+            )
+        else:
+            reapplied = [by_id[v] for v in aligned.aligned if v in by_id]
+            reapply_skipped += [by_id[v] for v, r in aligned.skipped if r == "checked_in"]
+            overlaps = aligned.overlaps
+    return _actual_gaps_read(
+        week_start,
+        result,
+        reapplied=reapplied,
+        reapply_skipped=reapply_skipped,
+        overlaps=overlaps,
+    )
 
 
 @router.post(
@@ -6898,14 +6964,43 @@ async def align_actual_gaps(
     return ActualGapsAlignResult(
         aligned=result.aligned,
         skipped=[ActualGapSkippedRead(visit_id=v, reason=r) for v, r in result.skipped],
-        overlaps=[
-            ActualGapOverlapRead(
-                visit_id=o.visit_id,
-                staff_name=o.staff_name,
-                other_patient_name=o.other_patient_name,
-                other_start=o.other_start,
-                other_end=o.other_end,
-            )
-            for o in result.overlaps
-        ],
+        overlaps=[_overlap_read(o) for o in result.overlaps],
+    )
+
+
+@router.post(
+    "/kaipoke/actual-gaps/keep-plan",
+    response_model=ActualGapsKeepPlanResult,
+    summary="ずれを予定のままにすると覚える (訪問もカイポケも変えない・admin)",
+)
+async def keep_plan_actual_gaps(
+    payload: ActualGapsAlignRequest,
+    db: DbDep,
+    user: Annotated[User, Depends(require_role("admin"))],
+) -> ActualGapsKeepPlanResult:
+    """取り込み直しても、同じずれ (日・利用者・担当・予定と実績の時刻) をもう聞かない。"""
+    from app.services.kaipoke.actual_gap_io import ActualGapNotChecked, keep_plan
+
+    _ensure_monday(payload.week_start)
+    try:
+        kept, skipped = await keep_plan(
+            db,
+            week_start=payload.week_start,
+            visit_ids=payload.visit_ids,
+            today=jst_today(),
+            user_id=user.id,
+        )
+        await db.commit()
+    except ActualGapNotChecked as exc:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.message) from exc
+    except IntegrityError as exc:  # 同じずれを同時に答えた
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="同じずれへの答えを同時に受け取りました。一覧を読み直してください",
+        ) from exc
+    return ActualGapsKeepPlanResult(
+        kept=kept,
+        skipped=[ActualGapSkippedRead(visit_id=v, reason=r) for v, r in skipped],
     )

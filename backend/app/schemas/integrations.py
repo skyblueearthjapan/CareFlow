@@ -1092,8 +1092,22 @@ class ActualGapRead(BaseModel):
     actual_end: str = Field(alias="actualEnd")
 
 
+class ActualGapOverlapRead(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    visit_id: UUID = Field(alias="visitId")
+    staff_name: str = Field(alias="staffName")
+    other_patient_name: str = Field(alias="otherPatientName")
+    other_start: str = Field(alias="otherStart")
+    other_end: str = Field(alias="otherEnd")
+
+
 class ActualGapsRead(BaseModel):
-    """週のずれの一覧。``checked=False`` のときは ``message`` に見ていない理由。"""
+    """週のずれの一覧。``checked=False`` のときは ``message`` に見ていない理由。
+
+    ``gaps`` はまだ答えていないずれだけ (§8)。予定のままと答えた分は ``kept_plan_count``、
+    ``/check`` で実績の時刻に合わせ直した分は ``reapplied`` (打刻があって合わせ直さなかった
+    分は ``reapply_skipped``・重なりは ``overlaps``)。
+    """
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
     week_start: date = Field(alias="weekStart")
@@ -1103,6 +1117,11 @@ class ActualGapsRead(BaseModel):
     unmatched: int = 0
     checked_in: int = Field(default=0, alias="checkedIn")
     already_aligned: int = Field(default=0, alias="alreadyAligned")
+    kept_plan_count: int = Field(default=0, alias="keptPlanCount")
+    reapplied_count: int = Field(default=0, alias="reappliedCount")
+    reapplied: list[ActualGapRead] = Field(default_factory=list)
+    reapply_skipped: list[ActualGapRead] = Field(default_factory=list, alias="reapplySkipped")
+    overlaps: list[ActualGapOverlapRead] = Field(default_factory=list)
 
 
 class ActualGapsCheckRequest(BaseModel):
@@ -1122,17 +1141,16 @@ class ActualGapSkippedRead(BaseModel):
     reason: str
 
 
-class ActualGapOverlapRead(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
-    visit_id: UUID = Field(alias="visitId")
-    staff_name: str = Field(alias="staffName")
-    other_patient_name: str = Field(alias="otherPatientName")
-    other_start: str = Field(alias="otherStart")
-    other_end: str = Field(alias="otherEnd")
-
-
 class ActualGapsAlignResult(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
     aligned: list[UUID] = Field(default_factory=list)
     skipped: list[ActualGapSkippedRead] = Field(default_factory=list)
     overlaps: list[ActualGapOverlapRead] = Field(default_factory=list)
+
+
+class ActualGapsKeepPlanResult(BaseModel):
+    """［予定のままにする］を覚えた結果 (訪問もカイポケも変えない)。"""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    kept: list[UUID] = Field(default_factory=list)
+    skipped: list[ActualGapSkippedRead] = Field(default_factory=list)

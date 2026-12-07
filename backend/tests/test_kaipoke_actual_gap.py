@@ -128,6 +128,21 @@ def test_checked_in_visit_excluded() -> None:
     )
     assert res.gaps == []
     assert res.checked_in == 1
+    # 実績に合わせると答えた分を「合わせ直さなかった」と知らせるため、ずれの中身は残す (§8)
+    assert [(g.visit_id, g.actual_start) for g in res.checked_in_gaps] == [(v.id, "10:00")]
+
+
+def test_checked_in_visit_at_actual_time_is_not_a_checked_in_gap() -> None:
+    v = _visit(MON, "A様", "09:00", "09:30", "職員1")
+    res = find_actual_gaps(
+        [_row(MON, "A様", "職員1", "09:00", "09:30")],
+        [_row(MON, "A様", "職員1", "09:00", "09:40")],
+        [_visit(MON, "A様", "09:00", "09:40", "職員1", vid=v.id)],
+        {v.id},
+        TODAY,
+    )
+    assert res.checked_in == 1
+    assert res.checked_in_gaps == []
 
 
 def test_future_days_not_checked() -> None:

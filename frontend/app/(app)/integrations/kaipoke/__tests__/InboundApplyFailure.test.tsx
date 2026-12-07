@@ -60,6 +60,7 @@ vi.mock('@/lib/queries/integrations', () => ({
     mutateAsync: () => Promise.resolve({ weekStart: '', checked: true, gaps: [], unmatched: 0 }),
   }),
   useAlignActualGaps: () => ({ ...idleMutation }),
+  useKeepPlanActualGaps: () => ({ ...idleMutation }),
 }));
 
 const toastSuccess = vi.fn();

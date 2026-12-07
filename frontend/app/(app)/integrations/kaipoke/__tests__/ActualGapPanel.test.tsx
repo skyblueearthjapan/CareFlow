@@ -5,16 +5,17 @@
  *   - ずれがあるときだけ黄色の枠を出す (件数は見出しに)
  *   - 0 件なら出さない／読めなかったら「見ていません」
  *   - ［実績に合わせる］は 1 件・［N 件とも］は確かめの窓のあとで全部を送る
- *   - ［予定のままにする］はその行を外し、API は呼ばない
+ *   - ［予定のままにする］は keep-plan の API で覚え、その行を外して「聞いていません」の数を出す
+ *   - 前に実績に合わせた分を確かめでもう一度合わせたら、その旨と打刻で飛ばした分を知らせる
  *   - 前の画面・新しい画面とも InboundControls の取り込みの後に出る
  */
-import * as React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const checkMutateAsync = vi.fn();
 const alignMutateAsync = vi.fn();
+const keepPlanMutateAsync = vi.fn();
 const applySmartMutateAsync = vi.fn();
 const smartPreviewMutateAsync = vi.fn();
 const idleQuery = { data: undefined, isLoading: false, isError: false, isSuccess: true };
@@ -23,6 +24,7 @@ const idleMutation = { mutateAsync: vi.fn(), mutate: vi.fn(), isPending: false, 
 vi.mock('@/lib/queries/integrations', () => ({
   useCheckActualGaps: () => ({ ...idleMutation, mutateAsync: checkMutateAsync }),
   useAlignActualGaps: () => ({ ...idleMutation, mutateAsync: alignMutateAsync }),
+  useKeepPlanActualGaps: () => ({ ...idleMutation, mutateAsync: keepPlanMutateAsync }),
   useInboundEligibility: () => ({ ...idleQuery, data: { eligible: true } }),
   useInboundSnapshots: () => ({ ...idleQuery, data: { snapshots: [] } }),
   useKaipokeJobs: () => ({ ...idleQuery, data: { items: [], total: 0, limit: 50, offset: 0 } }),
@@ -78,24 +80,23 @@ function result(gaps: ReturnType<typeof gap>[], extra: Record<string, unknown> =
     unmatched: 0,
     checkedIn: 0,
     alreadyAligned: 0,
+    keptPlanCount: 0,
+    reappliedCount: 0,
+    reapplied: [],
+    reapplySkipped: [],
+    overlaps: [],
     ...extra,
   };
 }
 
 function Panel() {
-  const [kept, setKept] = React.useState<ReadonlySet<string>>(() => new Set());
-  return (
-    <ActualGapPanel
-      weekStart={WEEK}
-      kept={kept}
-      onKeep={(k) => setKept((p) => new Set(p).add(k))}
-    />
-  );
+  return <ActualGapPanel weekStart={WEEK} />;
 }
 
 beforeEach(() => {
   checkMutateAsync.mockReset();
   alignMutateAsync.mockReset();
+  keepPlanMutateAsync.mockReset();
   applySmartMutateAsync.mockReset();
   smartPreviewMutateAsync.mockReset();
 });
@@ -241,17 +242,88 @@ describe('ActualGapPanel', () => {
     confirmSpy.mockRestore();
   });
 
-  it('［予定のままにする］はその行を外し、API は呼ばない', async () => {
-    checkMutateAsync.mockResolvedValue(
-      result([gap('v1', '加藤 花子', '16:35', '15:30'), gap('v2', '並木 太郎', '10:00', '10:30')]),
-    );
+  it('［予定のままにする］は API で覚え、その行を外して「聞いていません」の数を出す', async () => {
+    checkMutateAsync
+      .mockResolvedValueOnce(
+        result([
+          gap('v1', '加藤 花子', '16:35', '15:30'),
+          gap('v2', '並木 太郎', '10:00', '10:30'),
+        ]),
+      )
+      .mockResolvedValueOnce(
+        result([gap('v2', '並木 太郎', '10:00', '10:30')], { keptPlanCount: 1 }),
+      );
+    keepPlanMutateAsync.mockResolvedValue({ kept: ['v1'], skipped: [] });
     const user = userEvent.setup();
     render(<Panel />);
     const rows = await screen.findAllByTestId('actual-gap-row');
     await user.click(within(rows[0]!).getByTestId('actual-gap-keep'));
+    expect(keepPlanMutateAsync).toHaveBeenCalledWith({ weekStart: WEEK, visitIds: ['v1'] });
+    await waitFor(() =>
+      expect(checkMutateAsync).toHaveBeenLastCalledWith({ weekStart: WEEK, reload: true }),
+    );
     expect(screen.getAllByTestId('actual-gap-row')).toHaveLength(1);
     expect(screen.getByTestId('actual-gap-title')).toHaveTextContent('1 件あります');
+    expect(screen.getByTestId('actual-gap-kept-plan')).toHaveTextContent(
+      '予定のままにした 1 件は聞いていません',
+    );
     expect(alignMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('［予定のままにする］が送れなかったときは行を残す', async () => {
+    checkMutateAsync
+      .mockResolvedValueOnce(result([gap('v1', '加藤 花子', '16:35', '15:30')]))
+      .mockResolvedValueOnce(result([gap('v1', '加藤 花子', '16:35', '15:30')]));
+    keepPlanMutateAsync.mockRejectedValue(new Error('500'));
+    const user = userEvent.setup();
+    render(<Panel />);
+    await user.click(await screen.findByTestId('actual-gap-keep'));
+    await waitFor(() =>
+      expect(checkMutateAsync).toHaveBeenLastCalledWith({ weekStart: WEEK, reload: true }),
+    );
+    expect(screen.getAllByTestId('actual-gap-row')).toHaveLength(1);
+    expect(screen.queryByTestId('actual-gap-kept-plan')).toBeNull();
+  });
+
+  it('ずれが 0 件でも、予定のままにした数を出す', async () => {
+    checkMutateAsync.mockResolvedValue(result([], { keptPlanCount: 2 }));
+    render(<Panel />);
+    expect(await screen.findByTestId('actual-gap-kept-plan')).toHaveTextContent(
+      '予定のままにした 2 件は聞いていません',
+    );
+    expect(screen.queryByTestId('actual-gap-panel')).toBeNull();
+  });
+
+  it('前に実績に合わせた分をもう一度合わせたら知らせ、打刻で飛ばした分と重なりも出す', async () => {
+    checkMutateAsync.mockResolvedValue(
+      result([], {
+        reappliedCount: 1,
+        reapplied: [gap('v1', '加藤 花子', '16:35', '15:30')],
+        reapplySkipped: [gap('v2', '並木 太郎', '10:00', '10:30')],
+        overlaps: [
+          {
+            visitId: 'v1',
+            staffName: '本名 さくら',
+            otherPatientName: '並木 太郎',
+            otherStart: '15:45',
+            otherEnd: '16:20',
+          },
+        ],
+      }),
+    );
+    render(<Panel />);
+    const re = await screen.findByTestId('actual-gap-reapplied');
+    expect(re).toHaveTextContent('前に実績に合わせた 1 件を、もう一度実績の時刻にしました');
+    expect(re).toHaveTextContent('加藤 花子様');
+    expect(re).toHaveTextContent('予定 16:35〜17:10 → 実績 15:30〜16:05');
+    expect(screen.getByTestId('actual-gap-reapply-skipped')).toHaveTextContent(
+      '前に実績に合わせた 1 件は、打刻があるため、もう一度は合わせていません',
+    );
+    expect(screen.getByTestId('actual-gap-overlaps')).toHaveTextContent(
+      '本名 さくらさんの 並木 太郎様 15:45〜16:20',
+    );
+    expect(screen.queryByTestId('actual-gap-panel')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/直す|修正/);
   });
 
   it('合わせられなかった (打刻済みの 409) ときは、置いてある写しから一覧を出し直す', async () => {

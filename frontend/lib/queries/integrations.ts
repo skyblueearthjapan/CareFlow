@@ -17,6 +17,7 @@ import { SMART_PREVIEW_DETACHED } from '@/lib/kaipokeOps';
 import type {
   ActualGaps,
   ActualGapsAlignResult,
+  ActualGapsKeepPlanResult,
   InboundSnapshotList,
   SnapshotRestoreResult,
   ApplyInboundRequest,
@@ -1084,5 +1085,22 @@ export function useAlignActualGaps() {
       void qc.invalidateQueries({ queryKey: ['board'] });
       void qc.invalidateQueries({ queryKey: FEASIBILITY_MARKS_KEY });
     },
+  });
+}
+
+/** ずれを「予定のままにする」と覚える (訪問もカイポケも変えない・取り込み直しても聞かない)。 */
+export function useKeepPlanActualGaps() {
+  const { data: session } = useSession();
+  const accessToken = session?.accessToken ?? null;
+  const refreshToken = session?.refreshToken ?? null;
+
+  return useMutation<ActualGapsKeepPlanResult, Error, { weekStart: string; visitIds: string[] }>({
+    mutationFn: (payload) =>
+      fetcher<ActualGapsKeepPlanResult>('/api/v1/integrations/kaipoke/actual-gaps/keep-plan', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        accessToken,
+        refreshToken,
+      }),
   });
 }

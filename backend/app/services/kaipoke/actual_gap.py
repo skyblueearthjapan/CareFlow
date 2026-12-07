@@ -92,6 +92,11 @@ class ActualGapResult:
     checked_in: int = 0
     #: もう実績の時刻になっているので出さなかった数。
     already_aligned: int = 0
+    #: 打刻があるので出さなかったずれ (実績に合わせると答えた分を「合わせ直さなかった」と
+    #: 知らせるのに使う。``checked_in`` の数には、実績の時刻と同じものも入る)。
+    checked_in_gaps: list[ActualGap] = field(default_factory=list)
+    #: 「予定のままにする」と答えてあるので出さなかった数 (``actual_gap_io`` が数える)。
+    kept_plan: int = 0
 
 
 def week_dated_rows(rows: list[PARow], week_start: date) -> list[DatedRow]:
@@ -204,24 +209,25 @@ def find_actual_gaps(
                 continue
             v = hits[0]
             used.add(v.id)
+            gap = ActualGap(
+                visit_id=v.id,
+                visit_date=d,
+                patient_name=v.patient_name,
+                staff_name=_staff_label(p),
+                plan_start=p.start,
+                plan_end=p.end,
+                actual_start=a.start,
+                actual_end=a.end,
+            )
             if v.id in checked_in_ids:
                 result.checked_in += 1
+                if (v.start, v.end) != (a.start, a.end):
+                    result.checked_in_gaps.append(gap)
                 continue
             if (v.start, v.end) == (a.start, a.end):
                 result.already_aligned += 1
                 continue
-            result.gaps.append(
-                ActualGap(
-                    visit_id=v.id,
-                    visit_date=d,
-                    patient_name=v.patient_name,
-                    staff_name=_staff_label(p),
-                    plan_start=p.start,
-                    plan_end=p.end,
-                    actual_start=a.start,
-                    actual_end=a.end,
-                )
-            )
+            result.gaps.append(gap)
 
     result.gaps.sort(key=lambda g: (g.visit_date, g.plan_start, g.patient_name))
     return result

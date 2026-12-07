@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import select
 
 from app.api.v1 import integrations as integrations_api
+from app.models.kaipoke_actual_gap_choice import KaipokeActualGapChoice
 from app.models.kaipoke_csv_snapshot import KaipokeCsvSnapshot
 from app.models.kaipoke_source_snapshot import KaipokeSourceSnapshot
 from app.models.office import Office
@@ -629,4 +630,262 @@ async def test_staff_role_is_403_on_all_endpoints(client, db, stub) -> None:
         f"{BASE}/align", headers=headers, json={**week, "visitIds": [str(uuid.uuid4())]}
     )
     assert res.status_code == 403
+    res = await client.post(
+        f"{BASE}/keep-plan", headers=headers, json={**week, "visitIds": [str(uuid.uuid4())]}
+    )
+    assert res.status_code == 403
     assert stub.calls == []
+    assert (await db.scalars(select(KaipokeActualGapChoice))).all() == []
+
+
+# --- 人の答えを覚える (§8・PO 12/7) ----------------------------------------------
+# 試験の DB は接続 1 本を要求と分け合い、前の要求の後片づけ (ROLLBACK) と重なると、
+# この session の書きかえが消えることがある。答え・取り込み直しは、要求を出す前に
+# この session で直に作る (要求の後に書かない)。
+
+
+async def _answer(db, stub, seeded: dict[str, Any], admin_id: uuid.UUID, choice: str) -> None:
+    """要求を通さずに答える (実績を読み、合わせる／予定のままにする)。"""
+    from app.services.kaipoke.actual_gap_io import align_visits, fetch_week_actuals, keep_plan
+
+    await fetch_week_actuals(db, stub, WEEK, TODAY)
+    if choice == "actual":
+        res = await align_visits(
+            db, week_start=WEEK, visit_ids=[seeded["visit_id"]], today=TODAY, user_id=admin_id
+        )
+        assert res.aligned == [seeded["visit_id"]]
+    else:
+        kept, _ = await keep_plan(
+            db, week_start=WEEK, visit_ids=[seeded["visit_id"]], today=TODAY, user_id=admin_id
+        )
+        assert kept == [seeded["visit_id"]]
+    await db.commit()
+
+
+async def _reimport(db, seeded: dict[str, Any]) -> uuid.UUID:
+    """取り込み直しの代わり: 訪問を消し、予定の時刻で作り直す (id が変わる)。"""
+    old = await db.scalar(select(Visit).where(Visit.id == seeded["visit_id"]))
+    old.deleted_at = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
+    new = Visit(
+        patient_id=seeded["patient_id"],
+        visit_date=WEEK,
+        start_time=time(16, 35),
+        end_time=time(17, 10),
+        type="regular",
+        status="planned",
+        source="auto",
+        required_staff_count=1,
+        primary_staff_id=seeded["staff_id"],
+    )
+    db.add(new)
+    await db.commit()
+    return new.id
+
+
+async def _visit_times(db, vid: uuid.UUID) -> tuple[time, time]:
+    v = await db.scalar(
+        select(Visit).where(Visit.id == vid).execution_options(populate_existing=True)
+    )
+    return v.start_time, v.end_time
+
+
+async def _choices(db) -> list[KaipokeActualGapChoice]:
+    return list(
+        (
+            await db.scalars(
+                select(KaipokeActualGapChoice).execution_options(populate_existing=True)
+            )
+        ).all()
+    )
+
+
+async def _check(client, admin) -> dict[str, Any]:
+    res = await client.post(
+        f"{BASE}/check", headers=_bearer(admin), json={"weekStart": WEEK.isoformat()}
+    )
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def _actual_csv_changed() -> str:
+    """カイポケの実績の時刻が後で変わった (15:30 → 15:00)。"""
+    return _csv(
+        _kp(WEEK, time(15, 0), time(15, 35)),
+        _kp(WEEK, time(15, 45), time(16, 20), patient="並木 太郎"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_align_records_actual_choice(client, db, stub) -> None:
+    seeded = await _seed(db)
+    admin = await _make_admin(db)
+    admin_id = admin.id
+    stub.by_month["2026-12"] = _actual_csv()
+    await _check(client, admin)
+    res = await client.post(
+        f"{BASE}/align",
+        headers=_bearer(admin),
+        json={"weekStart": WEEK.isoformat(), "visitIds": [str(seeded["visit_id"])]},
+    )
+    assert res.status_code == 200, res.text
+    (c,) = await _choices(db)
+    assert c.choice == "actual"
+    assert c.chosen_by_user_id == admin_id
+    # 目印は訪問の id ではなく、日・利用者・担当・予定と実績の時刻
+    assert (c.visit_date, c.patient_name, c.staff_name) == (WEEK, PATIENT, STAFF)
+    assert (c.plan_start, c.plan_end, c.actual_start, c.actual_end) == (
+        time(16, 35),
+        time(17, 10),
+        time(15, 30),
+        time(16, 5),
+    )
+
+
+@pytest.mark.asyncio
+async def test_keep_plan_records_choice_and_hides_gap(client, db, stub) -> None:
+    """［予定のままにする］を覚え、一覧に出さず数だけ出す。訪問は変えない。"""
+    seeded = await _seed(db)
+    admin = await _make_admin(db)
+    admin_id = admin.id
+    stub.by_month["2026-12"] = _actual_csv()
+    await _check(client, admin)
+    res = await client.post(
+        f"{BASE}/keep-plan",
+        headers=_bearer(admin),
+        json={
+            "weekStart": WEEK.isoformat(),
+            "visitIds": [str(seeded["visit_id"]), str(seeded["neighbor"].id)],
+        },
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["kept"] == [str(seeded["visit_id"])]
+    assert res.json()["skipped"] == [
+        {"visitId": str(seeded["neighbor"].id), "reason": "no_longer_gap"}
+    ]
+    (c,) = await _choices(db)
+    assert (c.choice, c.chosen_by_user_id) == ("plan", admin_id)
+    assert await _visit_times(db, seeded["visit_id"]) == (time(16, 35), time(17, 10))
+
+    res = await client.get(BASE, headers=_bearer(admin), params={"week_start": WEEK.isoformat()})
+    assert res.json()["gaps"] == []
+    assert res.json()["keptPlanCount"] == 1
+    body = await _check(client, admin)
+    assert (body["gaps"], body["keptPlanCount"], body["reappliedCount"]) == ([], 1, 0)
+    assert len(stub.calls) == 2  # 読むだけ (カイポケへは書かない)
+
+
+@pytest.mark.asyncio
+async def test_keep_plan_is_remembered_across_reimport(client, db, stub) -> None:
+    seeded = await _seed(db)
+    admin = await _make_admin(db)
+    stub.by_month["2026-12"] = _actual_csv()
+    await _answer(db, stub, seeded, admin.id, "plan")
+    new_id = await _reimport(db, seeded)
+
+    body = await _check(client, admin)
+    assert body["gaps"] == []
+    assert body["keptPlanCount"] == 1
+    assert body["reappliedCount"] == 0
+    assert await _visit_times(db, new_id) == (time(16, 35), time(17, 10))
+
+
+@pytest.mark.asyncio
+async def test_reimport_after_align_reapplies_automatically(client, db, stub) -> None:
+    """実績に合わせた後に取り込み直して予定の時刻に戻ったら、/check がもう一度合わせる。"""
+    seeded = await _seed(db)
+    admin = await _make_admin(db)
+    stub.by_month["2026-12"] = _actual_csv()
+    await _answer(db, stub, seeded, admin.id, "actual")
+    new_id = await _reimport(db, seeded)
+
+    body = await _check(client, admin)
+    assert body["gaps"] == []
+    assert body["reappliedCount"] == 1
+    assert [g["visitId"] for g in body["reapplied"]] == [str(new_id)]
+    assert body["reapplied"][0]["actualStart"] == "15:30"
+    assert body["reapplySkipped"] == []
+    # 並木様と重なる (止めずに知らせる)
+    assert [o["otherPatientName"] for o in body["overlaps"]] == ["並木 太郎"]
+    assert await _visit_times(db, new_id) == (time(15, 30), time(16, 5))
+    # 合わせるときと同じ道: 操作の記録が 2 回分 (人が合わせた分・合わせ直した分)
+    logs = (await db.scalars(select(ScheduleOpLog))).all()
+    assert sum("カイポケの実績" in log.label for log in logs) == 2
+    # 答えは 1 行のまま
+    assert [c.choice for c in await _choices(db)] == ["actual"]
+
+    # GET ではもう合っているので出ない
+    res = await client.get(BASE, headers=_bearer(admin), params={"week_start": WEEK.isoformat()})
+    assert res.json()["gaps"] == []
+    assert res.json()["alreadyAligned"] == 1
+
+
+@pytest.mark.asyncio
+async def test_reapply_skips_visit_checked_in(client, db, stub) -> None:
+    """合わせ直す前に打刻されていれば QR が正: 合わせず、reapplySkipped で知らせる。"""
+    seeded = await _seed(db)
+    admin = await _make_admin(db)
+    stub.by_month["2026-12"] = _actual_csv()
+    await _answer(db, stub, seeded, admin.id, "actual")
+    new_id = await _reimport(db, seeded)
+    db.add(_checkin({**seeded, "visit_id": new_id}))
+    await db.commit()
+
+    body = await _check(client, admin)
+    assert body["gaps"] == []
+    assert body["reappliedCount"] == 0
+    assert [g["visitId"] for g in body["reapplySkipped"]] == [str(new_id)]
+    assert body["checkedIn"] == 1
+    assert await _visit_times(db, new_id) == (time(16, 35), time(17, 10))
+
+
+@pytest.mark.asyncio
+async def test_reapply_skips_checked_in_inside_align(db, stub) -> None:
+    """一覧の後に打刻された (間に合わない) ときも、合わせ直しは 409 にせず飛ばす。"""
+    from app.services.kaipoke.actual_gap_io import align_visits
+
+    seeded = await _seed(db)
+    admin = await _make_admin(db)
+    stub.by_month["2026-12"] = _actual_csv()
+    await _answer(db, stub, seeded, admin.id, "actual")
+    new_id = await _reimport(db, seeded)
+    db.add(_checkin({**seeded, "visit_id": new_id}))
+    await db.flush()
+    res = await align_visits(
+        db,
+        week_start=WEEK,
+        visit_ids=[new_id],
+        today=TODAY,
+        user_id=admin.id,
+        skip_checked_in=True,
+    )
+    assert res.aligned == []
+    assert res.skipped == [(new_id, "checked_in")]
+
+
+@pytest.mark.asyncio
+async def test_changed_actual_time_is_asked_again(client, db, stub) -> None:
+    """カイポケの実績の時刻が後で変わると目印が合わないので、もう一度聞く (PO 12/7・意図どおり)。"""
+    seeded = await _seed(db)
+    admin = await _make_admin(db)
+    stub.by_month["2026-12"] = _actual_csv()
+    await _answer(db, stub, seeded, admin.id, "actual")
+    new_id = await _reimport(db, seeded)
+    stub.by_month["2026-12"] = _actual_csv_changed()
+
+    body = await _check(client, admin)
+    assert body["reappliedCount"] == 0
+    assert [(g["visitId"], g["actualStart"]) for g in body["gaps"]] == [(str(new_id), "15:00")]
+    assert await _visit_times(db, new_id) == (time(16, 35), time(17, 10))
+
+
+@pytest.mark.asyncio
+async def test_keep_plan_then_actual_changes_is_asked_again(client, db, stub) -> None:
+    seeded = await _seed(db)
+    admin = await _make_admin(db)
+    stub.by_month["2026-12"] = _actual_csv()
+    await _answer(db, stub, seeded, admin.id, "plan")
+    stub.by_month["2026-12"] = _actual_csv_changed()
+
+    body = await _check(client, admin)
+    assert body["keptPlanCount"] == 0
+    assert [g["actualStart"] for g in body["gaps"]] == ["15:00"]

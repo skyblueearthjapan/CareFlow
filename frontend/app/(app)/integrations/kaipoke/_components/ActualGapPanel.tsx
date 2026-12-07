@@ -6,22 +6,32 @@
  * 設計 = docs/plans/inbound-actual-gap-design-2026-12-07.md §3-2。
  * 取り込みが終わったら、その週の今日までの日についてカイポケの実績を読み、
  * ずれがあるときだけ枠を出す。1 件ずつ［実績に合わせる］か［予定のままにする］を選ぶ。
- * ［予定のままにする］は、この画面を開いている間だけ一覧から外す (DB には残さない)。
+ * 答えは backend が覚える (§8)。予定のままにした分は数だけ出し、前に実績に合わせた分が
+ * 取り込み直しで予定の時刻に戻っていれば、確かめ (``/check``) のときにもう一度合わせて知らせる。
+ * どちらの答えもカイポケへは書かない。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
-import { useAlignActualGaps, useCheckActualGaps } from '@/lib/queries/integrations';
-import type { ActualGap, ActualGaps, ActualGapsAlignResult } from '@/lib/schemas/integration';
+import {
+  useAlignActualGaps,
+  useCheckActualGaps,
+  useKeepPlanActualGaps,
+} from '@/lib/queries/integrations';
+import type {
+  ActualGap,
+  ActualGapOverlap,
+  ActualGaps,
+  ActualGapsAlignResult,
+} from '@/lib/schemas/integration';
 
 import { fmtDayLabel } from './useInbound';
 
 /**
- * ［予定のままにする］の目印: 日・利用者・担当と、予定・実績の時刻の組。
+ * ずれの目印: 日・利用者・担当と、予定・実績の時刻の組 (backend が答えを覚える目印と同じ)。
  * 訪問の id は入れない (取り込み直すと訪問が作り直され id が変わるため)。
- * 予定・実績の時刻が変われば別のずれとして出し直す。
  */
 export function actualGapKey(g: ActualGap): string {
   return [
@@ -55,32 +65,39 @@ function staffLabel(name: string): string {
     .join('・');
 }
 
+/** 前に実績に合わせたずれを、どう扱ったかの知らせ (確かめのときだけ・出し直しでは消さない)。 */
+type ReapplyNote = Pick<ActualGaps, 'reapplied' | 'reapplySkipped' | 'overlaps'>;
+
 export function ActualGapPanel({
   weekStart,
-  kept,
-  onKeep,
 }: {
   /** 取り込んだ週の月曜 (YYYY-MM-DD) */
   weekStart: string;
-  /** ［予定のままにする］を選んだずれの目印 (この画面を開いている間だけ) */
-  kept: ReadonlySet<string>;
-  onKeep: (key: string) => void;
 }) {
   const check = useCheckActualGaps();
   const align = useAlignActualGaps();
+  const keepPlan = useKeepPlanActualGaps();
   const [data, setData] = useState<ActualGaps | null>(null);
   const [failed, setFailed] = useState(false);
   const [lastAlign, setLastAlign] = useState<ActualGapsAlignResult | null>(null);
+  const [reapply, setReapply] = useState<ReapplyNote | null>(null);
 
   useEffect(() => {
     let alive = true;
     setData(null);
     setFailed(false);
     setLastAlign(null);
+    setReapply(null);
     check
       .mutateAsync({ weekStart })
       .then((res) => {
-        if (alive) setData(res);
+        if (!alive) return;
+        setData(res);
+        setReapply({
+          reapplied: res.reapplied ?? [],
+          reapplySkipped: res.reapplySkipped ?? [],
+          overlaps: res.overlaps ?? [],
+        });
       })
       .catch(() => {
         if (alive) setFailed(true);
@@ -92,10 +109,7 @@ export function ActualGapPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [weekStart]);
 
-  const gaps = useMemo(
-    () => (data?.gaps ?? []).filter((g) => !kept.has(actualGapKey(g))),
-    [data, kept],
-  );
+  const gaps = data?.gaps ?? [];
 
   /** 置いてある写しから一覧を出し直す (GET・カイポケは呼ばない)。 */
   const reload = async () => {
@@ -129,6 +143,29 @@ export function ActualGapPanel({
     await reload();
   };
 
+  const runKeepPlan = async (g: ActualGap) => {
+    try {
+      const res = await keepPlan.mutateAsync({ weekStart, visitIds: [g.visitId] });
+      const kept = new Set(res.kept);
+      setData((d) =>
+        d
+          ? {
+              ...d,
+              gaps: d.gaps.filter((x) => !kept.has(x.visitId)),
+              keptPlanCount: d.keptPlanCount + kept.size,
+            }
+          : d,
+      );
+      if (kept.size > 0) {
+        toast.success('予定のままにしました。もう一度取り込んでも、このずれはもう聞きません');
+      }
+      if (res.skipped.length > 0) toast.warning(skipMessage('no_longer_gap', res.skipped.length));
+    } catch (e) {
+      toast.error(apiErrorMessage(e, '予定のままにできませんでした'));
+    }
+    await reload();
+  };
+
   const alignAll = () => {
     if (
       !window.confirm(
@@ -155,23 +192,71 @@ export function ActualGapPanel({
     );
   }
 
-  const overlapNote =
-    lastAlign && lastAlign.overlaps.length > 0 ? (
-      <ul className="mt-1 text-xs text-warning-strong" data-testid="actual-gap-overlaps">
-        {lastAlign.overlaps.map((o) => (
-          <li key={`${o.visitId}-${o.staffName}-${o.otherStart}`}>
-            {o.staffName}さんの {o.otherPatientName}様 {o.otherStart}〜{o.otherEnd}{' '}
-            と時刻が重なっています。スケジュール画面で確かめてください。
-          </li>
-        ))}
-      </ul>
+  const overlaps: ActualGapOverlap[] = [
+    ...(reapply?.overlaps ?? []),
+    ...(lastAlign?.overlaps ?? []),
+  ];
+  const reapplied = reapply?.reapplied ?? [];
+  const reapplySkipped = reapply?.reapplySkipped ?? [];
+  const keptPlanCount = data?.keptPlanCount ?? 0;
+  const gapLine = (g: ActualGap) =>
+    `${fmtDayLabel(g.visitDate)} ${g.patientName}様 ${staffLabel(g.staffName)}　` +
+    `予定 ${g.planStart}〜${g.planEnd} → 実績 ${g.actualStart}〜${g.actualEnd}`;
+
+  const notes =
+    reapplied.length > 0 ||
+    reapplySkipped.length > 0 ||
+    overlaps.length > 0 ||
+    keptPlanCount > 0 ? (
+      <div className="space-y-1 text-xs">
+        {reapplied.length > 0 ? (
+          <div className="text-text-primary" data-testid="actual-gap-reapplied">
+            <p>前に実績に合わせた {reapplied.length} 件を、もう一度実績の時刻にしました。</p>
+            <ul className="ml-3 text-text-secondary">
+              {reapplied.slice(0, 5).map((g) => (
+                <li key={actualGapKey(g)}>{gapLine(g)}</li>
+              ))}
+              {reapplied.length > 5 ? <li>ほか {reapplied.length - 5} 件</li> : null}
+            </ul>
+          </div>
+        ) : null}
+        {reapplySkipped.length > 0 ? (
+          <div className="text-warning-strong" data-testid="actual-gap-reapply-skipped">
+            <p>
+              前に実績に合わせた {reapplySkipped.length}{' '}
+              件は、打刻があるため、もう一度は合わせていません（QR の時刻が正です）。
+            </p>
+            <ul className="ml-3">
+              {reapplySkipped.slice(0, 5).map((g) => (
+                <li key={actualGapKey(g)}>{gapLine(g)}</li>
+              ))}
+              {reapplySkipped.length > 5 ? <li>ほか {reapplySkipped.length - 5} 件</li> : null}
+            </ul>
+          </div>
+        ) : null}
+        {overlaps.length > 0 ? (
+          <ul className="text-warning-strong" data-testid="actual-gap-overlaps">
+            {overlaps.map((o) => (
+              <li key={`${o.visitId}-${o.staffName}-${o.otherStart}`}>
+                {o.staffName}さんの {o.otherPatientName}様 {o.otherStart}〜{o.otherEnd}{' '}
+                と時刻が重なっています。スケジュール画面で確かめてください。
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {keptPlanCount > 0 ? (
+          <p className="text-text-secondary" data-testid="actual-gap-kept-plan">
+            予定のままにした {keptPlanCount} 件は聞いていません。
+          </p>
+        ) : null}
+      </div>
     ) : null;
 
   if (!data || gaps.length === 0) {
-    return overlapNote ? <div className="mb-4">{overlapNote}</div> : null;
+    return notes ? <div className="mb-4">{notes}</div> : null;
   }
 
-  const busy = align.isPending;
+  const busy = align.isPending || keepPlan.isPending;
   return (
     <div
       className="mb-4 rounded-md border border-warning/40 bg-warning-bg px-3 py-2 text-sm"
@@ -203,10 +288,7 @@ export function ActualGapPanel({
             className="flex flex-wrap items-center gap-x-3 gap-y-1"
             data-testid="actual-gap-row"
           >
-            <span className="text-text-primary">
-              {fmtDayLabel(g.visitDate)} {g.patientName}様 {staffLabel(g.staffName)}
-              {'　'}予定 {g.planStart}〜{g.planEnd} → 実績 {g.actualStart}〜{g.actualEnd}
-            </span>
+            <span className="text-text-primary">{gapLine(g)}</span>
             <Button
               type="button"
               size="sm"
@@ -221,7 +303,7 @@ export function ActualGapPanel({
               size="sm"
               variant="outline"
               disabled={busy}
-              onClick={() => onKeep(actualGapKey(g))}
+              onClick={() => void runKeepPlan(g)}
               data-testid="actual-gap-keep"
             >
               予定のままにする
@@ -235,11 +317,11 @@ export function ActualGapPanel({
           件あります（月の予実比較で確かめてください）。
         </p>
       ) : null}
-      {overlapNote}
+      {notes ? <div className="mt-1">{notes}</div> : null}
       <p className="mt-2 text-xs text-text-secondary">
         訪問の前に時刻が変わったときは、カイポケの予定の行を変えてください。
-        合わせるのはらく助の訪問だけです。今日までの日はカイポケへ送らないため、
-        もう一度取り込むと予定の時刻に戻ります。
+        合わせるのはらく助の訪問だけで、カイポケへは送りません。選んだ答えは覚えておき、
+        もう一度取り込んでも同じずれは聞きません。
       </p>
     </div>
   );
