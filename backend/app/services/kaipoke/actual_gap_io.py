@@ -355,7 +355,12 @@ def _import_wrote_last(note: str | None) -> bool:
 
 
 async def list_week_gaps(
-    db: AsyncSession, week_start: date, today: date, months: list[str] | None = None
+    db: AsyncSession,
+    week_start: date,
+    today: date,
+    months: list[str] | None = None,
+    *,
+    forget_human_reverted: bool = False,
 ) -> WeekGaps:
     """ずれを出し、人の答えで分ける (RPA は呼ばない・訪問は変えない)。
 
@@ -364,6 +369,10 @@ async def list_week_gaps(
     予定の時刻へ戻したものは、ふつうのずれとして聞く (人の判断を自動で覆さない)。
     訪問の作られた時刻 (``created_at``) は使わない: 差分取込は訪問を作り直さず、
     その場で時刻を書き換えるため。
+
+    ``forget_human_reverted=True`` (``POST /check`` だけ) なら、人が戻したずれの
+    ``actual`` の答えを消す (flush まで・commit は呼び出し側)。消さないと、次の置換取込が
+    訪問を刻印付きで作り直したとき、人が戻したものを自動で合わせ直してしまうため。
     """
     result = await compute_week_gaps(db, week_start, today, months)
     choices = await load_choices(db, week_start)
@@ -381,6 +390,7 @@ async def list_week_gaps(
             ).all()
         )
     ask: list[ActualGap] = []
+    human_reverted: list[ActualGap] = []
     for g in result.gaps:
         answer = choices.get(gap_key(g))
         if answer == CHOICE_PLAN:
@@ -388,8 +398,17 @@ async def list_week_gaps(
         elif answer == CHOICE_ACTUAL and _import_wrote_last(notes.get(g.visit_id)):
             out.to_reapply.append(g)
         else:
+            if answer == CHOICE_ACTUAL:
+                human_reverted.append(g)
             ask.append(g)
     result.gaps = ask
+    if forget_human_reverted and human_reverted:
+        rows = await _choice_rows(db, {g.visit_date for g in human_reverted})
+        for g in human_reverted:
+            row = rows.pop(gap_key(g), None)
+            if row is not None:
+                await db.delete(row)
+        await db.flush()
     out.checked_in_answered = [
         g for g in result.checked_in_gaps if choices.get(gap_key(g)) == CHOICE_ACTUAL
     ]

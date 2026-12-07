@@ -22,6 +22,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
@@ -38,6 +39,9 @@ if TYPE_CHECKING:
 
 # 週ごとに保持する世代数 (それ以前は保存時に自動削除)。
 KEEP_PER_WEEK = 5
+
+# 戻した訪問の ``note`` に足す行の日付は JST (サーバは UTC)。
+_JST = ZoneInfo("Asia/Tokyo")
 
 # 復元で書き戻す Visit のカラム (id / created / deleted 系は除く)。
 _VISIT_FIELDS: tuple[str, ...] = (
@@ -347,9 +351,15 @@ async def restore_snapshot(
     await db.flush()
 
     # 3) 訪問の書き戻し (新 UUID で INSERT)。
+    # 戻した行を note の最後に足す。保存した note の最後が取り込みの刻印 (``カイポケ取込 …``)
+    # のままだと、実績とのずれの合わせ直しが「取り込みが書いた訪問」と取り違えるため。
+    today = now.astimezone(_JST).date()
+    label = "コピー前に戻す" if snap.kind == "copy_week" else "取り込み前に戻す"
+    stamp = f"{label} {today.month}/{today.day}"
     new_visits: list[Visit] = []
     for vdata in snap.payload.get("visits") or []:
         v = _visit_from_payload(vdata)
+        v.note = f"{v.note}\n{stamp}" if v.note else stamp
         db.add(v)
         new_visits.append(v)
     await db.flush()

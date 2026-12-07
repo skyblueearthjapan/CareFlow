@@ -1215,3 +1215,112 @@ async def test_failed_month_is_not_read_from_old_snapshot(client, db, stub) -> N
     assert res.json()["aligned"] == []
     assert res.json()["skipped"] == [{"visitId": str(nov_id), "reason": "no_longer_gap"}]
     assert await _visit_times(db, nov_id) == (time(16, 35), time(17, 10))
+
+
+# --- 人が戻した答えを外す・取り込み前に戻す (最後のレビュー) ------------------------
+
+
+@pytest.mark.asyncio
+async def test_undo_then_check_forgets_actual_and_replace_does_not_reapply(
+    client, db, stub
+) -> None:
+    """合わせた → 人が戻す → /check で答えを外して聞く → 置換取込 → /check でも動かさない。"""
+    seeded = await _seed(db)
+    admin = await _make_admin(db)
+    admin_id = admin.id
+    stub.by_month["2026-12"] = _actual_csv()
+    await _answer(db, stub, seeded, admin_id, "actual")
+    await _undo(db, admin_id)
+
+    body = await _check(client, admin)
+    assert body["reappliedCount"] == 0
+    assert [g["visitId"] for g in body["gaps"]] == [str(seeded["visit_id"])]
+    assert await _choices(db) == []
+
+    new_id = await _reimport(db, seeded)
+    body = await _check(client, admin)
+    assert body["reappliedCount"] == 0
+    assert body["reapplySkipped"] == []
+    assert [g["visitId"] for g in body["gaps"]] == [str(new_id)]
+    assert await _visit_times(db, new_id) == (time(16, 35), time(17, 10))
+    assert await _choices(db) == []
+
+
+@pytest.mark.asyncio
+async def test_get_does_not_forget_actual_choice(client, db, stub) -> None:
+    """答えを外すのは /check だけ (GET は読むだけ)。"""
+    seeded = await _seed(db)
+    admin = await _make_admin(db)
+    admin_id = admin.id
+    stub.by_month["2026-12"] = _actual_csv()
+    await _answer(db, stub, seeded, admin_id, "actual")
+    await _undo(db, admin_id)
+
+    res = await client.get(BASE, headers=_bearer(admin), params={"week_start": WEEK.isoformat()})
+    assert [g["visitId"] for g in res.json()["gaps"]] == [str(seeded["visit_id"])]
+    assert [c.choice for c in await _choices(db)] == ["actual"]
+
+
+@pytest.mark.asyncio
+async def test_restore_snapshot_is_not_reapplied(client, db, stub) -> None:
+    """取り込み前に戻すで、取り込みの刻印が最後の note の訪問が戻っても、合わせ直さない。"""
+    from app.models.inbound_snapshot import InboundSnapshot
+    from app.services.kaipoke.inbound import _stamp_note
+    from app.services.kaipoke.inbound_snapshot import restore_snapshot, snapshot_week
+
+    seeded = await _seed(db)
+    admin = await _make_admin(db)
+    admin_id = admin.id
+    _stamp_note(seeded["visit"], "カイポケ置換取込", TODAY)
+    await snapshot_week(db, WEEK, kind="replace", user_id=admin_id)
+    await db.commit()
+    stub.by_month["2026-12"] = _actual_csv()
+    await _answer(db, stub, seeded, admin_id, "actual")
+
+    await db.execute(select(Visit).execution_options(populate_existing=True))
+    snap = await db.scalar(select(InboundSnapshot))
+    await restore_snapshot(db, snap, now=datetime(2026, 12, 7, 16, 0, tzinfo=UTC))  # JST 12/8
+    await db.commit()
+    restored = await db.scalar(
+        select(Visit).where(Visit.patient_id == seeded["patient_id"], Visit.deleted_at.is_(None))
+    )
+    restored_id = restored.id
+    assert restored.note.splitlines()[-1] == "取り込み前に戻す 12/8"
+
+    body = await _check(client, admin)
+    assert body["reappliedCount"] == 0
+    assert [g["visitId"] for g in body["gaps"]] == [str(restored_id)]
+    assert await _visit_times(db, restored_id) == (time(16, 35), time(17, 10))
+
+
+@pytest.mark.asyncio
+async def test_months_must_be_year_month(client, db, stub) -> None:
+    seeded = await _seed(db)
+    admin = await _make_admin(db)
+    res = await client.get(
+        BASE,
+        headers=_bearer(admin),
+        params={"week_start": WEEK.isoformat(), "months": ["2026-1"]},
+    )
+    assert res.status_code == 422
+    for path in ("align", "keep-plan"):
+        res = await client.post(
+            f"{BASE}/{path}",
+            headers=_bearer(admin),
+            json={
+                "weekStart": WEEK.isoformat(),
+                "visitIds": [str(seeded["visit_id"])],
+                "months": ["2026/12"],
+            },
+        )
+        assert res.status_code == 422, path
+
+
+def test_months_response_must_be_year_month() -> None:
+    from pydantic import ValidationError
+
+    from app.schemas.integrations import ActualGapsRead
+
+    assert ActualGapsRead(weekStart=WEEK, checked=True, months=["2026-12"]).months == ["2026-12"]
+    with pytest.raises(ValidationError):
+        ActualGapsRead(weekStart=WEEK, checked=True, months=["12月"])

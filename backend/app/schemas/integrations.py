@@ -1111,6 +1111,10 @@ class ActualGapOverlapRead(BaseModel):
     other_end: str = Field(alias="otherEnd")
 
 
+#: 実績を読む月 (``YYYY-MM``)。
+ActualGapMonth = Annotated[str, Field(pattern=r"^\d{4}-\d{2}$")]
+
+
 class ActualGapsRead(BaseModel):
     """週のずれの一覧。``checked=False`` のときは ``message`` に見ていない理由。
 
@@ -1124,7 +1128,7 @@ class ActualGapsRead(BaseModel):
     week_start: date = Field(alias="weekStart")
     checked: bool
     message: str | None = None
-    months: list[str] = Field(default_factory=list)
+    months: list[ActualGapMonth] = Field(default_factory=list)
     gaps: list[ActualGapRead] = Field(default_factory=list)
     unmatched: int = 0
     checked_in: int = Field(default=0, alias="checkedIn")
@@ -1148,7 +1152,7 @@ class ActualGapsAlignRequest(BaseModel):
     week_start: date = Field(alias="weekStart")
     visit_ids: list[UUID] = Field(alias="visitIds", min_length=1, max_length=200)
     #: 最後の ``/check`` で読めた月 (``YYYY-MM``)。省けば置いてある月すべて。
-    months: list[str] | None = Field(default=None, max_length=2)
+    months: list[ActualGapMonth] | None = Field(default=None, max_length=2)
 
 
 class ActualGapSkippedRead(BaseModel):

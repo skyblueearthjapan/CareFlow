@@ -32,6 +32,7 @@ from app.models.patient import Patient
 from app.models.user import User
 from app.schemas._pagination import Paginated
 from app.schemas.integrations import (
+    ActualGapMonth,
     ActualGapOverlapRead,
     ActualGapRead,
     ActualGapReapplySkippedRead,
@@ -6827,7 +6828,7 @@ async def get_actual_gaps(
     db: DbDep,
     _user: Annotated[User, Depends(require_role("admin"))],
     week_start: Annotated[date, Query()],
-    months: Annotated[list[str] | None, Query(max_length=2)] = None,
+    months: Annotated[list[ActualGapMonth] | None, Query(max_length=2)] = None,
 ) -> ActualGapsRead:
     """答えてあるずれは出さない (予定のままは数だけ。実績に合わせ直すのは ``/check`` だけ)。
 
@@ -6864,7 +6865,9 @@ async def check_actual_gaps(
 
     前に「実績に合わせる」と答えたずれで、合わせた後に取り込みがらく助の訪問を予定の時刻に
     書き戻したものは、合わせるときと同じ道でもう一度合わせる (§8)。打刻があれば合わせない。
-    人が戻したものは合わせ直さず ``gaps`` で聞く。自動の合わせ直しは「戻る」の redo 枝を消さない。
+    人が戻したものは合わせ直さず、その ``actual`` の答えを消して ``gaps`` で聞き直す
+    (次の置換取込が訪問を刻印付きで作り直しても、人の判断を覆さないため)。
+    自動の合わせ直しは「戻る」の redo 枝を消さない。
     返す ``months`` (読めた月) を、画面は GET・align・keep-plan へそのまま渡す。
     """
     from app.services.kaipoke.actual_gap_io import (
@@ -6889,7 +6892,7 @@ async def check_actual_gaps(
         # ほかの RPA のジョブ・RPA の作業が動いている間も export を呼ばず「見ていません」
         # (確かめは fetch_week_actuals の中で 1 回だけ)。
         months = await fetch_week_actuals(db, kaipoke, week_start, today)
-        week = await list_week_gaps(db, week_start, today, months)
+        week = await list_week_gaps(db, week_start, today, months, forget_human_reverted=True)
     except ActualGapNotChecked as exc:
         return ActualGapsRead(week_start=week_start, checked=False, message=exc.message)
     except Exception:  # 知らせのための読み取り。取り込みの結果を壊さない
