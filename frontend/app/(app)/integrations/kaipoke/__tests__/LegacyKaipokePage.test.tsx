@@ -69,6 +69,19 @@ vi.mock('../_components/IntegrationSettingsMenu', () => ({
   IntegrationSettingsMenu: () => <button type="button">設定</button>,
 }));
 
+// 取り込みの部品は本物を使い、前の画面が渡す typeCount だけを控える。
+const inboundProps: Array<{ typeCount?: boolean }> = [];
+vi.mock('../_components/InboundControls', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../_components/InboundControls')>();
+  return {
+    ...actual,
+    InboundControls: (props: React.ComponentProps<typeof actual.InboundControls>) => {
+      inboundProps.push({ typeCount: props.typeCount });
+      return <actual.InboundControls {...props} />;
+    },
+  };
+});
+
 import { LegacyKaipokePage } from '../_legacy/LegacyKaipokePage';
 
 const onUseNew = vi.fn();
@@ -140,6 +153,13 @@ describe('前の画面の並び', () => {
     // 右上の切り替え
     await user.click(screen.getByTestId('kaipoke-view-new'));
     expect(onUseNew).toHaveBeenCalledTimes(1);
+  });
+
+  it('取り込みの確かめの窓では、変わる件数の打ち込みを求めない (typeCount=false・PO 12/7)', () => {
+    inboundProps.length = 0;
+    renderPage();
+    expect(inboundProps.length).toBeGreaterThan(0);
+    expect(inboundProps.every((p) => p.typeCount === false)).toBe(true);
   });
 
   it('ライブモニター・実行ログ・fetch／push の登録ボタンは置かず、ライブモニターの場所に一言だけ出す', () => {
