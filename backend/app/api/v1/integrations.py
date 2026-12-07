@@ -5116,10 +5116,12 @@ async def events_outbound_apply_start(
         try:
             await asyncio.shield(cleanup)
         except asyncio.CancelledError:
-            logger.warning(
-                "events-outbound: 取り消しが重なりました。止まったジョブの片づけは裏で続けています job=%s",
-                job_id,
-            )
+            if not cleanup.cancelled():
+                # 片づけ自体が取り消されたときは _finish_background_cleanup が記録する。
+                logger.warning(
+                    "events-outbound: 取り消しが重なりました。止まったジョブの片づけは裏で続けています job=%s",
+                    job_id,
+                )
             # 取り消しは呼び手へ届ける (元の例外は __context__ に残る)。
             raise
         except BaseException:
