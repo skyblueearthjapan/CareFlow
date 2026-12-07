@@ -22,6 +22,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
+import { fmtWhen } from '@/lib/format/when';
 import {
   useMonthSend,
   useMonthStatus,
@@ -49,15 +50,6 @@ function md(iso: string): string {
 /** "2026-12-28" → "12/28 の週" */
 export function weekLabel(weekStart: string): string {
   return `${md(weekStart)} の週`;
-}
-
-export function fmtWhen(iso: string | null | undefined): string | null {
-  if (!iso) return null;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return null;
-  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(
-    d.getMinutes(),
-  ).padStart(2, '0')}`;
 }
 
 const JST_OFFSET_MS = 9 * 60 * 60 * 1000;

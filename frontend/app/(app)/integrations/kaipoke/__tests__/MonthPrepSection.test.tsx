@@ -54,6 +54,8 @@ vi.mock('../_components/MonthSendPanel', async (importOriginal) => ({
   MonthSendPanel: (props: { month: string }) => (
     <div data-testid="month-send-panel">{props.month}</div>
   ),
+}));
+vi.mock('@/lib/format/when', () => ({
   fmtWhen: (iso: string | null | undefined) => (iso ? '12/5 10:31' : null),
 }));
 vi.mock('../_components/ExpandMonthPanel', () => ({

@@ -4181,15 +4181,16 @@ async def get_month_status(
     """保存済みのカイポケの写しで数えるだけ。**kaipoke クライアントには触れない** (依存も無い)。"""
     import re
 
-    from app.services.kaipoke.month_status import month_status
+    from app.services.kaipoke.month_status import last_sent_at, month_status
 
     if any(not re.fullmatch(_MONTH_PATTERN, m) for m in month):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="month は YYYY-MM です"
         )
     months = [await month_status(db, m) for m in month]
+    sent = await last_sent_at(db)
     await db.rollback()
-    return {"months": months}
+    return {"months": months, "last_sent_at": sent.isoformat() if sent is not None else None}
 
 
 @router.post(

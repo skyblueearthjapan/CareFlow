@@ -44,6 +44,7 @@ import {
   useDailySyncBand,
 } from '@/components/daily-sync/DailySyncBar';
 import { ApiError } from '@/lib/api-client';
+import { fmtWhen } from '@/lib/format/when';
 import { buildMonthGroups, looksUnexpanded } from '@/lib/kaipoke/monthGroups';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
 import {
@@ -935,7 +936,14 @@ export function SyncBar({
     : null;
   // 月をまたぐ週は、読んだ後なら月ごとの「送れる」件数も ⇧ に足す。読む前は分からない (?)。
   const outTotal = outCount + (crossRead ? crossPending : 0);
-  const outUnknown = monthCross && !crossRead;
+  // 内訳 (連携の画面の「今月のようす」と同じ言葉): 予定 (訪問) と職員の予定 (イベント)。
+  const outEvents = sendableRows.filter((r) => r.kind === 'event').length;
+  const outVisits = outTotal - outEvents;
+  const outBreakdown = outEvents > 0 ? `予定 ${outVisits} 件・職員の予定 ${outEvents} 件` : null;
+  // すっかり過ぎた週は送るものが無いので、月をまたいでいても ? にしない (送れるのは明日から)。
+  const outUnknown = monthCross && !crossRead && weekEndIso > todayIso;
+  /** ⇧ の数を出すのに使った、この週のカイポケの写しを読んだ時刻。 */
+  const snapshotReadAt = fmtWhen(summary?.snapshot?.fetched_at);
   // 送っている間 (読む・数える・サービス内容を合わせる以外) は「送っています」と言う。
   const sending =
     busy != null &&
@@ -1122,7 +1130,7 @@ export function SyncBar({
           {statusText}
           {checkedAt ? (
             <small className="font-normal text-text-muted">
-              最後に読んだ {checkedAt}
+              この週を読んだ {checkedAt}
               {rec.stale ? '（少し前の結果です）' : ''}
             </small>
           ) : null}
@@ -1166,6 +1174,14 @@ export function SyncBar({
           ) : (
             <span className="tnum">{outTotal}</span>
           )}
+          {!outUnknown && outBreakdown ? (
+            <small
+              className="font-normal text-[12px] text-text-muted"
+              data-testid="sync-open-out-breakdown"
+            >
+              （{outBreakdown}）
+            </small>
+          ) : null}
         </Button>
         <Button
           type="button"
@@ -1391,6 +1407,14 @@ export function SyncBar({
             <small className="text-[12px] font-normal text-text-muted">
               らく助で変えた予定（明日から先だけ）
             </small>
+            {snapshotReadAt ? (
+              <small
+                className="text-[12px] font-normal text-text-muted"
+                data-testid="sync-out-snapshot-at"
+              >
+                {snapshotReadAt} に読んだこの週のカイポケと比べています
+              </small>
+            ) : null}
             {closeButton}
           </h3>
 
@@ -1707,7 +1731,9 @@ export function SyncBar({
                   {
                     k: 'らく助で変えた（まだ送っていない）',
                     v: outUnknown ? '?' : String(outTotal),
-                    s: outUnknown ? '月をまたぐ週は ⇧ の欄で月ごとに読みます' : '件 → ⇧ 送る',
+                    s: outUnknown
+                      ? '月をまたぐ週は ⇧ の欄で月ごとに読みます'
+                      : `件${outBreakdown ? `（${outBreakdown}）` : ''} → ⇧ 送る`,
                   },
                   { k: '職種とサービス内容の違い', v: String(needsCheckCount), s: '件 → 詳しく' },
                 ].map((c) => (

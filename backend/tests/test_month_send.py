@@ -32,7 +32,7 @@ from app.models.kaipoke_month_send import KaipokeMonthSend
 from app.models.notification import Notification
 from app.models.office import Office
 from app.models.patient import Patient
-from app.models.staff import Staff
+from app.models.staff import Staff, StaffEvent
 from app.models.visit import Visit
 from app.services import kaipoke_client as kc_module
 from app.services.kaipoke import month_send as ms
@@ -718,6 +718,229 @@ async def test_month_status_rejects_bad_month(client, db, stub_kaipoke) -> None:
         f"{BASE}/month-status", params=[("month", "2026-13")], headers=_bearer(user)
     )
     assert res.status_code == 422
+
+
+async def _seed_events(db, monday: date) -> list[StaffEvent]:
+    """職員 1 人に、カイポケから取り込んだ行 (職員の内部 ID) と、らく助で入れた職員の予定を作る。"""
+    staff = Staff(name="佐藤　看護師", role="staff")
+    db.add(staff)
+    await db.flush()
+
+    def _at(d: date, h: int) -> datetime:
+        return datetime.combine(d, time(h, 0))
+
+    tue, sun = monday + timedelta(days=1), monday + timedelta(days=6)
+    rows = [
+        # カイポケ由来 (送らない・職員の内部 ID の出どころ)。
+        StaffEvent(
+            staff_id=staff.id,
+            event_type="meeting",
+            starts_at=_at(monday, 8),
+            ends_at=_at(monday, 9),
+            title="朝会",
+            source="kaipoke",
+            external_id=f"900:12345:{monday.isoformat()}",
+        ),
+        # 送れる (火曜・固定)。
+        StaffEvent(
+            staff_id=staff.id,
+            event_type="meeting",
+            starts_at=_at(tue, 8),
+            ends_at=_at(tue, 9),
+            title="朝会",
+            source="fixed",
+        ),
+        # 送れない (日曜)。
+        StaffEvent(
+            staff_id=staff.id,
+            event_type="meeting",
+            starts_at=_at(sun, 8),
+            ends_at=_at(sun, 9),
+            title="朝会",
+            source="manual",
+        ),
+        # 今週だけ外した (送らない)。
+        StaffEvent(
+            staff_id=staff.id,
+            event_type="meeting",
+            starts_at=_at(tue, 13),
+            ends_at=_at(tue, 14),
+            title="会議",
+            source="manual",
+            cancelled_at=datetime.now(UTC),
+        ),
+    ]
+    db.add_all(rows)
+    await db.commit()
+    return rows
+
+
+@pytest.mark.asyncio
+async def test_month_status_counts_staff_events_and_names_unread_weeks(db) -> None:
+    mst.clear_cache()
+    month = _next_month()
+    first = date.fromisoformat(f"{month}-01")
+    monday = first + timedelta(days=(7 - first.weekday()) % 7)
+    rows = await _seed_events(db, monday)
+
+    got = await mst.month_status(db, month)
+    # カイポケを読んでいなくても、職員の予定は帯と同じ見方で数える (送れる 1 件だけ)。
+    assert got["unsent_events"] == 1
+    week = next(w for w in got["weeks"] if w["week_start"] == monday.isoformat())
+    assert week["unsent_events"] == 1
+    assert week["unsent"] is None
+    # 読んでいない週を名指しする (選んだ月に重なる月曜すべて・どれもまだ先)。
+    assert got["unread_week_starts"] == [w["week_start"] for w in got["weeks"]]
+    assert got["unread_weeks"] == len(got["weeks"])
+    assert got["read_at"] is None
+
+    # 職員の予定を消したら、10 分の覚えを使わずに数え直す。
+    await db.delete(rows[1])
+    await db.commit()
+    again = await mst.month_status(db, month)
+    assert again["unsent_events"] == 0
+
+
+@pytest.mark.asyncio
+async def test_month_status_does_not_count_staff_events_of_today_or_other_months(db) -> None:
+    mst.clear_cache()
+    month = _next_month()
+    first = date.fromisoformat(f"{month}-01")
+    monday = first + timedelta(days=(7 - first.weekday()) % 7)
+    await _seed_events(db, monday)
+    # 同じ職員の予定でも、ほかの月を選べば数えない。
+    other = _next_month(first)
+    got = await mst.month_status(db, other)
+    assert got["unsent_events"] == 0
+    # 今日を火曜の後にすると、過ぎた日は数えない。
+    later = datetime.combine(monday + timedelta(days=2), time(12, 0), tzinfo=JST)
+    past = await mst.month_status(db, month, now=later)
+    assert past["unsent_events"] == 0
+
+
+@pytest.mark.asyncio
+async def test_month_status_last_sent_at_is_the_latest_finished_send(
+    client, db, stub_kaipoke
+) -> None:
+    mst.clear_cache()
+    user = await _admin(db)
+    month = _next_month()
+    res = await client.get(f"{BASE}/month-status", params=[("month", month)], headers=_bearer(user))
+    assert res.status_code == 200, res.text
+    # 一度も送っていなければ null。
+    assert res.json()["last_sent_at"] is None
+
+    base = datetime(2026, 11, 20, 5, 59, tzinfo=UTC)
+
+    def _job(op: str, status_: str, minutes: int, *, dry_run: bool | None = None) -> KaipokeJob:
+        params: dict[str, object] = {"op": op}
+        if dry_run is not None:
+            params["dry_run"] = dry_run
+        return KaipokeJob(
+            job_type="push",
+            status=status_,
+            week_start=date(2026, 11, 16),
+            params=params,
+            completed_at=base + timedelta(minutes=minutes),
+        )
+
+    db.add_all(
+        [
+            _job("apply", "completed", 0),
+            _job("events-outbound", "completed", 10),
+            # 送り終えていない・取り込み・読むだけは数えない。
+            _job("apply", "failed", 20),
+            _job("smart-apply", "completed", 30),
+            _job("diff-local", "completed", 40),
+            # 試し (dry_run) の apply は送っていないので進めない。
+            _job("apply", "completed", 50, dry_run=True),
+        ]
+    )
+    await db.commit()
+    res = await client.get(f"{BASE}/month-status", params=[("month", month)], headers=_bearer(user))
+    sent = datetime.fromisoformat(res.json()["last_sent_at"])
+    if sent.tzinfo is None:
+        sent = sent.replace(tzinfo=UTC)
+    assert sent == base + timedelta(minutes=10)
+
+    # 本当に送った apply (dry_run=False) は進める。
+    db.add(_job("apply", "completed", 60, dry_run=False))
+    await db.commit()
+    res = await client.get(f"{BASE}/month-status", params=[("month", month)], headers=_bearer(user))
+    sent = datetime.fromisoformat(res.json()["last_sent_at"])
+    if sent.tzinfo is None:
+        sent = sent.replace(tzinfo=UTC)
+    assert sent == base + timedelta(minutes=60)
+
+
+@pytest.mark.asyncio
+async def test_month_status_reads_staff_maps_once_and_counts_like_each_week(
+    db, monkeypatch
+) -> None:
+    """職員の対応表は月で 1 度だけ読み、数は週ごとに組んだときと変わらない。"""
+    from app.services.kaipoke import events_outbound as eo
+
+    mst.clear_cache()
+    month = _next_month()
+    first = date.fromisoformat(f"{month}-01")
+    monday = first + timedelta(days=(7 - first.weekday()) % 7)
+    await _seed_events(db, monday)
+    await _seed_events(db, monday + timedelta(days=7))
+
+    # 週ごとに読み直したときの数 (前の作り) を先に出しておく。
+    _, last = mst.month_bounds(month)
+    today = mst.jst_today()
+    expected = 0
+    for mon in mst._mondays(month):
+        plan = await eo.build_outbound_plan(db, mon)
+        expected += sum(
+            1
+            for i in plan.items
+            if i.sendable and mst._ym(i.target_date) == month and i.target_date > today
+        )
+
+    calls = 0
+    real = eo.build_staff_internal_map
+
+    async def _counting(session):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        calls += 1
+        return await real(session)
+
+    monkeypatch.setattr(eo, "build_staff_internal_map", _counting)
+    got = await mst.month_status(db, month)
+    assert calls == 1
+    assert got["unsent_events"] == expected == 2
+    assert sum(w["unsent_events"] for w in got["weeks"]) == expected
+
+
+@pytest.mark.asyncio
+async def test_month_status_does_not_read_staff_maps_for_a_past_month(db, monkeypatch) -> None:
+    """どの週も過ぎた月では、職員の対応表を読まない (数は 0 のまま)。"""
+    from app.services.kaipoke import events_outbound as eo
+
+    mst.clear_cache()
+    month = _next_month()
+    first = date.fromisoformat(f"{month}-01")
+    monday = first + timedelta(days=(7 - first.weekday()) % 7)
+    await _seed_events(db, monday)
+
+    calls = 0
+    real = eo.load_staff_maps
+
+    async def _counting(session):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        calls += 1
+        return await real(session)
+
+    monkeypatch.setattr(eo, "load_staff_maps", _counting)
+    # 今日を月の最後の週の日曜より後にすると、どの週も過ぎている。
+    sunday = mst._mondays(month)[-1] + timedelta(days=6)
+    later = datetime.combine(sunday + timedelta(days=1), time(12, 0), tzinfo=JST)
+    got = await mst.month_status(db, month, now=later)
+    assert calls == 0
+    assert got["unsent_events"] == 0
+    assert all(w["unsent_events"] == 0 for w in got["weeks"])
 
 
 # --- 既定の 1 歩 (今の口の関数をそのまま呼ぶ) ---------------------------------------------

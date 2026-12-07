@@ -88,19 +88,35 @@ async def build_staff_internal_map(db: AsyncSession) -> dict[UUID, str]:
     return out
 
 
-async def build_outbound_plan(db: AsyncSession, week_start: date) -> OutboundPlan:
-    """当該週 (月〜日で走査・日曜は送信不可扱い) の送信プランを組む。read-only。"""
+async def load_staff_maps(db: AsyncSession) -> tuple[dict[UUID, str], dict[UUID, str]]:
+    """(職員→カイポケの内部 ID, 職員→名前)。週をいくつも組むときは 1 度読んで渡す。"""
+    internal_map = await build_staff_internal_map(db)
+    staff_names = {
+        s.id: s.name
+        for s in (await db.scalars(select(Staff).where(Staff.deleted_at.is_(None)))).all()
+    }
+    return internal_map, staff_names
+
+
+async def build_outbound_plan(
+    db: AsyncSession,
+    week_start: date,
+    *,
+    internal_map: dict[UUID, str] | None = None,
+    staff_names: dict[UUID, str] | None = None,
+) -> OutboundPlan:
+    """当該週 (月〜日で走査・日曜は送信不可扱い) の送信プランを組む。read-only。
+
+    ``internal_map`` / ``staff_names`` を渡すと読み直さない (``load_staff_maps`` の答え)。
+    """
     if week_start.weekday() != 0:
         raise ValueError(f"week_start must be a Monday: {week_start}")
     saturday = week_start + timedelta(days=5)
     range_start = datetime.combine(week_start, time.min)
     range_end = datetime.combine(week_start + timedelta(days=7), time.min)
 
-    internal_map = await build_staff_internal_map(db)
-    staff_names = {
-        s.id: s.name
-        for s in (await db.scalars(select(Staff).where(Staff.deleted_at.is_(None)))).all()
-    }
+    if internal_map is None or staff_names is None:
+        internal_map, staff_names = await load_staff_maps(db)
 
     events = (
         await db.scalars(

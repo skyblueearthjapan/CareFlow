@@ -135,7 +135,10 @@ export interface MonthStatusWeek {
   date_from: string;
   date_to: string;
   crosses_month: boolean;
+  /** 予定 (訪問) のまだ送っていない数。カイポケを読んでいない週は null。 */
   unsent: number | null;
+  /** 職員の予定 (朝会など) のまだ送っていない数。カイポケを読まなくても数える。 */
+  unsent_events?: number;
   blocked: number | null;
   past_diff: number | null;
   read_at: string | null;
@@ -143,10 +146,15 @@ export interface MonthStatusWeek {
 
 export interface MonthStatus {
   month: string;
+  /** 予定 (訪問) のまだ送っていない数 (読んだ週だけ)。 */
   unsent: number;
+  /** 職員の予定のまだ送っていない数。 */
+  unsent_events?: number;
   blocked: number;
   past_diff: number;
   unread_weeks: number;
+  /** カイポケをまだ読んでいない週の月曜 (明日以降の日がある週)。 */
+  unread_week_starts?: string[];
   read_at: string | null;
   weeks: MonthStatusWeek[];
 }
@@ -198,18 +206,24 @@ export function useMonthSend(month: string | null) {
   return query;
 }
 
+export interface MonthStatusResponse {
+  months: MonthStatus[];
+  /** 最後にカイポケへ予定を送り終えた時刻 (一度も無ければ null)。 */
+  last_sent_at?: string | null;
+}
+
 /** 今月のようす (月ごとの未送信・カイポケとの違い)。BE は保存済みの写しで数えるだけ。 */
 export function useMonthStatus(months: string[]) {
   const { accessToken, refreshToken, isAdmin } = useAuth();
-  return useQuery<{ months: MonthStatus[] }>({
+  return useQuery<MonthStatusResponse>({
     queryKey: [...MONTH_STATUS_KEY, ...months],
     queryFn: () => {
       const usp = new URLSearchParams();
       for (const m of months) usp.append('month', m);
-      return fetcher<{ months: MonthStatus[] }>(
-        `/api/v1/integrations/month-status?${usp.toString()}`,
-        { accessToken, refreshToken },
-      );
+      return fetcher<MonthStatusResponse>(`/api/v1/integrations/month-status?${usp.toString()}`, {
+        accessToken,
+        refreshToken,
+      });
     },
     enabled: isAdmin && months.length > 0,
     staleTime: 60_000,
