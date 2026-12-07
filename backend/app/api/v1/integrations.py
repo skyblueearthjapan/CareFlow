@@ -5111,7 +5111,7 @@ async def events_outbound_apply_start(
         )
         # 待つ側が取り消されても片づけが途中で回収されないよう、終わるまで参照を持つ。
         _BACKGROUND_CLEANUPS.add(cleanup)
-        cleanup.add_done_callback(_BACKGROUND_CLEANUPS.discard)
+        cleanup.add_done_callback(_finish_background_cleanup)
         try:
             await asyncio.shield(cleanup)
         except asyncio.CancelledError:
@@ -5119,8 +5119,11 @@ async def events_outbound_apply_start(
                 "events-outbound: 取り消しが重なりました。止まったジョブの片づけは裏で続けています job=%s",
                 job_id,
             )
+            # 取り消しは呼び手へ届ける (元の例外は __context__ に残る)。
+            raise
         except BaseException:
-            logger.exception("events-outbound: 止まったジョブの片づけに失敗しました job=%s", job_id)
+            # 片づけの失敗は _finish_background_cleanup が記録する (二重に書かない)。
+            pass
         raise
     if not resp.get("success"):
         error = str(resp.get("error") or "individual-tasks-apply の起動に失敗しました")
@@ -5134,6 +5137,22 @@ async def events_outbound_apply_start(
         delete_count=len(deletes),
         delete_skipped_running=skipped_running,
     )
+
+
+def _finish_background_cleanup(task: asyncio.Task[Any]) -> None:
+    """守った片づけが終わったら参照を外し、裏で失敗していたら記録する。
+
+    待つ側が取り消された後の失敗は、ほかにどこにも残らないため。
+    """
+    _BACKGROUND_CLEANUPS.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error(
+            "events-outbound: 止まったジョブの片づけに失敗しました",
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
 
 
 async def _fail_outbound_job_in_new_session(job_id: UUID, error: str) -> None:

@@ -918,6 +918,33 @@ async def test_start_unexpected_error_does_not_leave_job_running(
     assert t.status == "pending"
 
 
+@pytest.mark.asyncio
+async def test_background_cleanup_failure_is_logged(caplog) -> None:
+    """守った片づけが裏で失敗したら、待つ側が取り消された後でも記録が残り、参照も外れる。"""
+    import asyncio
+    import logging
+
+    async def fail() -> None:
+        raise RuntimeError("片づけの失敗")
+
+    async def ok() -> None:
+        return None
+
+    failed = asyncio.ensure_future(fail())
+    done = asyncio.ensure_future(ok())
+    for task in (failed, done):
+        integrations_module._BACKGROUND_CLEANUPS.add(task)
+        task.add_done_callback(integrations_module._finish_background_cleanup)
+    with caplog.at_level(logging.ERROR, logger=integrations_module.logger.name):
+        await asyncio.gather(failed, done, return_exceptions=True)
+        await asyncio.sleep(0)
+    assert failed not in integrations_module._BACKGROUND_CLEANUPS
+    assert done not in integrations_module._BACKGROUND_CLEANUPS
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1
+    assert "片づけに失敗" in errors[0].getMessage()
+
+
 # ---------------------------------------------------------------------------
 # 7) 休みの行・同時に消す
 # ---------------------------------------------------------------------------
