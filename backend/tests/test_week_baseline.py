@@ -285,10 +285,11 @@ async def test_test_mode_kddi_send_does_not_snapshot(db, base, monkeypatch) -> N
     assert {m.provider for m in msgs} == {"kddi"} and {m.status for m in msgs} == {"accepted"}
     assert await _headers(db) == []
 
-    # 後の本番の送信では、試しの送信の記録があっても控える。
+    # 後の本番の送信では、試しの送信の記録があっても控える (前に本番の窓口で受け付けた
+    # 記録があるので、遅れて控えた ``sms_send_missed``)。
     out = await _live_send(db)
     await db.commit()
-    assert out is not None and out.trigger_kind == "sms_first_send"
+    assert out is not None and out.trigger_kind == "sms_send_missed"
     (header,) = await _headers(db)
     assert header.visit_count == 3
 
@@ -359,13 +360,16 @@ async def test_week_sent_before_baselines_is_not_snapshotted_later(db, base, liv
 
 @pytest.mark.asyncio
 async def test_new_week_earlier_kddi_send_does_not_block_snapshot(db, base, live_kddi) -> None:
-    """控えの仕組みを入れた後の週は、前の本番の窓口の送信の記録があっても控える."""
+    """控えの仕組みを入れた後の週は、前の本番の窓口の送信の記録があっても控える.
+
+    最初の送信ではないので、種類は ``sms_send_missed`` (遅れて控えた)。
+    """
     await _week_setup(db, base)
     await _accepted_message(db, provider="kddi")
     await _queue_week(db)
     assert await sms_notices.send_due_messages() == 2
     (header,) = await _headers(db)
-    assert header.trigger_kind == "sms_first_send" and header.visit_count == 3
+    assert header.trigger_kind == "sms_send_missed" and header.visit_count == 3
 
 
 @pytest.mark.asyncio
@@ -384,6 +388,21 @@ async def test_earlier_mock_send_does_not_block_first_real_send(db, base, live_k
     assert await sms_notices.send_due_messages() == 2
     (header,) = await _headers(db)
     assert header.trigger_kind == "sms_first_send" and header.visit_count == 3
+
+
+def _misses_once(real):
+    """最初の確かめだけ「無い」と答える (確かめた後に別の回が先に作った形)."""
+    calls = {"n": 0}
+
+    async def fake(*a, **kw):
+        calls["n"] += 1
+        return False if calls["n"] == 1 else await real(*a, **kw)
+
+    return fake
+
+
+async def _integrity_boom(*_a, **_kw):
+    raise sa.exc.IntegrityError("INSERT", {}, Exception("not unique: something else"))
 
 
 async def _bells(db) -> list[Notification]:
@@ -429,11 +448,12 @@ async def test_snapshot_failure_does_not_break_send(db, base, live_kddi, monkeyp
     (bell,) = await _bells(db)
     assert bell.user_id == admin.id and "11/30" in bell.title
 
-    # 次の本番の送信 (失敗が直った後) で控える。ベルは増えない。
+    # 次の本番の送信 (失敗が直った後) で控える (遅れて控えた ``sms_send_missed``)。
+    # ベルは増えない。
     monkeypatch.setattr(week_baseline, "snapshot_week", real)
     out = await _live_send(db, message_id=msgs[0].id)
     await db.commit()
-    assert out is not None and out.trigger_kind == "sms_first_send"
+    assert out is not None and out.trigger_kind == "sms_send_missed"
     (header,) = await _headers(db)
     assert header.visit_count == 3
     assert len(await _bells(db)) == 1
@@ -448,14 +468,41 @@ async def test_send_path_unique_violation_is_not_a_failure(db, base, monkeypatch
     assert await _live_send(db) is not None
     await db.commit()
 
-    async def never(*_a, **_kw):
-        return False
-
-    monkeypatch.setattr(week_baseline, "baseline_exists", never)
+    monkeypatch.setattr(
+        week_baseline, "baseline_exists", _misses_once(week_baseline.baseline_exists)
+    )
     assert await _live_send(db) is None
     await db.commit()
     assert len(await _headers(db)) == 1
     assert await _bells(db) == []
+
+
+@pytest.mark.asyncio
+async def test_send_path_integrity_error_without_baseline_is_a_failure(
+    db, base, monkeypatch
+) -> None:
+    """UNIQUE 以外の違反などで控えが無いままなら、失敗として log とベル (週に 1 回)."""
+    await _week_setup(db, base)
+    db.add(User(email="bl-ie@example.com", password_hash=hash_password("pw"), role="admin"))
+    await db.commit()
+    monkeypatch.setattr(week_baseline, "snapshot_week", _integrity_boom)
+    assert await _live_send(db) is None
+    assert await _live_send(db) is None
+    await db.commit()
+    assert await _headers(db) == []
+    (bell,) = await _bells(db)
+    assert "11/30" in bell.title
+
+
+@pytest.mark.asyncio
+async def test_first_send_of_week_is_first_send_even_after_mock(db, base) -> None:
+    """その週の最初の本番の窓口の送信 (自分の 1 通だけ) なら ``sms_first_send``."""
+    await _week_setup(db, base)
+    await _accepted_message(db, provider="mock")
+    own = await _accepted_message(db, provider="kddi")
+    out = await _live_send(db, message_id=own.id)
+    await db.commit()
+    assert out is not None and out.trigger_kind == "sms_first_send"
 
 
 @pytest.mark.asyncio
@@ -567,6 +614,34 @@ async def test_monday_fallback_manual_week_start(db, base) -> None:
         await week_baseline.run_monday_fallback(db, wednesday, week_start=date(2026, 12, 1))
     with pytest.raises(week_baseline.FallbackWeekError):  # まだ来ていない週
         await week_baseline.run_monday_fallback(db, wednesday, week_start=date(2026, 12, 7))
+    with pytest.raises(week_baseline.FallbackWeekError):  # 控えの仕組みを入れる前の週
+        await week_baseline.run_monday_fallback(db, wednesday, week_start=date(2026, 11, 23))
+
+
+@pytest.mark.asyncio
+async def test_monday_fallback_manual_week_start_lower_bound(db, base, monkeypatch) -> None:
+    """指定できるのは本当の境 (12/14 の週) より後の週だけ (12/21 の週から)."""
+    monkeypatch.setattr(week_baseline, "LEGACY_LAST_WEEK", REAL_LEGACY_LAST_WEEK)
+    wednesday = datetime(2026, 12, 23, 3, 0, tzinfo=UTC)
+    for old in (date(2026, 12, 14), date(2026, 12, 7)):
+        with pytest.raises(week_baseline.FallbackWeekError):
+            await week_baseline.run_monday_fallback(db, wednesday, week_start=old)
+    out = await week_baseline.run_monday_fallback(db, wednesday, week_start=date(2026, 12, 21))
+    await db.commit()
+    assert out["created"] is True and out["week_start"] == "2026-12-21"
+
+
+@pytest.mark.asyncio
+async def test_monday_fallback_integrity_error_without_baseline_is_error(
+    db, base, monkeypatch
+) -> None:
+    """違反の後に確かめ直して控えが無ければ、exists にせず失敗を返す."""
+    await _week_setup(db, base)
+    monkeypatch.setattr(week_baseline, "snapshot_week", _integrity_boom)
+    out = await week_baseline.run_monday_fallback(db, MONDAY)
+    await db.commit()
+    assert out == {"error": "integrity_error", "week_start": "2026-11-30"}
+    assert await _headers(db) == []
 
 
 @pytest.mark.asyncio
@@ -576,10 +651,9 @@ async def test_monday_fallback_unique_violation_is_exists(db, base, monkeypatch)
     assert (await week_baseline.run_monday_fallback(db, MONDAY))["created"] is True
     await db.commit()
 
-    async def never(*_a, **_kw):
-        return False
-
-    monkeypatch.setattr(week_baseline, "baseline_exists", never)
+    monkeypatch.setattr(
+        week_baseline, "baseline_exists", _misses_once(week_baseline.baseline_exists)
+    )
     w["p1"].name = "見本 一郎（変更）"
     out = await week_baseline.run_monday_fallback(db, MONDAY)
     await db.commit()
@@ -629,8 +703,8 @@ async def test_monday_endpoint_is_admin_only(client, db, base, monkeypatch) -> N
     assert res.json()["created"] is True
     res = await client.post(url, headers=bearer(admin))
     assert res.json()["skipped"] == "exists"
-    # 週の指定: 月曜でない・まだ来ていない週は 422。
-    for bad in ("2026-12-01", "2026-12-07"):
+    # 週の指定: 月曜でない・まだ来ていない週・控えの仕組みを入れる前の週は 422。
+    for bad in ("2026-12-01", "2026-12-07", "2026-11-23"):
         res = await client.post(url, params={"week_start": bad}, headers=bearer(admin))
         assert res.status_code == 422, bad
     res = await client.post(url, params={"week_start": "2026-11-30"}, headers=bearer(admin))

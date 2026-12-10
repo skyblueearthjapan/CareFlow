@@ -192,6 +192,19 @@ async def earlier_real_send_exists(
     return await db.scalar(stmt.limit(1)) is not None
 
 
+async def _exists_after_conflict(db: AsyncSession, week_start: date) -> bool:
+    """UNIQUE などの違反の後 (savepoint は戻した後) に、その週の控えがあるかを確かめ直す.
+
+    別の回が先に作ったのなら真。確かめられないときは偽 (失敗として扱う)。
+    """
+    try:
+        async with db.begin_nested():
+            return await baseline_exists(db, week_start)
+    except Exception:  # noqa: BLE001 — 確かめ直せないときは失敗として扱う
+        logger.exception("week baseline re-check failed (week_start=%s)", week_start)
+        return False
+
+
 async def _bell_snapshot_failed(db: AsyncSession, week_start: date, now: datetime) -> None:
     """控えられなかったことを管理者へ知らせる (週に 1 回だけ・commit しない・失敗しても続ける)."""
     from app.services.sms.notices import add_bell  # notices がこの module を読むため、ここで読む
@@ -235,8 +248,10 @@ async def snapshot_on_week_send(
     """週のお知らせが受け付けられたときに呼ぶ (commit しない).
 
     本番の送信のたびに、その週の控えが無ければ控える (前の回の失敗や、試しの状態の送信が
-    あっても、次の本番の送信で控える)。控えの仕組みを入れる前の週 (:func:`is_legacy_week`)
-    だけは、前に本番の窓口で送っていれば控えない。
+    あっても、次の本番の送信で控える)。その週の最初の本番の窓口の送信なら ``sms_first_send``、
+    前にも本番の窓口で受け付けていれば ``sms_send_missed`` (遅れて控えた)。
+    控えの仕組みを入れる前の週 (:func:`is_legacy_week`) だけは、前に本番の窓口で送って
+    いれば控えない。
     失敗しても例外を外へ出さない (SMS の送信を止めない・savepoint だけを戻す)。失敗は log に
     残し、管理者へベルを出す (週に 1 回だけ)。
     """
@@ -251,19 +266,22 @@ async def snapshot_on_week_send(
         async with db.begin_nested():
             if await baseline_exists(db, week_start):
                 return None
-            if is_legacy_week(week_start) and await earlier_real_send_exists(
-                db, week_start, exclude_message_id=message_id
-            ):
+            earlier = await earlier_real_send_exists(db, week_start, exclude_message_id=message_id)
+            if earlier and is_legacy_week(week_start):
                 return None
             return await snapshot_week(
                 db,
                 week_start,
-                trigger_kind=TRIGGER_SMS_FIRST_SEND,
+                trigger_kind=TRIGGER_SMS_SEND_MISSED if earlier else TRIGGER_SMS_FIRST_SEND,
                 source_ref=str(batch_id) if batch_id else None,
                 now=now,
             )
     except IntegrityError:
-        # 同じ週の控えを別の回が先に作った (UNIQUE)。控えはあるので失敗ではない。
+        # 同じ週の控えを別の回が先に作った (UNIQUE) なら失敗ではない。控えが無ければ失敗。
+        if await _exists_after_conflict(db, week_start):
+            return None
+        logger.exception("week baseline snapshot failed (week_start=%s)", week_start)
+        await _bell_snapshot_failed(db, week_start, now)
         return None
     except Exception:  # noqa: BLE001 — 控えの失敗で SMS の送信を止めない
         logger.exception("week baseline snapshot failed (week_start=%s)", week_start)
@@ -272,7 +290,7 @@ async def snapshot_on_week_send(
 
 
 class FallbackWeekError(ValueError):
-    """月曜の手当てに指定した週が使えない (月曜でない・いまの週より先)."""
+    """月曜の手当てに指定した週が使えない (月曜でない・いまの週より先・仕組みを入れる前の週)."""
 
 
 async def run_monday_fallback(
@@ -282,12 +300,15 @@ async def run_monday_fallback(
 
     ``week_start`` を省くと、日本時間の月曜 (何時でも) にだけ、その週を控える。月曜でなければ
     何もしない (前の週を後から控えて、基準の意味が変わるのを防ぐ)。cron を逃した週は
-    ``week_start`` (月曜・いまの週まで) を指定して流す。控えの時刻は流した時刻 (``now``)。
+    ``week_start`` (月曜・:data:`LEGACY_LAST_WEEK` より後・いまの週まで) を指定して流す。
+    控えの時刻は流した時刻 (``now``)。古い週を、いまの (実績に近い) 予定で控えないため、
+    控えの仕組みを入れる前の週は指定できない。
 
     控えの種類は、その週を本番の窓口で送った記録が無ければ ``no_sms_monday``、あれば
     ``sms_send_missed`` (送ったのに控えが無い)。ただし控えの仕組みを入れる前の週
     (:func:`is_legacy_week`) で送った記録があれば控えない (``sent_without_baseline``・
-    CSV から埋める)。同時に流しても 2 つは作らない (UNIQUE の違反は ``exists`` にする)。
+    CSV から埋める)。同時に流しても 2 つは作らない (UNIQUE の違反は、確かめ直して控えが
+    あれば ``exists``・無ければ ``{"error": "integrity_error"}``)。
     """
     current = monday_of(now.astimezone(JST).date())
     if week_start is None:
@@ -298,6 +319,12 @@ async def run_monday_fallback(
         raise FallbackWeekError("week_start は月曜の日付にしてください")
     elif week_start > current:
         raise FallbackWeekError("week_start は、いまの週か前の週にしてください")
+    elif is_legacy_week(week_start):
+        first = LEGACY_LAST_WEEK + timedelta(days=7)
+        raise FallbackWeekError(
+            f"week_start は {first.isoformat()} 以降の週にしてください"
+            " (それより前の週は CSV から埋めます)"
+        )
     ws = week_start.isoformat()
     if await baseline_exists(db, week_start):
         return {"skipped": "exists", "week_start": ws}
@@ -312,7 +339,10 @@ async def run_monday_fallback(
                 db, week_start, trigger_kind=kind, source_ref=None, now=now
             )
     except IntegrityError:
-        return {"skipped": "exists", "week_start": ws}
+        if await _exists_after_conflict(db, week_start):
+            return {"skipped": "exists", "week_start": ws}
+        logger.exception("week baseline monday fallback failed (week_start=%s)", week_start)
+        return {"error": "integrity_error", "week_start": ws}
     if sent:
         logger.warning("week baseline: %s was sent but had no baseline; snapshotted now", ws)
     return {

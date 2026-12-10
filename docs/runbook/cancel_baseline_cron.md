@@ -27,7 +27,8 @@
   記録があれば何もしない (`{"skipped":"sent_without_baseline"}`)。この週は下の CSV から埋める。
 - 作ったときは `{"created":true,"week_start":"YYYY-MM-DD","trigger_kind":"...","visits":N}`。
   控えの時刻は流した時刻。
-- 同時に流しても 2 つは作らない (後の方は `{"skipped":"exists"}`)。
+- 同時に流しても 2 つは作らない (後の方は `{"skipped":"exists"}`)。書き込みの違反で、確かめ直しても
+  控えが無いときは `{"error":"integrity_error","week_start":"..."}` を返す (log を見る)。
 - SMS の旗 (`sms_notify`) が OFF でも動く。
 
 ## VPS 側 cron 設定 (初回のみ)
@@ -46,7 +47,8 @@ sudo -u carelink-cron crontab -e
 ### cron を逃した週を後から控える
 
 月曜に cron が動かなかったときは、その週の月曜を `week_start` に付けて流す
-(月曜の日付で、いまの週まで。違うと 422)。控えの時刻は流した時刻になる。
+(月曜の日付で、12/21 の週から、いまの週まで。違うと 422。12/14 の週までを、いまの
+実績に近い予定で控えないため)。控えの時刻は流した時刻になる。
 
 ```bash
 sudo -u carelink-cron bash -c 'set -a; . /home/carelink-cron/.secrets/carelink.env; set +a; curl -sS -X POST -H "Authorization: Bearer ${ADMIN_TOKEN}" "https://carelink.kaipoke-api.net/api/v1/dashboard/cancel-baseline/monday/run?week_start=2026-12-21"'

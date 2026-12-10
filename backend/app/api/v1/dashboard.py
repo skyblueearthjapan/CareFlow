@@ -306,7 +306,9 @@ async def run_cancel_baseline_monday(
     _user: Annotated[User, Depends(require_role("admin"))],
     week_start: Annotated[
         date | None,
-        Query(description="cron を逃した週を後から控えるとき: その週の月曜 (いまの週まで)"),
+        Query(
+            description="cron を逃した週を後から控えるとき: その週の月曜 (12/21 の週から・いまの週まで)"
+        ),
     ] = None,
 ) -> dict:
     """その週の控えが無ければ、いまのらく助の予定を控える.
