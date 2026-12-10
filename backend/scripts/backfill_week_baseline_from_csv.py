@@ -21,7 +21,11 @@
 
 ``--snapshot-id`` か ``--before`` のどちらかが要る。``--before`` は、その時刻より前に取った
 予定の CSV の控えのうち、その週を含むもの (週の控え・月の控え) で最も新しいものを選ぶ。
-控えの時刻 (``taken_at``) は、選んだ CSV を取った時刻 (``fetched_at``) にする。
+``--snapshot-id`` で選んだ控えは、その週の週の控えか、その週の日を含む月の控えでなければ
+止める。控えの時刻 (``taken_at``) は、選んだ CSV を取った時刻 (``fetched_at``) にする。
+
+CSV の日付の欄は「日」だけ。月の控えはその月の日として読み、週の外の日の行は捨てる。
+月をまたぐ週を月の控え 1 つから埋めると、もう片方の月の日は入らない (``partial_week``)。
 """
 
 # ruff: noqa: I001
@@ -44,6 +48,10 @@ from app.models.kaipoke_csv_snapshot import KaipokeCsvSnapshot  # noqa: E402
 from app.services.week_baseline import backfill_from_csv  # noqa: E402
 
 
+def _week_months(week_start: date) -> list[str]:
+    return sorted({(week_start + timedelta(days=i)).strftime("%Y-%m") for i in range(7)})
+
+
 async def pick_snapshot(
     db: AsyncSession,
     *,
@@ -54,7 +62,7 @@ async def pick_snapshot(
     """使う予定の CSV の控えを 1 つ選ぶ (id の指定が先)."""
     if snapshot_id is not None:
         return await db.get(KaipokeCsvSnapshot, snapshot_id)
-    months = sorted({(week_start + timedelta(days=i)).strftime("%Y-%m") for i in range(7)})
+    months = _week_months(week_start)
     stmt = select(KaipokeCsvSnapshot).where(
         KaipokeCsvSnapshot.division == "plan",
         or_(
@@ -80,6 +88,12 @@ async def run(
         return {"error": "snapshot_not_found"}
     if snap.division != "plan":
         return {"error": "snapshot_not_plan"}
+    # 週の控えはその週のものだけ。月の控えはその週の日を含む月のものだけ。
+    if snap.week_start is not None and snap.week_start != week_start:
+        return {"error": "snapshot_week_mismatch"}
+    if snap.week_start is None and snap.month not in _week_months(week_start):
+        return {"error": "snapshot_month_mismatch"}
+    month = None if snap.week_start is not None else snap.month
     result = await backfill_from_csv(
         db,
         week_start=week_start,
@@ -87,8 +101,10 @@ async def run(
         source_ref=str(snap.id),
         taken_at=snap.fetched_at,
         apply=apply,
+        month=month,
     )
     out = result.as_dict()
+    out["partial_week"] = month is not None and len(_week_months(week_start)) > 1
     out["snapshot"] = {
         "id": str(snap.id),
         "month": snap.month,
@@ -129,6 +145,10 @@ async def _main(args: argparse.Namespace) -> int:
                 f"患者様: 当たった {out['patients_matched']}・当たらない {out['patients_unmatched']}"
             )
             print(f"職員: 当たった {out['staff_matched']}・当たらない {out['staff_unmatched']}")
+            if out["partial_week"]:
+                print(
+                    "[注意] 月をまたぐ週を月の控え 1 つから読んだので、もう片方の月の日は入りません。"
+                )
             if out["already_exists"]:
                 print("この週の控えはすでにあります。書き込みはしていません。")
                 return 0

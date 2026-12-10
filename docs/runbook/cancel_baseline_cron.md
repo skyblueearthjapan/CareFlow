@@ -3,8 +3,9 @@
 設計: `docs/plans/staff-cancel-rate-design-2026-12-10.md` §2。
 
 週の元の予定は、ふだんはその週の「週のお知らせ」(SMS) を本番の窓口で最初に送った時点で
-らく助が自動で控える (cron は要らない)。お知らせを送らないまま週が始まったときだけ、
-月曜 0:00 (日本時間) にこの cron が控える。
+らく助が自動で控える (cron は要らない)。控えに失敗したときは、その週の次の本番の送信で
+もう一度控え、管理者へベル (「〇/〇 の週の元の予定を控えられませんでした」・週に 1 回だけ) を出す。
+控えの無いまま週が始まったときは、月曜 0:00 (日本時間) にこの cron が控える。
 
 `sms_jobs_cron.md` と同じ「VPS 側 cron + 管理 API (admin Bearer token)」方式。トークン・
 ユーザー・秘密のファイルも同じものを使う (`carelink-cron` user・
@@ -12,14 +13,21 @@
 
 | ジョブ | エンドポイント | 時刻 (cron は UTC) |
 |---|---|---|
-| お知らせを送らなかった週を控える | `POST /api/v1/dashboard/cancel-baseline/monday/run` | 月曜 00:01 JST = 日曜 15:01 UTC |
+| 控えの無いまま始まった週を控える | `POST /api/v1/dashboard/cancel-baseline/monday/run` | 月曜 00:01 JST = 日曜 15:01 UTC |
+
+置き場所は dashboard のまま (SMS の cron の口 `/api/v1/sms/.../run` は SMS の旗が OFF だと
+動かないため使わない。admin の cron の口は機能ごとに別のルーターで、合うものが無い)。
 
 - その週の控えがすでにあれば何もしない (`{"skipped":"exists"}`)。何回流しても同じ週に 2 つは作らない。
-- 日本時間の月曜でなければ何もしない (`{"skipped":"not_monday"}`)。前の週を後から控えないため。
-- 控えが無くても、その週のお知らせを本番ですでに送っていた (控えの仕組みを入れる前に送った
-  12/7・12/14 の週など) なら何もしない (`{"skipped":"sent_without_baseline"}`)。
-  「お知らせなし」と取り違えないため。この週は下の CSV から埋める。
-- 作ったときは `{"created":true,"week_start":"YYYY-MM-DD","visits":N}`。
+- `week_start` を付けないときは、日本時間の月曜 (何時でも) にだけその週を控える。
+  月曜でなければ何もしない (`{"skipped":"not_monday"}`)。前の週を後から控えないため。
+- 控えの種類: その週を本番の窓口で送った記録が無ければ `no_sms_monday`、送った記録が
+  あるのに控えが無ければ `sms_send_missed` (送信のときの控えが失敗したまま)。
+- 控えの仕組みを入れる前に送った週 (12/14 の週まで・`LEGACY_LAST_WEEK`) で本番の送信の
+  記録があれば何もしない (`{"skipped":"sent_without_baseline"}`)。この週は下の CSV から埋める。
+- 作ったときは `{"created":true,"week_start":"YYYY-MM-DD","trigger_kind":"...","visits":N}`。
+  控えの時刻は流した時刻。
+- 同時に流しても 2 つは作らない (後の方は `{"skipped":"exists"}`)。
 - SMS の旗 (`sms_notify`) が OFF でも動く。
 
 ## VPS 側 cron 設定 (初回のみ)
@@ -33,6 +41,15 @@ sudo -u carelink-cron crontab -e
 ```cron
 # 元の予定の控え: お知らせを送らなかった週を月曜 00:01 JST (= 日曜 15:01 UTC) に控える
 1 15 * * 0  set -a; . /home/carelink-cron/.secrets/carelink.env; set +a; curl -sS -m 120 -X POST -H "Authorization: Bearer ${ADMIN_TOKEN}" -H "Content-Type: application/json" https://carelink.kaipoke-api.net/api/v1/dashboard/cancel-baseline/monday/run >> /home/carelink-cron/cancel_baseline.log 2>&1
+```
+
+### cron を逃した週を後から控える
+
+月曜に cron が動かなかったときは、その週の月曜を `week_start` に付けて流す
+(月曜の日付で、いまの週まで。違うと 422)。控えの時刻は流した時刻になる。
+
+```bash
+sudo -u carelink-cron bash -c 'set -a; . /home/carelink-cron/.secrets/carelink.env; set +a; curl -sS -X POST -H "Authorization: Bearer ${ADMIN_TOKEN}" "https://carelink.kaipoke-api.net/api/v1/dashboard/cancel-baseline/monday/run?week_start=2026-12-21"'
 ```
 
 ### 初回の手動確認
@@ -57,5 +74,10 @@ docker exec carelink-backend python scripts/backfill_week_baseline_from_csv.py \
 ```
 
 その週の控えがすでにあれば書かない (先に dry-run で `already_exists` を確かめる)。
+
+- `--snapshot-id` の控えは、その週の週の控えか、その週の日を含む月の控えでなければ止まる
+  (`snapshot_week_mismatch`・`snapshot_month_mismatch`)。
+- CSV の日付の欄は「日」だけ。月の控えはその月の日として読み、週の外の日の行は捨てる。
+  月をまたぐ週を月の控え 1 つから読むと、もう片方の月の日は入らない (`partial_week` と注意が出る)。
 12/14 の週は本番ですでに送ってあるので、送り直しや月曜の手当てでは控えが作られない。
 CSV から埋めるまで、その週の控えは無いままになる。

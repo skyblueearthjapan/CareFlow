@@ -8,7 +8,7 @@ Create Date: 2026-12-11
 新しい表 2 つだけを作る (今ある表は変えない)。
 
 * ``week_baselines``: 週 1 行 (``week_start`` が UNIQUE)。``trigger_kind`` = sms_first_send /
-  no_sms_monday / csv_backfill。
+  no_sms_monday / sms_send_missed / csv_backfill。
 * ``week_baseline_visits``: 控えた訪問 1 件 = 1 行。訪問・患者様・職員の id に外部キーは張らない
   (訪問が後で消えても控えは残す)。
 
@@ -34,7 +34,7 @@ depends_on: str | Sequence[str] | None = None
 _HEAD = "week_baselines"
 _ROWS = "week_baseline_visits"
 _TS = sa.DateTime(timezone=True)
-_TRIGGERS = "trigger_kind IN ('sms_first_send', 'no_sms_monday', 'csv_backfill')"
+_TRIGGERS = "trigger_kind IN ('sms_first_send', 'no_sms_monday', 'sms_send_missed', 'csv_backfill')"
 
 
 def _is_pg() -> bool:
