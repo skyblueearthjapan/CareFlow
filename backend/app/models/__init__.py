@@ -90,6 +90,7 @@ from app.models.visit_review import VisitReview
 from app.models.visit_signature import VisitSignature
 from app.models.visit_staff_assignment import VisitStaffAssignment
 from app.models.visit_time_adjustment import VisitTimeAdjustment
+from app.models.week_baseline import WeekBaseline, WeekBaselineVisit
 
 __all__ = [
     "AcceptanceCalendar",
@@ -178,4 +179,6 @@ __all__ = [
     "VisitSignature",
     "VisitStaffAssignment",
     "VisitTimeAdjustment",
+    "WeekBaseline",
+    "WeekBaselineVisit",
 ]

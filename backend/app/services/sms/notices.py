@@ -55,6 +55,7 @@ from app.models.sms import (
 )
 from app.models.user import User
 from app.models.visit import VISIT_STATUS_CANCELLED, Visit
+from app.services import week_baseline
 from app.services.contacts import RELATION_LABEL, _normalize_phone_input, effective_channel
 from app.services.sms import composer, labels
 from app.services.sms.provider import (
@@ -1531,6 +1532,18 @@ async def send_due_messages(
             db.add(_apply_result(msg, result, provider.name, at))
             if msg.status == "accepted":
                 await record_accepted(db, msg, at)
+                # その週の最初の本番の週のお知らせなら、元の予定を控える (キャンセル率の基準)。
+                # 失敗しても送信の記録は残す (中で savepoint を戻すだけ)。
+                await week_baseline.snapshot_on_week_send(
+                    db,
+                    kind=msg.kind,
+                    week_start=msg.week_start,
+                    message_id=msg.id,
+                    batch_id=msg.batch_id,
+                    provider_name=provider.name,
+                    live=is_live_mode(settings),
+                    now=at,
+                )
             await db.commit()
             done += 1
             last_sent = True

@@ -21,7 +21,7 @@ Implementation notes
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -42,6 +42,7 @@ from app.schemas.dashboard import (
     DashboardTrendResponse,
     StaffPerformanceResponse,
 )
+from app.services import week_baseline
 from app.services.dashboard_staff_performance import MAX_PERIOD_DAYS, build_staff_performance
 
 router = APIRouter()
@@ -294,3 +295,21 @@ async def get_staff_performance(
             detail=f"期間は {MAX_PERIOD_DAYS} 日以内で選んでください",
         )
     return await build_staff_performance(db, date_from, date_to, office_id=office_id)
+
+
+@router.post(
+    "/cancel-baseline/monday/run",
+    summary="元の予定の控え: お知らせを送らなかった週を月曜 0:00 に控える (VPS の cron 用・admin)",
+)
+async def run_cancel_baseline_monday(
+    db: DbDep,
+    _user: Annotated[User, Depends(require_role("admin"))],
+) -> dict:
+    """その週 (日本時間の月曜) の控えが無ければ、いまのらく助の予定を控える.
+
+    何回流しても同じ週に 2 つは作らない。月曜でなければ何もしない。
+    正典: ``docs/plans/staff-cancel-rate-design-2026-12-10.md`` §2。
+    """
+    result = await week_baseline.run_monday_fallback(db, datetime.now(UTC))
+    await db.commit()
+    return result
