@@ -482,6 +482,51 @@ describe('キャンセル見込み', () => {
     expect(putCalls()).toHaveLength(1);
   });
 
+  it('保存中に判定を押して Esc で閉じると、前の保存が終わってから新しい方を送る', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    const input = within(rows[0]!).getByLabelText('メモ');
+    await user.type(input, '電話あり');
+    const base = fetchMock.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    fetchMock.mockImplementationOnce(async (url: string, init?: RequestInit) => {
+      await gate;
+      return base(url, init);
+    });
+    fireEvent.focusOut(input, { relatedTarget: null });
+    await waitFor(() => expect(putCalls()).toHaveLength(1));
+    fireEvent.click(within(rows[0]!).getByRole('button', { name: 'キャンセル（事業所の都合）' }));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    // 1 回目が終わるまで、2 回目は送らない
+    expect(putCalls()).toHaveLength(1);
+    await act(async () => release());
+    await waitFor(() => expect(putCalls()).toHaveLength(2));
+    expect(putCalls()[1]?.body).toEqual({ decision: 'office', note: '電話あり' });
+    expect(candidates.find((c) => c.id === 'c-1')?.decision).toBe('office');
+  });
+
+  it('メモの保存ができなかったときは、窓を閉じるとメモを送り直す', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    const input = within(rows[0]!).getByLabelText('メモ');
+    await user.type(input, '電話あり');
+    fetchMock.mockImplementationOnce(async () => json({ detail: 'bad' }, 422));
+    fireEvent.focusOut(input, { relatedTarget: null });
+    expect(await within(rows[0]!).findByRole('alert')).toHaveTextContent('保存できませんでした');
+    expect(putCalls()).toHaveLength(1);
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(putCalls()).toHaveLength(2));
+    expect(putCalls()[1]?.body).toEqual({ decision: null, note: '電話あり' });
+  });
+
   it('メモを打ったまま窓の外を押して閉じても、メモを 1 回だけ保存する', async () => {
     const user = userEvent.setup();
     renderSection();
@@ -738,7 +783,7 @@ describe('キャンセル見込みのボタン', () => {
     expect(await screen.findByTestId('cancel-month')).toHaveTextContent('2026年11月');
     expect(screen.getByRole('button', { name: '次の月' })).not.toBeDisabled();
   });
-  it('件数を読めなかったときは ＋? と出し、前の月で開かない', async () => {
+  it('今月の件数を読めなかったときは、前の月の件数に ? を付け、前の月で開かない', async () => {
     const base = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       const u = new URL(String(url), 'http://x');
@@ -748,12 +793,46 @@ describe('キャンセル見込みのボタン', () => {
       return base(url, init);
     });
     renderWith(<CancelCandidatesButton />);
-    expect(await screen.findByTestId('cancel-candidates-badge')).toHaveTextContent('＋?');
+    await waitFor(() =>
+      expect(screen.getByTestId('cancel-candidates-badge')).toHaveTextContent('＋1?'),
+    );
+    const button = screen.getByTestId('cancel-candidates-button');
+    expect(button).toHaveAttribute('title', '今月の件数を読めませんでした');
+    expect(button).toHaveAccessibleName(
+      'キャンセル見込み（未判定 1 件・今月の件数を読めませんでした）',
+    );
+    fireEvent.click(button);
+    expect(await screen.findByTestId('cancel-month')).toHaveTextContent('2026年12月');
+  });
+
+  it('前の月の件数を読めなかったときは、今月の件数に ? を付ける', async () => {
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const u = new URL(String(url), 'http://x');
+      if (u.pathname.endsWith('/cancel-candidates') && u.searchParams.get('month') === '2026-11') {
+        return json({ detail: 'error' }, 500);
+      }
+      return base(url, init);
+    });
+    renderWith(<CancelCandidatesButton />);
+    await waitFor(() =>
+      expect(screen.getByTestId('cancel-candidates-badge')).toHaveTextContent('＋1?'),
+    );
+    expect(screen.getByTestId('cancel-candidates-button')).toHaveAttribute(
+      'title',
+      '前の月の件数を読めませんでした',
+    );
+  });
+
+  it('どちらの月も読めなかったときは ＋? と出す', async () => {
+    fetchMock.mockImplementation(async () => json({ detail: 'error' }, 500));
+    renderWith(<CancelCandidatesButton />);
+    await waitFor(() =>
+      expect(screen.getByTestId('cancel-candidates-badge')).toHaveTextContent(/^＋\?$/),
+    );
     const button = screen.getByTestId('cancel-candidates-button');
     expect(button).toHaveAttribute('title', '件数を読めませんでした');
     expect(button).toHaveAccessibleName('キャンセル見込み（件数を読めませんでした）');
-    fireEvent.click(button);
-    expect(await screen.findByTestId('cancel-month')).toHaveTextContent('2026年12月');
   });
 
   it('月が替わった後に窓を開くと、新しい今月で開く', async () => {

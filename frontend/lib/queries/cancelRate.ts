@@ -63,15 +63,18 @@ export function useCancelCandidates(
   });
 }
 
-/** PUT /cancel-candidates/{id} — 判定・メモ・数える職員を保存する。 */
-export function useDecideCancelCandidate(): UseMutationResult<
-  CancelCandidate,
-  Error,
-  { id: string; body: CancelDecisionInput }
-> {
+/**
+ * PUT /cancel-candidates/{id} — 判定・メモ・数える職員を保存する。
+ * scopeId を渡すと、同じ scopeId の保存は 1 つずつ順に送る (前の保存が終わる前に次を送り、
+ * 古い方が後に届いて新しい方を上書きしないため)。
+ */
+export function useDecideCancelCandidate(
+  scopeId?: string,
+): UseMutationResult<CancelCandidate, Error, { id: string; body: CancelDecisionInput }> {
   const { accessToken, refreshToken } = useAuth();
   const qc = useQueryClient();
   return useMutation<CancelCandidate, Error, { id: string; body: CancelDecisionInput }>({
+    ...(scopeId ? { scope: { id: scopeId } } : {}),
     mutationFn: async ({ id, body }) => {
       const raw = await fetcher<unknown>(`${BASE}/cancel-candidates/${encodeURIComponent(id)}`, {
         method: 'PUT',

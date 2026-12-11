@@ -53,7 +53,8 @@ function keepFocus(e: React.MouseEvent<HTMLElement>) {
 }
 
 function CandidateRow({ item }: { item: CancelCandidate }) {
-  const decide = useDecideCancelCandidate();
+  // 同じ行の保存は順に送る (窓を閉じたときの保存が、送り中の保存を追い越さないため)。
+  const decide = useDecideCancelCandidate(`cancel-candidate-${item.id}`);
   const isTwoStaff = item.flags.includes('two_staff');
   const savedNote = item.note ?? '';
   // 打ちかけのメモ。null の間は保存済みのメモを出す (保存中に打った文字を上書きしないため)。
@@ -77,7 +78,7 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
   };
   const noneCounted = item.staff.every((s) => !isCounted(s));
 
-  // 最後に送ったメモ (窓を閉じたときに、同じメモを 2 回送らないため)。
+  // 最後に送ったメモ (窓を閉じたときに、同じメモを 2 回送らないため)。保存できなければ null に戻す。
   const sentNote = React.useRef<string | null>(null);
 
   function save(next: SaveInput, base: CancelCandidate = item) {
@@ -110,6 +111,10 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
       {
         onSuccess: (updated) =>
           setDraft((d) => (d != null && d.trim() === (updated.note ?? '') ? null : d)),
+        // 保存できなかったメモは送っていない扱いに戻す (窓を閉じたときに送り直すため)。
+        onError: () => {
+          if (sentNote.current === text) sentNote.current = null;
+        },
       },
     );
   }

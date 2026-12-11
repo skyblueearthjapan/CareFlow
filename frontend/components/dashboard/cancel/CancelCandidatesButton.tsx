@@ -40,9 +40,15 @@ export function CancelCandidatesButton() {
   const previous = useCancelCandidates(prevMonth, true);
   const currentCount = current.data?.undecided_count ?? 0;
   const previousCount = previous.data?.undecided_count ?? 0;
-  const count = currentCount + previousCount;
-  // 読めなかった月があるときは、件数を「？」で出す (0 件と見分けるため)。
+  // 読めなかった月があるときは「？」を付ける (0 件と見分けるため)。読めた月の件数だけを出す。
+  const count = (current.isError ? 0 : currentCount) + (previous.isError ? 0 : previousCount);
   const failed = current.isError || previous.isError;
+  const bothFailed = current.isError && previous.isError;
+  const failedText = bothFailed
+    ? '件数を読めませんでした'
+    : current.isError
+      ? '今月の件数を読めませんでした'
+      : '前の月の件数を読めませんでした';
 
   const [open, setOpen] = React.useState(false);
   const [month, setMonth] = React.useState(thisMonth);
@@ -66,12 +72,14 @@ export function CancelCandidatesButton() {
         onClick={openDialog}
         aria-label={
           failed
-            ? 'キャンセル見込み（件数を読めませんでした）'
+            ? bothFailed
+              ? `キャンセル見込み（${failedText}）`
+              : `キャンセル見込み（未判定 ${count} 件・${failedText}）`
             : count > 0
               ? `キャンセル見込み（未判定 ${count} 件）`
               : 'キャンセル見込み'
         }
-        title={failed ? '件数を読めませんでした' : undefined}
+        title={failed ? failedText : undefined}
         data-testid="cancel-candidates-button"
       >
         キャンセル見込み
@@ -80,7 +88,7 @@ export function CancelCandidatesButton() {
             className="rounded-full bg-warning-bg px-2 text-sm font-bold tnum text-warning-strong"
             data-testid="cancel-candidates-badge"
           >
-            {failed ? '＋?' : `＋${count}`}
+            {bothFailed ? '＋?' : failed ? `＋${count}?` : `＋${count}`}
           </span>
         )}
       </Button>
