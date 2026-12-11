@@ -7,12 +7,15 @@
 import * as React from 'react';
 
 import { diff1, monthDay, r0, r1 } from '@/lib/dashboard-period';
+import type { CancelRatesResponse } from '@/lib/schemas/cancelRate';
 import type {
   DistanceLines,
   PerformanceMetrics,
   StaffPerformanceRow,
 } from '@/lib/schemas/dashboard';
 import { cn } from '@/lib/utils';
+
+import { StaffCancelLine } from '../cancel/StaffCancel';
 
 import { PERF_COLORS } from './colors';
 
@@ -149,6 +152,8 @@ export interface StaffPerformanceCardProps {
   weekStarts: string[];
   minActualSamples: number;
   distanceLines: DistanceLines;
+  /** 期間の月のキャンセルの件数と率 (読み込めるまでは無し = 行を出さない)。 */
+  cancelRates?: CancelRatesResponse | undefined;
   onOpen: (staffId: string) => void;
 }
 
@@ -158,6 +163,7 @@ export function StaffPerformanceCard({
   weekStarts,
   minActualSamples,
   distanceLines,
+  cancelRates,
   onOpen,
 }: StaffPerformanceCardProps) {
   const m = row.period;
@@ -192,6 +198,12 @@ export function StaffPerformanceCard({
         <p className="mt-1 text-xs tnum text-text-secondary" data-testid="perf-accompany">
           {companionText(m)}（訪問 {m.visits} 件に含めています）
         </p>
+      ) : null}
+      {cancelRates ? (
+        <StaffCancelLine
+          row={cancelRates.staff.find((s) => s.staff_id === row.staff_id)}
+          rates={cancelRates}
+        />
       ) : null}
       <div className="my-2.5 grid grid-cols-2 gap-2">
         <Tile

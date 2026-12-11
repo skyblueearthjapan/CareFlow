@@ -22,10 +22,11 @@ vi.mock('@/lib/queries/dashboard', () => ({
 // キャンセル見込み・キャンセル率 (管理者だけ)
 const useCancelCandidates = vi.fn();
 const useCancelRates = vi.fn();
+const useCancelRateDetail = vi.fn();
 vi.mock('@/lib/queries/cancelRate', () => ({
   useCancelCandidates: (...a: unknown[]) => useCancelCandidates(...a),
   useCancelRates: (...a: unknown[]) => useCancelRates(...a),
-  useCancelRateDetail: () => ({ data: undefined, isError: false }),
+  useCancelRateDetail: (...a: unknown[]) => useCancelRateDetail(...a),
   useDecideCancelCandidate: () => ({ mutate: vi.fn(), isPending: false, isError: false }),
 }));
 
@@ -192,7 +193,45 @@ beforeEach(() => {
   });
   useCancelRates.mockReset();
   useCancelRates.mockReturnValue({
-    data: { month: '2026-12', undecided_count: 0, weeks_covered: [], weeks_pending: [], staff: [] },
+    data: {
+      month: '2026-09',
+      undecided_count: 1,
+      weeks_covered: ['2026-09-07'],
+      weeks_pending: [],
+      staff: [
+        {
+          staff_id: S1,
+          name: '佐藤 花子',
+          baseline_visits: 40,
+          patient_cancels: 2,
+          office_cancels: 1,
+          total_cancels: 3,
+          rate_patient: 0.05,
+          rate_office: 0.025,
+          rate_total: 0.075,
+          undecided: 1,
+        },
+      ],
+    },
+    isError: false,
+  });
+  useCancelRateDetail.mockReset();
+  useCancelRateDetail.mockReturnValue({
+    data: {
+      staff_id: S1,
+      name: '佐藤 花子',
+      month: '2026-09',
+      patients: [
+        {
+          patient_id: 'p-1',
+          name: '山田 一郎',
+          baseline_visits: 8,
+          patient_cancels: 2,
+          office_cancels: 1,
+          total_cancels: 3,
+        },
+      ],
+    },
     isError: false,
   });
   useLeaveMonthSummary.mockReset();
@@ -297,12 +336,60 @@ describe('管理者', () => {
     ).toBeInTheDocument();
   });
 
-  it('キャンセル見込みと職員ごとのキャンセル率を出す', () => {
+  it('見出しの横に「キャンセル見込み ＋N」を置き、押すと窓で一覧を開く', () => {
+    asRole('admin');
+    useCancelCandidates.mockReturnValue({
+      data: { month: '2026-12', undecided_count: 2, items: [] },
+      isError: false,
+    });
+    render(<DashboardPage />);
+    // 大きな欄は置かない。
+    expect(screen.queryByTestId('cancel-candidates')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('cancel-rates')).not.toBeInTheDocument();
+    // 今月と前の月の未判定を合わせる (2 + 2)。
+    const button = screen.getByTestId('cancel-candidates-button');
+    expect(button.closest('header')).not.toBeNull();
+    expect(screen.getByTestId('cancel-candidates-badge')).toHaveTextContent('＋4');
+    const months = useCancelCandidates.mock.calls.map((c) => `${String(c[0])}:${String(c[1])}`);
+    expect(new Set(months).size).toBeGreaterThanOrEqual(2);
+    expect(months.every((m) => /^\d{4}-\d{2}:true$/.test(m))).toBe(true);
+    fireEvent.click(button);
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByTestId('cancel-candidates')).toBeInTheDocument();
+    expect(within(dialog).getByText('この月のキャンセル見込みはありません。')).toBeInTheDocument();
+  });
+
+  it('カードにその月のキャンセルを 1 行で出す (率の月 = 期間の始めの月)', () => {
     asRole('admin');
     render(<DashboardPage />);
-    expect(screen.getByTestId('cancel-candidates')).toBeInTheDocument();
-    expect(screen.getByTestId('cancel-rates')).toBeInTheDocument();
-    expect(String(useCancelRates.mock.calls.at(-1)?.[0])).toMatch(/^\d{4}-\d{2}$/);
+    const cards = screen.getAllByTestId('perf-staff-card');
+    expect(within(cards[0]!).getByTestId('perf-cancel-line')).toHaveTextContent(
+      '9月キャンセル 3 件（7.5%）・患者様 2・事業所 1',
+    );
+    // 率の行が無い職員は「—」
+    expect(within(cards[1]!).getByTestId('perf-cancel-line')).toHaveTextContent('キャンセル —');
+    const params = useStaffPerformance.mock.calls.at(-1)?.[0] as { from: string };
+    expect(useCancelRates.mock.calls.at(-1)?.[0]).toBe(params.from.slice(0, 7));
+    expect(screen.getByTestId('perf-cancel-caveat')).toHaveTextContent(
+      'キャンセルは月ごとに数えます。',
+    );
+  });
+
+  it('1 人を深く見る画面に、キャンセルの件数・未判定と患者様ごとの内訳を出す', () => {
+    asRole('admin');
+    render(<DashboardPage />);
+    fireEvent.click(screen.getByRole('button', { name: '佐藤 花子の実績をくわしく見る' }));
+    const panel = screen.getByTestId('perf-cancel');
+    expect(within(panel).getByTestId('perf-cancel-summary')).toHaveTextContent(
+      '元の予定 40 件・キャンセル 3 件（7.5%）（患者様の都合 2 件（5.0%）・事業所の都合 1 件（2.5%））・未判定 1 件',
+    );
+    expect(within(panel).getByTestId('perf-cancel-coverage')).toHaveTextContent(
+      '9/7 の週から数えています',
+    );
+    expect(within(panel).getByTestId('cancel-rate-detail')).toHaveTextContent(
+      '山田 一郎 様8 件2 件1 件3 件',
+    );
+    expect(useCancelRateDetail.mock.calls.at(-1)?.[0]).toBe(S1);
   });
 
   it('チームの実績の時間は「全員の QR 記録の平均」と書く', () => {
@@ -466,6 +553,9 @@ describe('staff ロール', () => {
     // キャンセル見込み・率は管理者だけ (呼ばない・出さない)。
     expect(useCancelCandidates).not.toHaveBeenCalled();
     expect(useCancelRates).not.toHaveBeenCalled();
+    expect(useCancelRateDetail).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('cancel-candidates-button')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('perf-cancel-line')).not.toBeInTheDocument();
     expect(screen.queryByTestId('cancel-candidates')).not.toBeInTheDocument();
     expect(screen.queryByText('キャンセル見込み')).not.toBeInTheDocument();
   });

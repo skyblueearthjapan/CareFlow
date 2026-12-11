@@ -8,8 +8,11 @@ import * as React from 'react';
 
 import { Card } from '@/components/ui/card';
 import { hhmm, monthDay, r0, r1 } from '@/lib/dashboard-period';
+import type { CancelRatesResponse } from '@/lib/schemas/cancelRate';
 import type { PerformanceMetrics, StaffPerformanceResponse } from '@/lib/schemas/dashboard';
 import { cn } from '@/lib/utils';
+
+import { StaffCancelPanel } from '../cancel/StaffCancel';
 
 import { PERF_COLORS } from './colors';
 import {
@@ -62,6 +65,10 @@ function BreakdownBar({ label, m, max }: { label: string; m: PerformanceMetrics;
 export interface StaffDeepViewProps {
   data: StaffPerformanceResponse;
   staffId: string;
+  /** キャンセルを見る月 (空の間は出さない)。 */
+  cancelMonth?: string;
+  cancelRates?: CancelRatesResponse | undefined;
+  cancelRatesError?: unknown;
   onSelect: (staffId: string) => void;
   onBack: () => void;
 }
@@ -83,7 +90,15 @@ function BackToCardsButton({ onBack, className }: { onBack: () => void; classNam
   );
 }
 
-export function StaffDeepView({ data, staffId, onSelect, onBack }: StaffDeepViewProps) {
+export function StaffDeepView({
+  data,
+  staffId,
+  cancelMonth,
+  cancelRates,
+  cancelRatesError,
+  onSelect,
+  onBack,
+}: StaffDeepViewProps) {
   // Esc でも戻れる。ただし、ほかの所が Esc を使うときは何もしない
   // (入力欄・らく助の窓・開いているダイアログ。そちらを閉じたのに、この画面まで戻らないように)。
   React.useEffect(() => {
@@ -168,6 +183,15 @@ export function StaffDeepView({ data, staffId, onSelect, onBack }: StaffDeepView
           </p>
         </div>
       </Card>
+
+      {cancelMonth ? (
+        <StaffCancelPanel
+          staffId={staffId}
+          month={cancelMonth}
+          rates={cancelRates}
+          ratesError={cancelRatesError}
+        />
+      ) : null}
 
       <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(300px,1fr))]">
         <WeeklyLineChart

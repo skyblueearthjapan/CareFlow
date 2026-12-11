@@ -6,7 +6,7 @@ import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { RakusukeTitle } from '@/components/brand/Rakusuke';
-import { CancelSection } from '@/components/dashboard/cancel/CancelSection';
+import { CancelCandidatesButton } from '@/components/dashboard/cancel/CancelCandidatesButton';
 import { EmptyState } from '@/components/dashboard/EmptyState';
 import { KpiCard } from '@/components/dashboard/KpiCard';
 import { TrendChart } from '@/components/dashboard/TrendChart';
@@ -102,19 +102,19 @@ export default function DashboardPage() {
   if (isAdmin) {
     return (
       <section className="space-y-5">
-        <header>
+        <header className="flex flex-wrap items-center justify-between gap-3">
           <RakusukeTitle
             pose="wave"
             title="ダッシュボード"
             subtitle="スタッフごとの訪問の実績を、件数・時間・移動で見ます。"
           />
+          <CancelCandidatesButton />
         </header>
         {kpiError}
         <LeaveDashboardCard />
         <StaffPerformanceSection
           opsSummary={<OpsSummary kpi={kpi.data} isLoading={kpiLoading} />}
         />
-        <CancelSection />
       </section>
     );
   }

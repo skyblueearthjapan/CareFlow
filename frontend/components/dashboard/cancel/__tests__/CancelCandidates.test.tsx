@@ -1,8 +1,10 @@
 /**
- * キャンセル見込みと職員ごとのキャンセル率 — 本物の QueryClient と fetch のまねで確かめる。
+ * ダッシュボードの「キャンセル見込み ＋N」のボタンと窓、職員ごとのキャンセル (カードの 1 行・
+ * 1 人を深く見る画面の内訳) — 本物の QueryClient と fetch のまねで確かめる。
  *
  * 設計: docs/plans/staff-cancel-rate-design-2026-12-10.md §4・§5。データは作り物。
  */
+import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -23,8 +25,16 @@ import {
   type CancelCandidate,
 } from '@/lib/schemas/cancelRate';
 
-import { CancelSection } from '../CancelSection';
-import { fmtCountRate } from '../CancelRatesTable';
+import { useCancelRates } from '@/lib/queries/cancelRate';
+
+import { CancelCandidatesButton } from '../CancelCandidatesButton';
+import {
+  StaffCancelLine,
+  StaffCancelPanel,
+  cancelCoverageText,
+  cancelLineText,
+  fmtCountRate,
+} from '../StaffCancel';
 
 // API の約束の例 (そのまま)
 const CONTRACT_CANDIDATES = {
@@ -225,13 +235,40 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function renderSection() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <QueryClientProvider client={qc}>
-      <CancelSection />
-    </QueryClientProvider>,
+/** 1 人を深く見る画面のキャンセルの欄 (率は本物の hook で読む)。 */
+function Panel({ staffId = 's-1' }: { staffId?: string }) {
+  const rates = useCancelRates('2026-12');
+  return (
+    <StaffCancelPanel
+      staffId={staffId}
+      month="2026-12"
+      rates={rates.data}
+      ratesError={rates.isError ? rates.error : null}
+    />
   );
+}
+
+function renderWith(ui: ReactNode) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
+}
+
+/** ボタンを置いて窓を開く (withPanel: 職員の欄も一緒に置く)。 */
+function renderSection({ withPanel = false }: { withPanel?: boolean } = {}) {
+  const r = renderWith(
+    <>
+      <CancelCandidatesButton />
+      {withPanel ? <Panel /> : null}
+    </>,
+  );
+  fireEvent.click(screen.getByTestId('cancel-candidates-button'));
+  return r;
+}
+
+function candidateCalls() {
+  return fetchMock.mock.calls
+    .map(([u]) => new URL(String(u), 'http://x'))
+    .filter((u) => u.pathname.endsWith('/cancel-candidates'));
 }
 
 function putCalls() {
@@ -297,9 +334,8 @@ describe('キャンセル見込み', () => {
     expect(second.getByText(/事務 太郎さんが 12\/18 9:05/)).toBeInTheDocument();
     expect(second.getByLabelText('メモ')).toHaveValue('入院のため');
 
-    const url = new URL(String(fetchMock.mock.calls[0]?.[0]), 'http://x');
+    const url = candidateCalls().find((u) => u.searchParams.get('only_undecided') === 'false')!;
     expect(url.searchParams.get('month')).toBe('2026-12');
-    expect(url.searchParams.get('only_undecided')).toBe('false');
   });
 
   it('判定を選ぶと PUT で送り、選んだ人を出す', async () => {
@@ -336,9 +372,9 @@ describe('キャンセル見込み', () => {
 
   it('判定を保存すると職員ごとのキャンセル率も読み直す', async () => {
     const user = userEvent.setup();
-    renderSection();
+    renderSection({ withPanel: true });
     const rows = await screen.findAllByTestId('cancel-candidate-row');
-    await screen.findAllByTestId('cancel-rate-row');
+    await screen.findByTestId('perf-cancel-summary');
     const ratesCalls = () =>
       fetchMock.mock.calls.filter(([u]) =>
         new URL(String(u), 'http://x').pathname.endsWith('/cancel-rates'),
@@ -476,7 +512,7 @@ describe('キャンセル見込み', () => {
     renderSection();
     const rows = await screen.findAllByTestId('cancel-candidate-row');
     await user.click(within(rows[1]!).getByRole('button', { name: 'キャンセル（患者様の都合）' }));
-    await user.click(document.body);
+    await user.click(screen.getByTestId('cancel-month'));
     expect(putCalls()).toHaveLength(0);
   });
 
@@ -591,11 +627,9 @@ describe('キャンセル見込み', () => {
     await screen.findAllByTestId('cancel-candidate-row');
     await user.click(screen.getByRole('button', { name: '未判定だけ' }));
     await waitFor(() => expect(screen.getAllByTestId('cancel-candidate-row')).toHaveLength(1));
-    const last = fetchMock.mock.calls
-      .map(([u]) => new URL(String(u), 'http://x'))
-      .filter((u) => u.pathname.endsWith('/cancel-candidates'))
-      .at(-1)!;
+    const last = candidateCalls().at(-1)!;
     expect(last.searchParams.get('only_undecided')).toBe('true');
+    expect(last.searchParams.get('month')).toBe('2026-12');
   });
 
   it('前の月へ移れ、今月より先へは進めない', async () => {
@@ -607,74 +641,121 @@ describe('キャンセル見込み', () => {
     expect(screen.getByTestId('cancel-month')).toHaveTextContent('2026年11月');
     await waitFor(() =>
       expect(
-        fetchMock.mock.calls.some(([u]) => String(u).includes('cancel-rates?month=2026-11')),
+        candidateCalls().some(
+          (u) =>
+            u.searchParams.get('month') === '2026-11' &&
+            u.searchParams.get('only_undecided') === 'false',
+        ),
       ).toBe(true),
     );
   });
 });
 
-describe('職員ごとのキャンセル率', () => {
-  it('件数と率を並べ、率が無いときは「—」、未判定と数えた週を出す', async () => {
-    renderSection();
-    const rows = await screen.findAllByTestId('cancel-rate-row');
-    expect(rows).toHaveLength(2);
-    expect(rows[0]).toHaveTextContent('佐藤 花子40 件2 件（5.0%）0 件（0.0%）2 件（5.0%）1 件');
-    expect(rows[1]).toHaveTextContent('鈴木 次郎0 件0 件（—）0 件（—）0 件（—）—');
-    expect(screen.getByTestId('cancel-rates-note')).toHaveTextContent(
-      '未判定 1 件・12/14 の週から数えています',
+describe('キャンセル見込みのボタン', () => {
+  it('今月と前の月の未判定を合わせて ＋N と出し、押すと窓を開く', async () => {
+    renderWith(<CancelCandidatesButton />);
+    const button = screen.getByTestId('cancel-candidates-button');
+    expect(button).toHaveTextContent('キャンセル見込み');
+    // 未判定は各月 1 件 (まねの返事) → 今月 + 前の月 = 2。
+    expect(await screen.findByTestId('cancel-candidates-badge')).toHaveTextContent('＋2');
+    expect(button).toHaveAccessibleName('キャンセル見込み（未判定 2 件）');
+    const months = candidateCalls().map((u) => u.searchParams.get('month'));
+    expect(months).toEqual(expect.arrayContaining(['2026-12', '2026-11']));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(button);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('キャンセル見込み')).toBeInTheDocument();
+    expect(within(dialog).getByTestId('cancel-month')).toHaveTextContent('2026年12月');
+    expect(await within(dialog).findAllByTestId('cancel-candidate-row')).toHaveLength(2);
+  });
+
+  it('未判定がなければ ＋N を出さない', async () => {
+    candidates = [TWO];
+    renderWith(<CancelCandidatesButton />);
+    await waitFor(() => expect(candidateCalls().length).toBeGreaterThanOrEqual(2));
+    // 返事を読み終えても出ない
+    await act(async () => {});
+    expect(screen.queryByTestId('cancel-candidates-badge')).toBeNull();
+    expect(screen.getByTestId('cancel-candidates-button')).toHaveAccessibleName('キャンセル見込み');
+  });
+
+  it('今月に未判定がなく前の月にだけあるときは、前の月で開く', async () => {
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const u = new URL(String(url), 'http://x');
+      if (u.pathname.endsWith('/cancel-candidates') && u.searchParams.get('month') === '2026-12') {
+        return json({ month: '2026-12', undecided_count: 0, items: [] });
+      }
+      return base(url, init);
+    });
+    renderWith(<CancelCandidatesButton />);
+    expect(await screen.findByTestId('cancel-candidates-badge')).toHaveTextContent('＋1');
+    fireEvent.click(screen.getByTestId('cancel-candidates-button'));
+    expect(await screen.findByTestId('cancel-month')).toHaveTextContent('2026年11月');
+    expect(screen.getByRole('button', { name: '次の月' })).not.toBeDisabled();
+  });
+});
+
+describe('職員ごとのキャンセル', () => {
+  const S1 = RATES.staff[0]!;
+  const S2 = RATES.staff[1]!;
+
+  it('カードの 1 行: 件数と率と内訳・0 件・元の予定が無いときは「—」', () => {
+    expect(cancelLineText({ ...S1, office_cancels: 1, total_cancels: 3, rate_total: 0.075 })).toBe(
+      'キャンセル 3 件（7.5%）・患者様 2・事業所 1',
     );
-    expect(screen.getByTestId('cancel-rates-pending')).toHaveTextContent(
-      '集計中：12/28 の週（週が終わった次の日に数えます）',
+    expect(cancelLineText({ ...S1, patient_cancels: 0, total_cancels: 0, rate_total: 0 })).toBe(
+      'キャンセル 0 件',
     );
+    expect(cancelLineText(S2)).toBe('キャンセル —');
+    expect(cancelLineText(undefined)).toBe('キャンセル —');
     expect(fmtCountRate(3, 0.075)).toBe('3 件（7.5%）');
   });
 
-  it('数えた週がまだ無く集計中の週だけのときは、まだ数えていないと出す', async () => {
-    const base = fetchMock.getMockImplementation()!;
-    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (new URL(String(url), 'http://x').pathname.endsWith('/cancel-rates')) {
-        return json({
-          ...RATES,
-          undecided_count: 0,
-          weeks_covered: [],
-          weeks_pending: ['2026-12-21', '2026-12-14'],
-          staff: [],
-        });
-      }
-      return base(url, init);
-    });
-    renderSection();
-    expect(await screen.findByTestId('cancel-rates-note')).toHaveTextContent(
-      'この月はまだ数えていません',
-    );
-    expect(screen.getByTestId('cancel-rates-pending')).toHaveTextContent(
-      '集計中：12/14・12/21 の週',
+  it('カードの 1 行は月を添え、数えた週と集計中の週は押さえ字 (title) に入れる', () => {
+    render(<StaffCancelLine row={S1} rates={RATES} />);
+    const line = screen.getByTestId('perf-cancel-line');
+    expect(line).toHaveTextContent('12月キャンセル 2 件（5.0%）・患者様 2・事業所 0');
+    expect(line).toHaveAttribute(
+      'title',
+      '2026年12月・元の予定 40 件のうち。12/14 の週から数えています・集計中：12/28 の週（週が終わった次の日に数えます）',
     );
   });
 
-  it('集計中の週が無ければ集計中は出さない', async () => {
-    const base = fetchMock.getMockImplementation()!;
-    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (new URL(String(url), 'http://x').pathname.endsWith('/cancel-rates')) {
-        return json({ ...RATES, weeks_pending: [] });
-      }
-      return base(url, init);
-    });
-    renderSection();
-    expect(await screen.findByTestId('cancel-rates-note')).toHaveTextContent('12/14 の週から');
-    expect(screen.queryByTestId('cancel-rates-pending')).toBeNull();
+  it('数えた週の書き方: まだ無い・控えが無い・集計中が無い', () => {
+    expect(
+      cancelCoverageText({
+        ...RATES,
+        weeks_covered: [],
+        weeks_pending: ['2026-12-21', '2026-12-14'],
+      }),
+    ).toBe('この月はまだ数えていません・集計中：12/14・12/21 の週（週が終わった次の日に数えます）');
+    expect(cancelCoverageText({ ...RATES, weeks_covered: [], weeks_pending: [] })).toBe(
+      'この月は元の予定の控えがないため、まだ数えていません',
+    );
+    expect(cancelCoverageText({ ...RATES, weeks_pending: [] })).toBe('12/14 の週から数えています');
   });
 
-  it('職員を押すと患者様ごとの内訳を開く', async () => {
-    const user = userEvent.setup();
-    renderSection();
-    const rows = await screen.findAllByTestId('cancel-rate-row');
-    await user.click(within(rows[0]!).getByRole('button', { name: '佐藤 花子' }));
-    expect(await screen.findByText('佐藤 花子さんの患者様ごとの内訳')).toBeInTheDocument();
+  it('1 人を深く見る画面: 件数・率・未判定と患者様ごとの内訳を出す', async () => {
+    renderWith(<Panel />);
+    const summary = await screen.findByTestId('perf-cancel-summary');
+    expect(summary).toHaveTextContent(
+      '元の予定 40 件・キャンセル 2 件（5.0%）（患者様の都合 2 件（5.0%）・事業所の都合 0 件（0.0%））・未判定 1 件',
+    );
+    expect(screen.getByTestId('perf-cancel-coverage')).toHaveTextContent(
+      '12/14 の週から数えています',
+    );
     const table = await screen.findByTestId('cancel-rate-detail');
     expect(table).toHaveTextContent('山田 一郎 様4 件2 件0 件2 件');
     expect(
       fetchMock.mock.calls.some(([u]) => String(u).includes('/cancel-rates/s-1?month=2026-12')),
     ).toBe(true);
+  });
+
+  it('元の予定が無い職員は、数えられる予定が無いと出す', async () => {
+    renderWith(<Panel staffId="s-2" />);
+    expect(await screen.findByTestId('perf-cancel-summary')).toHaveTextContent(
+      'この月に数えられる元の予定はありません',
+    );
   });
 });

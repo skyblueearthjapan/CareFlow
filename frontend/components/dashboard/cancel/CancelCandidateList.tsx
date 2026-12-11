@@ -11,7 +11,6 @@ import * as React from 'react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Skeleton } from '@/components/ui/skeleton';
 import { fmtClock, fmtDateTimeShort, fmtDayJp } from '@/lib/leave-sheet';
@@ -263,54 +262,60 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
   );
 }
 
-export function CancelCandidateList({ month }: { month: string }) {
+/**
+ * ダッシュボードの「キャンセル見込み」の窓の中身。toolbar には月の切り替えを入れる。
+ */
+export function CancelCandidateList({
+  month,
+  toolbar,
+}: {
+  month: string;
+  toolbar?: React.ReactNode;
+}) {
   const [onlyUndecided, setOnlyUndecided] = React.useState(false);
   const query = useCancelCandidates(month, onlyUndecided);
   const data = query.data;
 
   return (
-    <Card className="overflow-hidden" data-testid="cancel-candidates">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-default px-4 py-3">
-        <div className="flex items-baseline gap-3">
-          <h2 className="whitespace-nowrap font-serif text-lg font-bold text-text-primary">
-            キャンセル見込み
-          </h2>
-          {data && (
-            <span
-              className={cn(
-                'whitespace-nowrap text-sm tnum',
-                data.undecided_count > 0 ? 'font-bold text-warning-strong' : 'text-text-muted',
-              )}
-              data-testid="cancel-undecided-count"
-            >
-              未判定 {data.undecided_count} 件
-            </span>
-          )}
-        </div>
+    <div className="space-y-3" data-testid="cancel-candidates">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        {toolbar}
+        {data && (
+          <span
+            className={cn(
+              'whitespace-nowrap text-sm tnum',
+              data.undecided_count > 0 ? 'font-bold text-warning-strong' : 'text-text-muted',
+            )}
+            data-testid="cancel-undecided-count"
+          >
+            未判定 {data.undecided_count} 件
+          </span>
+        )}
         <Button
           type="button"
           size="sm"
           variant={onlyUndecided ? 'default' : 'outline'}
           aria-pressed={onlyUndecided}
+          className="ml-auto"
           onClick={() => setOnlyUndecided((v) => !v)}
         >
           未判定だけ
         </Button>
       </div>
-      <p className="px-4 pt-2 text-xs text-text-muted">
+      <p className="text-xs text-text-muted">
         元の予定（週のお知らせを最初に送ったときの予定）にあって、行った記録が見つからない訪問です。
         どれに当たるかを選んでください。いつでも選び直せます。
       </p>
 
       {query.isError ? (
-        <div className="p-4">
+        <div>
           <Alert variant="destructive">
             <AlertTitle>キャンセル見込みを読み込めませんでした</AlertTitle>
             <AlertDescription>{errorText(query.error)}</AlertDescription>
           </Alert>
         </div>
       ) : !data ? (
-        <div className="space-y-2 p-4">
+        <div className="space-y-2">
           <Skeleton className="h-16 w-full" />
           <Skeleton className="h-16 w-full" />
         </div>
@@ -321,12 +326,12 @@ export function CancelCandidateList({ month }: { month: string }) {
             : 'この月のキャンセル見込みはありません。'}
         </p>
       ) : (
-        <ul>
+        <ul className="rounded-md border border-border-default">
           {data.items.map((it) => (
             <CandidateRow key={it.id} item={it} />
           ))}
         </ul>
       )}
-    </Card>
+    </div>
   );
 }

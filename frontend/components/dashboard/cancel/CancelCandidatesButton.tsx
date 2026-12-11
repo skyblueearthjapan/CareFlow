@@ -1,0 +1,111 @@
+/**
+ * ダッシュボード (管理者だけ) の見出しの横に置く「キャンセル見込み ＋N」のボタン。
+ * 押すと窓が開き、月を選んでキャンセル見込みを 1 件ずつ選ぶ。staff ロールの画面には置かない。
+ *
+ * ＋N = 今月と前の月の未判定の件数の合計 (月の終わりの週は、次の月に入ってから選ぶことが多いため)。
+ * 窓を開いたときの月は今月。今月に未判定がなく前の月にだけあるときは、前の月で開く。
+ *
+ * 設計: docs/plans/staff-cancel-rate-design-2026-12-10.md §4。
+ */
+'use client';
+
+import * as React from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { todayJst } from '@/lib/dashboard-period';
+import { addMonths, fmtMonthJp } from '@/lib/leave-sheet';
+import { useCancelCandidates } from '@/lib/queries/cancelRate';
+
+import { CancelCandidateList } from './CancelCandidateList';
+
+export function CancelCandidatesButton() {
+  const thisMonth = todayJst().slice(0, 7);
+  const prevMonth = addMonths(thisMonth, -1);
+  // 件数だけを見る (未判定だけを読む。窓の「未判定だけ」と同じ読み込みを使い回す)。
+  const current = useCancelCandidates(thisMonth, true);
+  const previous = useCancelCandidates(prevMonth, true);
+  const currentCount = current.data?.undecided_count ?? 0;
+  const previousCount = previous.data?.undecided_count ?? 0;
+  const count = currentCount + previousCount;
+
+  const [open, setOpen] = React.useState(false);
+  const [month, setMonth] = React.useState(thisMonth);
+
+  function openDialog() {
+    setMonth(currentCount === 0 && previousCount > 0 ? prevMonth : thisMonth);
+    setOpen(true);
+  }
+
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="md"
+        onClick={openDialog}
+        aria-label={count > 0 ? `キャンセル見込み（未判定 ${count} 件）` : 'キャンセル見込み'}
+        data-testid="cancel-candidates-button"
+      >
+        キャンセル見込み
+        {count > 0 && (
+          <span
+            className="rounded-full bg-warning-bg px-2 text-sm font-bold tnum text-warning-strong"
+            data-testid="cancel-candidates-badge"
+          >
+            ＋{count}
+          </span>
+        )}
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-w-4xl">
+          <DialogHeader>
+            <DialogTitle className="font-serif text-xl">キャンセル見込み</DialogTitle>
+            <DialogDescription className="text-sm">
+              選んだ結果は、職員のカードのキャンセルの件数と率に入ります。
+            </DialogDescription>
+          </DialogHeader>
+          <CancelCandidateList
+            month={month}
+            toolbar={
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  aria-label="前の月"
+                  onClick={() => setMonth((m) => addMonths(m, -1))}
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </Button>
+                <span
+                  className="min-w-[7rem] text-center text-base font-bold tnum"
+                  data-testid="cancel-month"
+                >
+                  {fmtMonthJp(month)}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  aria-label="次の月"
+                  disabled={month >= thisMonth}
+                  onClick={() => setMonth((m) => addMonths(m, 1))}
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+              </div>
+            }
+          />
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}

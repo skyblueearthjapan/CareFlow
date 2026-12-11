@@ -25,6 +25,7 @@ import {
   todayJst,
   type PeriodPreset,
 } from '@/lib/dashboard-period';
+import { useCancelRates } from '@/lib/queries/cancelRate';
 import { useStaffPerformance } from '@/lib/queries/dashboard';
 import { cn } from '@/lib/utils';
 
@@ -104,6 +105,9 @@ export function StaffPerformanceSection({ opsSummary }: StaffPerformanceSectionP
     enabled: !customInvalid,
   });
   const data = query.data;
+  // キャンセルの件数と率は月ごと。期間の始めの日を含む月で見る (今週・先週は週の月曜の月)。
+  const cancelMonth = customInvalid ? '' : range.from.slice(0, 7);
+  const cancelRates = useCancelRates(cancelMonth);
 
   // 拠点の選択肢は、いちど取れた一覧を持ち続ける (読み込み中に消さない)。
   const [offices, setOffices] = React.useState<{ key: string; label: string }[]>([]);
@@ -260,6 +264,9 @@ export function StaffPerformanceSection({ opsSummary }: StaffPerformanceSectionP
         <StaffDeepView
           data={data}
           staffId={selected}
+          cancelMonth={cancelMonth}
+          cancelRates={cancelRates.data}
+          cancelRatesError={cancelRates.isError ? cancelRates.error : null}
           onSelect={setSelected}
           onBack={() => setSelected(null)}
         />
@@ -273,6 +280,7 @@ export function StaffPerformanceSection({ opsSummary }: StaffPerformanceSectionP
               weekStarts={data.weeks.map((w) => w.start)}
               minActualSamples={data.min_actual_samples}
               distanceLines={data.distance_lines}
+              cancelRates={cancelRates.data}
               onOpen={setSelected}
             />
           ))}
@@ -305,6 +313,10 @@ export function StaffPerformanceSection({ opsSummary }: StaffPerformanceSectionP
               日あたりの平均で決まります（線を超えた日数では変わりません）。平均が注意の線を超えると橙、多いの線を超えると赤になります。
             </li>
           ) : null}
+          <li data-testid="perf-cancel-caveat">
+            <b>キャンセルは月ごとに数えます。</b>
+            期間の始めの日を含む月の数字です（今週・先週は、その週の月曜の月）。率は件数が少ないと大きく揺れるので、件数と並べて見てください。見込みの判定は上の［キャンセル見込み］から選びます。
+          </li>
         </ul>
       </Card>
     </section>
