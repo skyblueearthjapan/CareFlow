@@ -362,7 +362,8 @@ async def _fill_trainee(db: AsyncSession, rows: list[WeekBaselineVisit]) -> None
     """新人かどうかがまだ控えていない行に、いまの値を一度だけ控える (flush しない).
 
     職員の id が無い行 (CSV の控えで名前だけ) は、控えと同じ名前の当て方 (空白・異体字を
-    そろえる) で、稼働中の職員 1 人に決まるときだけその職員の値を控える。決まらなければ空のまま。
+    そろえる) で、辞めた人も含めて 1 人に決まり、その人が稼働中のときだけその職員の値を
+    控える。決まらなければ空のまま。
     """
     slots = [
         (r, sid, name, attr)
@@ -377,18 +378,16 @@ async def _fill_trainee(db: AsyncSession, rows: list[WeekBaselineVisit]) -> None
         return
     by_name: dict[str, uuid.UUID] = {}
     if any(sid is None for _r, sid, _n, _a in slots):
-        active = (
-            await db.execute(
-                select(Staff.id, Staff.name).where(
-                    Staff.deleted_at.is_(None), Staff.status == "active"
-                )
-            )
+        # 同じ名前の人がいないかは辞めた人も含めて見る (辞めた同姓同名の人を取り違えないため)。
+        everyone = (
+            await db.execute(select(Staff.id, Staff.name, Staff.status, Staff.deleted_at))
         ).all()
-        index = build_name_index({str(i): n for i, n in active})
+        index = build_name_index({str(i): n for i, n, _st, _del in everyone})
+        active = {str(i) for i, _n, st, dl in everyone if st == "active" and dl is None}
         for _r, sid, name, _a in slots:
             if sid is None and name:
                 hit = match_name(name, index)
-                if hit is not None:
+                if hit is not None and hit in active:
                     by_name[name] = uuid.UUID(hit)
     need = {sid for _r, sid, _n, _a in slots if sid is not None} | set(by_name.values())
     if not need:

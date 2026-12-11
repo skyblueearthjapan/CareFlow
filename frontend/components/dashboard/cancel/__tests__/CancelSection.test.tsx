@@ -383,7 +383,8 @@ describe('キャンセル見込み', () => {
     const button = within(rows[0]!).getByRole('button', { name: 'キャンセル（事業所の都合）' });
     // mousedown の既定の動き (フォーカスの移動) を止めている
     expect(fireEvent.mouseDown(button)).toBe(false);
-    expect(fireEvent.mouseDown(within(rows[1]!).getByText('鈴木 次郎'))).toBe(false);
+    // 別の行では止めない (この行のメモを、外へ移ったときに保存させるため)
+    expect(fireEvent.mouseDown(within(rows[1]!).getByText('鈴木 次郎'))).toBe(true);
     await user.click(button);
     expect(input).toHaveFocus();
     await waitFor(() => expect(putCalls()).toHaveLength(1));
@@ -414,6 +415,9 @@ describe('キャンセル見込み', () => {
     expect(button).toBeEnabled();
     fireEvent.click(button);
     expect(putCalls()).toHaveLength(1);
+    // 待っている判定もすぐ押した形で出し、未判定に戻すを押せるようにする
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    expect(within(rows[0]!).getByRole('button', { name: '未判定に戻す' })).toBeEnabled();
     await act(async () => release());
 
     await waitFor(() => expect(putCalls()).toHaveLength(2));
@@ -425,6 +429,46 @@ describe('キャンセル見込み', () => {
         }),
       ).toHaveAttribute('aria-pressed', 'true'),
     );
+  });
+
+  it('ある行でメモを打ち、別の行の判定を押すと、前の行のメモも保存する', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    await user.type(within(rows[0]!).getByLabelText('メモ'), '電話あり');
+    await user.click(within(rows[1]!).getByRole('button', { name: 'キャンセルではない' }));
+    await waitFor(() => expect(putCalls()).toHaveLength(2));
+    const byRow = Object.fromEntries(putCalls().map((c) => [c.url.split('/').pop(), c.body]));
+    expect(byRow['c-1']).toEqual({ decision: null, note: '電話あり' });
+    expect(byRow['c-2']).toEqual({ decision: 'not_cancel', note: '入院のため' });
+  });
+
+  it('前の保存ができなかったときは、待っていた判定を送らず知らせを残す', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    const input = within(rows[0]!).getByLabelText('メモ');
+    await user.type(input, '電話あり');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    fetchMock.mockImplementationOnce(async () => {
+      await gate;
+      return json({ detail: 'bad' }, 422);
+    });
+    fireEvent.focusOut(input, { relatedTarget: null });
+    await waitFor(() => expect(putCalls()).toHaveLength(1));
+    fireEvent.click(within(rows[0]!).getByRole('button', { name: 'キャンセル（事業所の都合）' }));
+    await act(async () => release());
+
+    expect(await within(rows[0]!).findByRole('alert')).toHaveTextContent('保存できませんでした');
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(putCalls()).toHaveLength(1);
+    expect(within(rows[0]!).getByRole('alert')).toBeInTheDocument();
+    expect(
+      within(rows[0]!).getByRole('button', { name: 'キャンセル（事業所の都合）' }),
+    ).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('選んである判定をもう一度押しても送らない', async () => {
@@ -489,6 +533,47 @@ describe('キャンセル見込み', () => {
         }),
       ).not.toBeChecked(),
     );
+  });
+
+  it('2 名訪問で保存中に 2 人目も外すと、2 人とも数えない', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    const two = within(rows[1]!);
+    const base = fetchMock.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    fetchMock.mockImplementationOnce(async (url: string, init?: RequestInit) => {
+      await gate;
+      return base(url, init);
+    });
+    await user.click(two.getByRole('checkbox', { name: '佐藤 花子を数える' }));
+    await waitFor(() => expect(putCalls()).toHaveLength(1));
+    expect(putCalls()[0]?.body.counted_staff_ids).toEqual(['s-2']);
+    await user.click(two.getByRole('checkbox', { name: '鈴木 次郎を数える' }));
+    expect(putCalls()).toHaveLength(1);
+    expect(two.getByRole('checkbox', { name: '佐藤 花子を数える' })).not.toBeChecked();
+    expect(two.getByRole('checkbox', { name: '鈴木 次郎を数える' })).not.toBeChecked();
+    await act(async () => release());
+
+    await waitFor(() => expect(putCalls()).toHaveLength(2));
+    expect(putCalls()[1]?.body.counted_staff_ids).toEqual([]);
+    await waitFor(() =>
+      expect(
+        within(screen.getAllByTestId('cancel-candidate-row')[1]!).getByTestId(
+          'cancel-none-counted',
+        ),
+      ).toBeInTheDocument(),
+    );
+  });
+
+  it('2 名訪問は職員の名前を押してもチェックが変わる', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    await user.click(within(rows[1]!).getByText('鈴木 次郎'));
+    await waitFor(() => expect(putCalls()).toHaveLength(1));
+    expect(putCalls()[0]?.body.counted_staff_ids).toEqual(['s-1']);
   });
 
   it('保存できないときは行に知らせる', async () => {

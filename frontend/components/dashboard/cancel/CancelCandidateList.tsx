@@ -42,12 +42,15 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : '不明なエラー';
 }
 
-type SaveInput = { decision?: CancelDecision | null; countedStaffIds?: string[] };
+/** staff: 職員の id → 数えるか (変えた人だけ)。 */
+type SaveInput = { decision?: CancelDecision | null; staff?: Record<string, boolean> };
 
 /** 押してもメモの欄からフォーカスを外さない (Mac の Safari はボタンにフォーカスが移らず、
- * 先にメモだけの保存が始まって押した判定が届かないため)。判定とメモを一緒に送る。 */
-function keepFocus(e: React.MouseEvent) {
-  e.preventDefault();
+ * 先にメモだけの保存が始まって押した判定が届かないため)。判定とメモを一緒に送る。
+ * 止めるのは同じ行の中にフォーカスがあるときだけ (別の行のメモは、外へ移って保存させる)。 */
+function keepFocus(e: React.MouseEvent<HTMLElement>) {
+  const row = e.currentTarget.closest('li');
+  if (row && row.contains(document.activeElement)) e.preventDefault();
 }
 
 function CandidateRow({ item }: { item: CancelCandidate }) {
@@ -59,18 +62,35 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
   const note = draft ?? savedNote;
   const noteChanged = note.trim() !== savedNote.trim();
 
-  const countedIds = item.staff.filter((s) => s.counted && s.staff_id).map((s) => s.staff_id!);
-  const noneCounted = item.staff.every((s) => !s.counted);
-
   // 保存中に押された判定・チェック。保存が終わったら、そのときのメモと一緒に送る (押した分を捨てない)。
-  const queued = React.useRef<SaveInput | null>(null);
+  // 押した判定・チェックは、保存中・待っている間もすぐ画面に出す。
+  const [queued, setQueued] = React.useState<SaveInput | null>(null);
+  const sending = decide.isPending ? decide.variables?.body : undefined;
+  const decision =
+    queued?.decision !== undefined ? queued.decision : sending ? sending.decision : item.decision;
+  const isCounted = (s: CancelCandidate['staff'][number]) => {
+    const q = s.staff_id ? queued?.staff?.[s.staff_id] : undefined;
+    if (q !== undefined) return q;
+    if (sending?.counted_staff_ids) return sending.counted_staff_ids.includes(s.staff_id ?? '');
+    return s.counted;
+  };
+  const noneCounted = item.staff.every((s) => !isCounted(s));
 
-  function save(next: SaveInput, base: Pick<CancelCandidate, 'decision' | 'note'> = item) {
+  function save(next: SaveInput, base: CancelCandidate = item) {
     if (decide.isPending) {
-      queued.current = { ...queued.current, ...next };
+      setQueued((q) => ({
+        ...q,
+        ...next,
+        ...(next.staff ? { staff: { ...q?.staff, ...next.staff } } : {}),
+      }));
       return;
     }
     const text = (draft ?? base.note ?? '').trim();
+    const counted = next.staff
+      ? base.staff
+          .filter((s) => s.staff_id && (next.staff![s.staff_id] ?? s.counted))
+          .map((s) => s.staff_id!)
+      : null;
     decide.mutate(
       {
         id: item.id,
@@ -78,7 +98,8 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
           decision: next.decision !== undefined ? next.decision : base.decision,
           note: text === '' ? null : text,
           // 数える職員はチェックを変えたときだけ送る (職員の id がない人を外さないため)。
-          ...(next.countedStaffIds ? { counted_staff_ids: next.countedStaffIds } : {}),
+          // 返ってきた職員の状態に、変えた人だけを重ねる (前の保存の分を古い値で戻さないため)。
+          ...(counted ? { counted_staff_ids: counted } : {}),
         },
       },
       {
@@ -89,26 +110,27 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
   }
 
   React.useEffect(() => {
-    if (decide.isPending || !queued.current) return;
-    const next = queued.current;
-    queued.current = null;
+    if (decide.isPending || !queued) return;
+    const next = queued;
+    setQueued(null);
+    // 前の保存ができなかったときは、待っていた分を送らない (知らせを残す)。
+    if (decide.isError) return;
     // 一覧の行が保存の返事に追いつく前でも、返ってきた値を元にする (メモ・判定を古い値で送らない)。
     const fresh = decide.data?.id === item.id ? decide.data : item;
     const freshNote = (fresh.note ?? '').trim();
     const sameDecision = next.decision === undefined || next.decision === fresh.decision;
-    if (sameDecision && !next.countedStaffIds && (draft ?? freshNote).trim() === freshNote) return;
+    if (sameDecision && !next.staff && (draft ?? freshNote).trim() === freshNote) return;
     save(next, fresh);
-  });
+    // 保存が終わったときと、待ちが増えたときだけ見る (メモ・行はそのときの値を読む)。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [decide.isPending, queued]);
 
   function saveNoteIfChanged() {
     if (noteChanged) save({});
   }
 
   function toggleStaff(staffId: string, checked: boolean) {
-    const ids = checked
-      ? [...countedIds.filter((id) => id !== staffId), staffId]
-      : countedIds.filter((id) => id !== staffId);
-    save({ countedStaffIds: ids });
+    save({ staff: { [staffId]: checked } });
   }
 
   const flags = item.flags.filter((f) => CANCEL_FLAG_LABEL[f]);
@@ -154,7 +176,7 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
             >
               <Checkbox
                 aria-label={`${s.name}を数える`}
-                checked={s.counted}
+                checked={isCounted(s)}
                 disabled={!s.staff_id}
                 onCheckedChange={(v) => s.staff_id && toggleStaff(s.staff_id, v === true)}
               />
@@ -172,7 +194,7 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
       <div className="flex flex-wrap items-center gap-2">
         <div role="group" aria-label="判定" className="flex flex-wrap gap-1.5">
           {DECISION_CHOICES.map((c) => {
-            const active = item.decision === c.key;
+            const active = decision === c.key;
             return (
               <Button
                 key={c.key ?? 'undecided'}
@@ -180,13 +202,13 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
                 size="sm"
                 variant={active ? 'default' : 'outline'}
                 aria-pressed={active}
-                disabled={c.key === null && item.decision === null}
+                disabled={c.key === null && decision === null}
                 onMouseDown={keepFocus}
                 onClick={() => {
                   if (!active) save({ decision: c.key });
                 }}
               >
-                {c.key === null && item.decision === null ? '未判定' : c.label}
+                {c.key === null && decision === null ? '未判定' : c.label}
               </Button>
             );
           })}

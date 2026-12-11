@@ -596,6 +596,44 @@ async def test_csv_name_only_staff_trainee_and_two_staff(db, base) -> None:
 
 
 @pytest.mark.asyncio
+async def test_csv_name_only_trainee_ignores_retired_namesake_and_retired_hit(db, base) -> None:
+    """名前の当たりは辞めた人も含めて 1 人に決まり、その人が稼働中のときだけ控える."""
+    s = base["staff"]
+    office = base["office"]
+    # 稼働中の新人 T と同じ名前の辞めた人がいる → 誰か決まらないので空のまま。
+    db.add(Staff(name="見本　職員T", role="staff", primary_office_id=office.id, status="retired"))
+    # 辞めた人だけに当たる名前 → 稼働中ではないので空のまま。
+    db.add(
+        Staff(
+            name="見本　辞めた人",
+            role="staff",
+            primary_office_id=office.id,
+            status="retired",
+            is_trainee=True,
+        )
+    )
+    await db.commit()
+    p1 = await _patient(db, "C-63", "見本 同名")
+    p2 = await _patient(db, "C-64", "見本 辞めた")
+
+    def named(p, t, second: str) -> dict:
+        r = _row(p, d(8), t, s["A"])
+        r.update(secondary_staff_id=None, secondary_staff_name=second)
+        return r
+
+    await _baseline(db, [named(p1, time(10), "見本 職員T"), named(p2, time(11), "見本 辞めた人")])
+    await _extract(db)
+    rows = {
+        r.patient_id: r
+        for r in (
+            await db.scalars(select(WeekBaselineVisit).execution_options(populate_existing=True))
+        ).all()
+    }
+    assert rows[p1.id].secondary_is_trainee is None
+    assert rows[p2.id].secondary_is_trainee is None
+
+
+@pytest.mark.asyncio
 async def test_note_only_change_keeps_decided_by_and_at(db, base) -> None:
     s = base["staff"]
     u1 = User(email="cc-keep1@example.com", password_hash=hash_password("pw"), role="admin")
