@@ -208,11 +208,13 @@ export function CancelCandidateList({ month }: { month: string }) {
     <Card className="overflow-hidden" data-testid="cancel-candidates">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-default px-4 py-3">
         <div className="flex items-baseline gap-3">
-          <h2 className="font-serif text-lg font-bold text-text-primary">キャンセル見込み</h2>
+          <h2 className="whitespace-nowrap font-serif text-lg font-bold text-text-primary">
+            キャンセル見込み
+          </h2>
           {data && (
             <span
               className={cn(
-                'text-sm tnum',
+                'whitespace-nowrap text-sm tnum',
                 data.undecided_count > 0 ? 'font-bold text-warning-strong' : 'text-text-muted',
               )}
               data-testid="cancel-undecided-count"

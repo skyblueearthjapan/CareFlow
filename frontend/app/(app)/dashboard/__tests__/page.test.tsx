@@ -192,7 +192,7 @@ beforeEach(() => {
   });
   useCancelRates.mockReset();
   useCancelRates.mockReturnValue({
-    data: { month: '2026-12', undecided_count: 0, weeks_covered: [], staff: [] },
+    data: { month: '2026-12', undecided_count: 0, weeks_covered: [], weeks_pending: [], staff: [] },
     isError: false,
   });
   useLeaveMonthSummary.mockReset();

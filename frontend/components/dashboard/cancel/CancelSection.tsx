@@ -24,31 +24,34 @@ export function CancelSection() {
     <section className="space-y-3" aria-label="キャンセル見込みとキャンセル率">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-text-secondary">キャンセルを見る月</span>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          aria-label="前の月"
-          onClick={() => setMonth((m) => addMonths(m, -1))}
-        >
-          <ChevronLeft className="h-4 w-4" />
-        </Button>
-        <span
-          className="min-w-[7rem] text-center text-sm font-bold tnum"
-          data-testid="cancel-month"
-        >
-          {fmtMonthJp(month)}
-        </span>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          aria-label="次の月"
-          disabled={month >= thisMonth}
-          onClick={() => setMonth((m) => addMonths(m, 1))}
-        >
-          <ChevronRight className="h-4 w-4" />
-        </Button>
+        {/* 月の前後のボタンと月の名前は狭い画面でも 1 行にまとめる。 */}
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-label="前の月"
+            onClick={() => setMonth((m) => addMonths(m, -1))}
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </Button>
+          <span
+            className="min-w-[7rem] text-center text-sm font-bold tnum"
+            data-testid="cancel-month"
+          >
+            {fmtMonthJp(month)}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-label="次の月"
+            disabled={month >= thisMonth}
+            onClick={() => setMonth((m) => addMonths(m, 1))}
+          >
+            <ChevronRight className="h-4 w-4" />
+          </Button>
+        </div>
       </div>
       <CancelCandidateList month={month} />
       <CancelRatesTable month={month} />

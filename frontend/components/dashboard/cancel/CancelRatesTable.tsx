@@ -37,8 +37,9 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : '不明なエラー';
 }
 
-const TH = 'px-3 py-2 text-left text-xs font-bold text-text-secondary';
-const TD = 'px-3 py-2 text-sm tnum text-text-primary';
+// 狭い画面でも数と見出しを 1 行に保ち、入りきらない分は横に送る (縦に 1 字ずつ折れないため)。
+const TH = 'whitespace-nowrap px-3 py-2 text-left text-xs font-bold text-text-secondary';
+const TD = 'whitespace-nowrap px-3 py-2 text-sm tnum text-text-primary';
 
 function DetailDialog({
   staff,
@@ -90,7 +91,9 @@ function DetailDialog({
                     key={p.patient_id ?? `${p.name}-${i}`}
                     className="border-b border-border-default"
                   >
-                    <td className="px-3 py-2 text-sm text-text-primary">{p.name} 様</td>
+                    <td className="min-w-[8rem] px-3 py-2 text-sm text-text-primary">
+                      {p.name} 様
+                    </td>
                     <td className={TD}>{p.baseline_visits} 件</td>
                     <td className={TD}>{p.patient_cancels} 件</td>
                     <td className={TD}>{p.office_cancels} 件</td>
@@ -113,6 +116,7 @@ export function CancelRatesTable({ month }: { month: string }) {
   const [selected, setSelected] = React.useState<CancelRateRow | null>(null);
   const [detailOpen, setDetailOpen] = React.useState(false);
   const firstWeek = data ? [...data.weeks_covered].sort()[0] : undefined;
+  const pendingWeeks = data ? [...data.weeks_pending].sort() : [];
 
   return (
     <Card className="overflow-hidden" data-testid="cancel-rates">
@@ -125,7 +129,14 @@ export function CancelRatesTable({ month }: { month: string }) {
             )}
             {firstWeek
               ? `${monthDay(firstWeek)} の週から数えています`
-              : 'この月は元の予定の控えがないため、まだ数えていません'}
+              : pendingWeeks.length > 0
+                ? 'この月はまだ数えていません'
+                : 'この月は元の予定の控えがないため、まだ数えていません'}
+          </span>
+        )}
+        {pendingWeeks.length > 0 && (
+          <span className="text-xs tnum text-text-muted" data-testid="cancel-rates-pending">
+            集計中：{pendingWeeks.map(monthDay).join('・')} の週（週が終わった次の日に数えます）
           </span>
         )}
       </div>
@@ -170,7 +181,7 @@ export function CancelRatesTable({ month }: { month: string }) {
                   className="border-b border-border-default last:border-b-0"
                   data-testid="cancel-rate-row"
                 >
-                  <td className="px-3 py-2 text-sm">
+                  <td className="whitespace-nowrap px-3 py-2 text-sm">
                     <button
                       type="button"
                       className="font-bold text-brand-primary underline-offset-2 hover:underline"

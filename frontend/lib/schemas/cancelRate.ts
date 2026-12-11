@@ -61,6 +61,8 @@ export const cancelRatesResponseSchema = z.object({
   month: z.string(),
   undecided_count: z.number(),
   weeks_covered: z.array(z.string()),
+  /** まだ数えていない週 (週が終わっていない／まだ抜き出していない)。後から足した欄なので、無くても読む。 */
+  weeks_pending: z.array(z.string()).default([]),
   staff: z.array(cancelRateRowSchema),
 });
 

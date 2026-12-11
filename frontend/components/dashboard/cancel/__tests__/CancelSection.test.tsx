@@ -52,6 +52,7 @@ const CONTRACT_RATES = {
   month: '2026-12',
   undecided_count: 3,
   weeks_covered: ['2026-12-14'],
+  weeks_pending: ['2026-12-21'],
   staff: [
     {
       staff_id: 'uuid',
@@ -120,6 +121,7 @@ const RATES = {
   month: '2026-12',
   undecided_count: 1,
   weeks_covered: ['2026-12-21', '2026-12-14'],
+  weeks_pending: ['2026-12-28'],
   staff: [
     {
       staff_id: 's-1',
@@ -250,6 +252,13 @@ describe('スキーマ', () => {
     expect(cancelRateDetailSchema.parse(CONTRACT_DETAIL).patients).toHaveLength(1);
     // 率が null (元の予定が 0 件) でも読める
     expect(cancelRatesResponseSchema.parse(RATES).staff[1]?.rate_total).toBeNull();
+    expect(cancelRatesResponseSchema.parse(CONTRACT_RATES).weeks_pending).toEqual(['2026-12-21']);
+  });
+
+  it('weeks_pending が無い古い返事も空として読む', () => {
+    const { weeks_pending: _omit, ...old } = CONTRACT_RATES;
+    void _omit;
+    expect(cancelRatesResponseSchema.parse(old).weeks_pending).toEqual([]);
   });
 
   it('知らない判定は読まない', () => {
@@ -476,7 +485,46 @@ describe('職員ごとのキャンセル率', () => {
     expect(screen.getByTestId('cancel-rates-note')).toHaveTextContent(
       '未判定 1 件・12/14 の週から数えています',
     );
+    expect(screen.getByTestId('cancel-rates-pending')).toHaveTextContent(
+      '集計中：12/28 の週（週が終わった次の日に数えます）',
+    );
     expect(fmtCountRate(3, 0.075)).toBe('3 件（7.5%）');
+  });
+
+  it('数えた週がまだ無く集計中の週だけのときは、まだ数えていないと出す', async () => {
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (new URL(String(url), 'http://x').pathname.endsWith('/cancel-rates')) {
+        return json({
+          ...RATES,
+          undecided_count: 0,
+          weeks_covered: [],
+          weeks_pending: ['2026-12-21', '2026-12-14'],
+          staff: [],
+        });
+      }
+      return base(url, init);
+    });
+    renderSection();
+    expect(await screen.findByTestId('cancel-rates-note')).toHaveTextContent(
+      'この月はまだ数えていません',
+    );
+    expect(screen.getByTestId('cancel-rates-pending')).toHaveTextContent(
+      '集計中：12/14・12/21 の週',
+    );
+  });
+
+  it('集計中の週が無ければ集計中は出さない', async () => {
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (new URL(String(url), 'http://x').pathname.endsWith('/cancel-rates')) {
+        return json({ ...RATES, weeks_pending: [] });
+      }
+      return base(url, init);
+    });
+    renderSection();
+    expect(await screen.findByTestId('cancel-rates-note')).toHaveTextContent('12/14 の週から');
+    expect(screen.queryByTestId('cancel-rates-pending')).toBeNull();
   });
 
   it('職員を押すと患者様ごとの内訳を開く', async () => {
