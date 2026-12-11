@@ -73,7 +73,7 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
     if (!s.staff_id) return s.counted;
     const q = queued?.staff?.[s.staff_id];
     if (q !== undefined) return q;
-    if (sending?.counted_staff_ids) return sending.counted_staff_ids.includes(s.staff_id ?? '');
+    if (sending?.counted_staff_ids) return sending.counted_staff_ids.includes(s.staff_id);
     return s.counted;
   };
   const noneCounted = item.staff.every((s) => !isCounted(s));
