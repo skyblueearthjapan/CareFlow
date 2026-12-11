@@ -14,7 +14,11 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Skeleton } from '@/components/ui/skeleton';
 import { fmtClock, fmtDateTimeShort, fmtDayJp } from '@/lib/leave-sheet';
-import { useCancelCandidates, useDecideCancelCandidate } from '@/lib/queries/cancelRate';
+import {
+  mountedCancelRows,
+  useCancelCandidates,
+  useDecideCancelCandidate,
+} from '@/lib/queries/cancelRate';
 import type { CancelCandidate, CancelDecision } from '@/lib/schemas/cancelRate';
 import { cn } from '@/lib/utils';
 
@@ -168,7 +172,13 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
       });
     };
   });
-  React.useEffect(() => () => flushOnUnmount.current(), []);
+  React.useEffect(() => {
+    mountedCancelRows.add(item.id);
+    return () => {
+      mountedCancelRows.delete(item.id);
+      flushOnUnmount.current();
+    };
+  }, [item.id]);
 
   function saveNoteIfChanged() {
     if (noteChanged) save({});

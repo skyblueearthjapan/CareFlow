@@ -18,6 +18,9 @@ vi.mock('next-auth/react', () => ({
   signOut: vi.fn(),
 }));
 
+const toastError = vi.hoisted(() => vi.fn());
+vi.mock('sonner', () => ({ toast: { error: toastError, warning: vi.fn(), success: vi.fn() } }));
+
 import {
   cancelCandidatesResponseSchema,
   cancelRateDetailSchema,
@@ -509,6 +512,40 @@ describe('キャンセル見込み', () => {
     await waitFor(() => expect(putCalls()).toHaveLength(2));
     expect(putCalls()[1]?.body).toEqual({ decision: 'office', note: '電話あり' });
     expect(candidates.find((c) => c.id === 'c-1')?.decision).toBe('office');
+  });
+
+  it('窓を閉じた後に保存ができなかったときは、知らせを出す (行が出ている間は出さない)', async () => {
+    const user = userEvent.setup();
+    toastError.mockClear();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    const input = within(rows[0]!).getByLabelText('メモ');
+    await user.type(input, '電話あり');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    fetchMock.mockImplementationOnce(async () => {
+      await gate;
+      return json({ detail: 'bad' }, 500);
+    });
+    fireEvent.focusOut(input, { relatedTarget: null });
+    await waitFor(() => expect(putCalls()).toHaveLength(1));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await act(async () => release());
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
+  });
+
+  it('行が出ている間に保存ができなかったときは、行に出して知らせは出さない', async () => {
+    const user = userEvent.setup();
+    toastError.mockClear();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    const input = within(rows[0]!).getByLabelText('メモ');
+    await user.type(input, '電話あり');
+    fetchMock.mockImplementationOnce(async () => json({ detail: 'bad' }, 500));
+    fireEvent.focusOut(input, { relatedTarget: null });
+    expect(await within(rows[0]!).findByRole('alert')).toHaveTextContent('保存できませんでした');
+    expect(toastError).not.toHaveBeenCalled();
   });
 
   it('メモの保存ができなかったときは、窓を閉じるとメモを送り直す', async () => {

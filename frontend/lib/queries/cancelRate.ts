@@ -14,6 +14,7 @@ import {
   type UseQueryResult,
 } from '@tanstack/react-query';
 import { useSession } from 'next-auth/react';
+import { toast } from 'sonner';
 
 import { fetcher } from '@/lib/api/fetcher';
 import {
@@ -68,6 +69,9 @@ export function useCancelCandidates(
  * scopeId を渡すと、同じ scopeId の保存は 1 つずつ順に送る (前の保存が終わる前に次を送り、
  * 古い方が後に届いて新しい方を上書きしないため)。
  */
+/** 画面に出ている見込みの行の id。行が消えた後に保存が失敗したときだけ、知らせを出すために使う。 */
+export const mountedCancelRows = new Set<string>();
+
 export function useDecideCancelCandidate(
   scopeId?: string,
 ): UseMutationResult<CancelCandidate, Error, { id: string; body: CancelDecisionInput }> {
@@ -91,6 +95,12 @@ export function useDecideCancelCandidate(
         (old) =>
           old ? { ...old, items: old.items.map((it) => (it.id === item.id ? item : it)) } : old,
       );
+    },
+    onError: (_err, { id }) => {
+      // 行が出ている間は、その行に「保存できませんでした」と出る。窓を閉じた後の失敗は見えないので知らせる。
+      if (!mountedCancelRows.has(id)) {
+        toast.error('キャンセル見込みの保存ができませんでした。もう一度開いて選んでください。');
+      }
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: CANCEL_KEY });
