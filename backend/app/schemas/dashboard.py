@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -178,3 +179,18 @@ class StaffPerformanceResponse(BaseModel):
     offices: list[PerformanceOffice]
     team: StaffPerformanceTeam
     staff: list[StaffPerformanceRow]
+
+
+# ---- キャンセル見込みの人の判定 (docs/plans/staff-cancel-rate-api-2026-12-11.md) ----
+
+
+class CancelDecisionBody(BaseModel):
+    """PUT /dashboard/cancel-candidates/{id} の本文.
+
+    ``note`` を省くとメモはそのまま (null を送ると消す)。``counted_staff_ids`` を省くと
+    数える職員はそのまま (送ると、その職員だけを数える)。
+    """
+
+    decision: Literal["patient", "office", "not_cancel"] | None
+    note: str | None = Field(None, max_length=2000)
+    counted_staff_ids: list[UUID] | None = None

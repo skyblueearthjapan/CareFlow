@@ -83,3 +83,31 @@ docker exec carelink-backend python scripts/backfill_week_baseline_from_csv.py \
   月をまたぐ週を月の控え 1 つから読むと、もう片方の月の日は入らない (`partial_week` と注意が出る)。
 12/14 の週は本番ですでに送ってあるので、送り直しや月曜の手当てでは控えが作られない。
 CSV から埋めるまで、その週の控えは無いままになる。
+
+## キャンセル見込みの抜き出し (段階 2・毎日)
+
+設計 §3・API `docs/plans/staff-cancel-rate-api-2026-12-11.md`。週が終わった控えの週
+(いまの週から 6 週前まで) について、元の予定と行った証拠 (QR・らく助の完了・カイポケの
+実績の控え) を比べて、キャンセル見込みを作る・見直す。毎日流す (週の翌日に仮の一覧が出て、
+月の初めにカイポケの実績を読んだ後の回で確定に変わる)。
+
+| ジョブ | エンドポイント | 時刻 (cron は UTC) |
+|---|---|---|
+| キャンセル見込みを抜き出す・見直す | `POST /api/v1/dashboard/cancel-candidates/extract/run` | 毎日 00:20 JST = 15:20 UTC |
+
+- 何回流しても同じ (訪問 1 件に見込み 1 行)。人の判定・メモ・数える職員は変えない。
+- カイポケは読まない (すでに控えてある実績の CSV だけを使う)。
+- 返り値: `{"weeks":[{"week_start":"YYYY-MM-DD","candidates":N,"transfers":N,"resolved":N,"created":N,...}]}`。
+
+以下 1 行を足す (今ある行はそのまま残す):
+
+```cron
+# キャンセル見込み: 毎日 00:20 JST (= 15:20 UTC) に抜き出す・見直す
+20 15 * * *  set -a; . /home/carelink-cron/.secrets/carelink.env; set +a; curl -sS -m 300 -X POST -H "Authorization: Bearer ${ADMIN_TOKEN}" -H "Content-Type: application/json" https://carelink.kaipoke-api.net/api/v1/dashboard/cancel-candidates/extract/run >> /home/carelink-cron/cancel_candidates.log 2>&1
+```
+
+1 つの週だけを見直すとき (終わった週の月曜・控えがある週。違うと 422):
+
+```bash
+sudo -u carelink-cron bash -c 'set -a; . /home/carelink-cron/.secrets/carelink.env; set +a; curl -sS -X POST -H "Authorization: Bearer ${ADMIN_TOKEN}" "https://carelink.kaipoke-api.net/api/v1/dashboard/cancel-candidates/extract/run?week_start=2026-12-21"'
+```

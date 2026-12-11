@@ -987,7 +987,7 @@ def test_migration_0115_revision_chain_single_head() -> None:
     script = ScriptDirectory.from_config(cfg)
     rev = script.get_revision("0115_week_baselines")
     assert rev is not None and rev.down_revision == "0114_actual_gap_choices"
-    assert script.get_heads() == ["0115_week_baselines"]
+    assert len(list(script.get_heads())) == 1
 
 
 def test_migration_0115_sqlite_roundtrip(tmp_path: Path) -> None:

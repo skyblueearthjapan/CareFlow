@@ -30,6 +30,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import case, func, or_, select
 
 from app.core.deps import CurrentActiveUser, DbDep, require_role
+from app.models.cancel_candidate import STATUS_OPEN, CancelCandidate
 from app.models.user import User, normalize_user_role
 from app.models.visit import (
     VISIT_STATUS_CANCELLED,
@@ -37,12 +38,13 @@ from app.models.visit import (
     Visit,
 )
 from app.schemas.dashboard import (
+    CancelDecisionBody,
     DashboardKpiResponse,
     DashboardTrendItem,
     DashboardTrendResponse,
     StaffPerformanceResponse,
 )
-from app.services import week_baseline
+from app.services import cancel_candidates, week_baseline
 from app.services.dashboard_staff_performance import MAX_PERIOD_DAYS, build_staff_performance
 
 router = APIRouter()
@@ -322,6 +324,128 @@ async def run_cancel_baseline_monday(
             db, datetime.now(UTC), week_start=week_start
         )
     except week_baseline.FallbackWeekError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from None
+    await db.commit()
+    return result
+
+
+# ---- キャンセル見込みとキャンセル率 (docs/plans/staff-cancel-rate-api-2026-12-11.md) ----
+
+_MONTH_PATTERN = r"^\d{4}-(0[1-9]|1[0-2])$"
+
+
+def _month_or_current(month: str | None) -> str:
+    if month:
+        return month
+    today = datetime.now(JST).date()
+    return f"{today.year:04d}-{today.month:02d}"
+
+
+@router.get(
+    "/cancel-candidates",
+    summary="キャンセル見込みの一覧 (管理者のみ)",
+)
+async def get_cancel_candidates(
+    db: DbDep,
+    _user: Annotated[User, Depends(require_role("admin"))],
+    month: Annotated[str | None, Query(pattern=_MONTH_PATTERN)] = None,
+    only_undecided: bool = False,
+) -> dict:
+    """その月 (訪問の日・日本時間) のまだ開いている見込み. 日・開始の順."""
+    return await cancel_candidates.list_candidates(
+        db, _month_or_current(month), only_undecided=only_undecided
+    )
+
+
+@router.put(
+    "/cancel-candidates/{candidate_id}",
+    summary="キャンセル見込みを人が判定する (管理者のみ)",
+)
+async def put_cancel_candidate(
+    candidate_id: UUID,
+    body: CancelDecisionBody,
+    db: DbDep,
+    user: Annotated[User, Depends(require_role("admin"))],
+) -> dict:
+    """判定・メモ・数える職員を保存し、履歴を残す. 選び直しもできる."""
+    cand = await db.get(CancelCandidate, candidate_id)
+    if cand is None or cand.status != STATUS_OPEN:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="見込みがありません")
+    kwargs: dict = {}
+    if "note" in body.model_fields_set:
+        kwargs["note"] = body.note
+    try:
+        await cancel_candidates.decide(
+            db,
+            cand,
+            user_id=user.id,
+            decision=body.decision,
+            counted_staff_ids=body.counted_staff_ids,
+            now=datetime.now(UTC),
+            **kwargs,
+        )
+    except cancel_candidates.DecisionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from None
+    await db.commit()
+    await db.refresh(cand)
+    (item,) = await cancel_candidates.serialize(db, [cand])
+    return item
+
+
+@router.get(
+    "/cancel-rates",
+    summary="職員ごとのキャンセル率 (管理者のみ)",
+)
+async def get_cancel_rates(
+    db: DbDep,
+    _user: Annotated[User, Depends(require_role("admin"))],
+    month: Annotated[str | None, Query(pattern=_MONTH_PATTERN)] = None,
+) -> dict:
+    """分母 = その月の元の予定のうち、その職員が 1 人目か 2 人目の訪問 (新人の同行を除く)."""
+    return await cancel_candidates.cancel_rates(db, _month_or_current(month))
+
+
+@router.get(
+    "/cancel-rates/{staff_id}",
+    summary="職員 1 人のキャンセルの患者様ごとの内訳 (管理者のみ)",
+)
+async def get_cancel_rate_detail(
+    staff_id: UUID,
+    db: DbDep,
+    _user: Annotated[User, Depends(require_role("admin"))],
+    month: Annotated[str | None, Query(pattern=_MONTH_PATTERN)] = None,
+) -> dict:
+    out = await cancel_candidates.staff_cancel_detail(db, staff_id, _month_or_current(month))
+    if out is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="職員がいません")
+    return out
+
+
+@router.post(
+    "/cancel-candidates/extract/run",
+    summary="キャンセル見込みを抜き出す・見直す (VPS の cron 用・admin)",
+)
+async def run_cancel_candidates_extract(
+    db: DbDep,
+    _user: Annotated[User, Depends(require_role("admin"))],
+    week_start: Annotated[
+        date | None,
+        Query(description="その週だけを見直すとき: 終わった週の月曜 (控えがある週)"),
+    ] = None,
+) -> dict:
+    """週が終わった控えの週 (いまの週から 6 週前まで) の見込みを作る・見直す.
+
+    何回流しても同じ。人の判定・メモ・数える職員は変えない。
+    """
+    try:
+        result = await cancel_candidates.run_extraction(
+            db, datetime.now(UTC), week_start=week_start
+        )
+    except cancel_candidates.ExtractWeekError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from None
