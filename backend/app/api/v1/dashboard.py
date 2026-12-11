@@ -370,7 +370,8 @@ async def put_cancel_candidate(
     user: Annotated[User, Depends(require_role("admin"))],
 ) -> dict:
     """判定・メモ・数える職員を保存し、履歴を残す. 選び直しもできる."""
-    cand = await db.get(CancelCandidate, candidate_id)
+    # 抜き出しと同時に来ても、抜き出しの後の行を見る (行を押さえる・SQLite では何もしない)。
+    cand = await db.get(CancelCandidate, candidate_id, with_for_update=True)
     if cand is None or cand.status != STATUS_OPEN:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="見込みがありません")
     kwargs: dict = {}
@@ -405,8 +406,12 @@ async def get_cancel_rates(
     _user: Annotated[User, Depends(require_role("admin"))],
     month: Annotated[str | None, Query(pattern=_MONTH_PATTERN)] = None,
 ) -> dict:
-    """分母 = その月の元の予定のうち、その職員が 1 人目か 2 人目の訪問 (新人の同行を除く)."""
-    return await cancel_candidates.cancel_rates(db, _month_or_current(month))
+    """分母 = その月の元の予定のうち、その職員が 1 人目か 2 人目の訪問 (新人を除く).
+
+    数える週は、終わって (日本時間) 見込みを抜き出した週だけ (``weeks_covered``)。まだの週は
+    ``weeks_pending``。
+    """
+    return await cancel_candidates.cancel_rates(db, _month_or_current(month), now=datetime.now(UTC))
 
 
 @router.get(
@@ -419,7 +424,9 @@ async def get_cancel_rate_detail(
     _user: Annotated[User, Depends(require_role("admin"))],
     month: Annotated[str | None, Query(pattern=_MONTH_PATTERN)] = None,
 ) -> dict:
-    out = await cancel_candidates.staff_cancel_detail(db, staff_id, _month_or_current(month))
+    out = await cancel_candidates.staff_cancel_detail(
+        db, staff_id, _month_or_current(month), now=datetime.now(UTC)
+    )
     if out is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="職員がいません")
     return out
@@ -439,6 +446,7 @@ async def run_cancel_candidates_extract(
 ) -> dict:
     """週が終わった控えの週 (いまの週から 6 週前まで) の見込みを作る・見直す.
 
+    先に、前日と当日の元の予定へ、その日の患者様の状態と新人かどうかを控える。
     何回流しても同じ。人の判定・メモ・数える職員は変えない。
     """
     try:

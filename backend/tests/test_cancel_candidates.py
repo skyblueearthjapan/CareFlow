@@ -169,10 +169,10 @@ def _actual_csv(rows: list[tuple[int, str, str]]) -> str:
     return buf.getvalue()
 
 
-async def _actual_snapshot(db, rows, fetched_at: datetime) -> None:
+async def _actual_snapshot(db, rows, fetched_at: datetime, month: str = "2026-12") -> None:
     db.add(
         KaipokeCsvSnapshot(
-            month="2026-12",
+            month=month,
             week_start=None,
             fetched_at=fetched_at,
             csv_text=_actual_csv(rows),
@@ -412,6 +412,204 @@ async def test_run_extraction_week_selection(db, base) -> None:
             await cc.run_extraction(db, NOW, week_start=bad)
     out = await cc.run_extraction(db, NOW, week_start=date(2026, 10, 26))
     assert out["weeks"][0]["candidates"] == 1
+
+
+@pytest.mark.asyncio
+async def test_month_crossing_week_split_and_confirmed_per_month(db, base) -> None:
+    s = base["staff"]
+    p = await _patient(db, "C-30", "見本 月またぎ")
+    week = date(2026, 11, 30)  # 11/30 (月)〜12/6 (日)
+    await _baseline(
+        db, [_row(p, date(2026, 11, 30), time(10), s["A"]), _row(p, d(2), time(10), s["A"])], week
+    )
+    # 11 月の実績は月の後に読んだ (確定)・12 月の実績はまだ無い
+    await _actual_snapshot(db, [(10, "見本 別人", "10:00")], jst(2, 9), month="2026-11")
+    await cc.run_extraction(db, NOW, week_start=week)
+    await db.commit()
+    nov, dec = await _cands(db)
+    assert (nov.visit_date, nov.state) == (date(2026, 11, 30), "confirmed")
+    assert (dec.visit_date, dec.state) == (d(2), "provisional")
+    for c in (nov, dec):
+        await cc.decide(db, c, user_id=None, decision="patient", now=NOW)
+    await db.commit()
+
+    r_nov = await cc.cancel_rates(db, "2026-11", now=NOW)
+    r_dec = await cc.cancel_rates(db, "2026-12", now=NOW)
+    assert r_nov["weeks_covered"] == ["2026-11-30"] and r_dec["weeks_covered"] == ["2026-11-30"]
+    for r in (r_nov, r_dec):
+        (a,) = r["staff"]
+        assert (a["baseline_visits"], a["patient_cancels"]) == (1, 1)  # 月ごとに 1 件ずつ
+    assert [
+        c["visit_date"]
+        for c in (await cc.list_candidates(db, "2026-11", only_undecided=False))["items"]
+    ] == ["2026-11-30"]
+
+
+@pytest.mark.asyncio
+async def test_qr_near_jst_midnight_counts_for_jst_date(db, base) -> None:
+    s = base["staff"]
+    p = await _patient(db, "C-31", "見本 深夜")
+    v = await _visit(db, p, d(9), time(9), primary_staff_id=s["A"].id)
+    at = jst(9, 0, 10)  # 12/9 00:10 JST = 12/8 15:10 UTC
+    assert at.date() == d(8)
+    await _qr(db, v, at)
+    await _baseline(db, [_row(p, d(8), time(10), s["A"]), _row(p, d(9), time(9), s["A"])])
+    await _extract(db)
+    (c,) = await _cands(db)
+    assert (c.visit_date, c.status, c.resolution) == (d(8), "open", None)
+
+
+@pytest.mark.asyncio
+async def test_denominator_only_ended_and_extracted_weeks(db, base) -> None:
+    s = base["staff"]
+    p = await _patient(db, "C-32", "見本 分母")
+    await _baseline(db, [_row(p, date(2026, 12, 1), time(10), s["A"])], week=date(2026, 11, 30))
+    await _baseline(db, [_row(p, d(8), time(10), s["A"])])
+    await _baseline(db, [_row(p, d(15), time(10), s["A"])], week=date(2026, 12, 14))  # まだ途中
+    await cc.run_extraction(db, NOW, week_start=WEEK)  # 11/30 の週はまだ抜き出していない
+    await db.commit()
+    rates = await cc.cancel_rates(db, "2026-12", now=NOW)
+    assert rates["weeks_covered"] == ["2026-12-07"]
+    assert rates["weeks_pending"] == ["2026-11-30", "2026-12-14"]
+    (a,) = rates["staff"]
+    assert a["baseline_visits"] == 1
+    detail = await cc.staff_cancel_detail(db, s["A"].id, "2026-12", now=NOW)
+    assert [x["baseline_visits"] for x in detail["patients"]] == [1]
+
+    await _extract(db)  # 11/30 の週も抜き出した → 数える
+    rates = await cc.cancel_rates(db, "2026-12", now=NOW)
+    assert rates["weeks_covered"] == ["2026-11-30", "2026-12-07"]
+    assert rates["weeks_pending"] == ["2026-12-14"]
+    assert rates["staff"][0]["baseline_visits"] == 2
+
+
+@pytest.mark.asyncio
+async def test_status_changed_at_null_is_not_flagged(db, base) -> None:
+    s = base["staff"]
+    p = await _patient(db, "C-33", "見本 不明", status="admitted")
+    assert p.status_changed_at is None
+    await _baseline(db, [_row(p, d(8), time(10), s["A"])])
+    await _extract(db)
+    (c,) = await _cands(db)
+    assert c.flags == []
+
+
+@pytest.mark.asyncio
+async def test_recorded_day_status_flags_short_stay(db, base) -> None:
+    s = base["staff"]
+    p = await _patient(db, "C-34", "見本 短期")
+    q = await _patient(db, "C-35", "見本 当日")
+    await _baseline(db, [_row(p, d(10), time(10), s["A"]), _row(q, d(9), time(10), s["A"])])
+    # 12/10 00:20 JST の cron: 当日 (12/10) は稼働中、前日 (12/9) は控えだけ
+    assert await cc.record_day_facts(db, jst(10, 0, 20)) == 2
+    await db.commit()
+    # 12/10 の日中に入院し、12/11 の cron でまだ入院中 → 前日 (12/10) の控えを入院に
+    p.status, p.status_changed_at = "admitted", jst(10, 8)
+    await db.commit()
+    assert await cc.record_day_facts(db, jst(11, 0, 20)) == 1
+    await db.commit()
+    # 12/12 に退院 (いまの状態だけでは分からない)
+    p.status, p.status_changed_at = "active", jst(12, 9)
+    await db.commit()
+    rows = {
+        r.patient_id: r
+        for r in (
+            await db.scalars(select(WeekBaselineVisit).execution_options(populate_existing=True))
+        ).all()
+    }
+    assert rows[p.id].patient_status_on_day == "admitted"
+    assert rows[q.id].patient_status_on_day == "active"
+    assert rows[p.id].primary_is_trainee is False
+    await _extract(db)
+    by = {c.patient_id: c for c in await _cands(db)}
+    assert by[p.id].flags == ["hospital_or_pause"] and by[q.id].flags == []
+
+
+@pytest.mark.asyncio
+async def test_decision_null_clears_decided_by_and_at(db, base) -> None:
+    s = base["staff"]
+    u = User(email="cc-clear@example.com", password_hash=hash_password("pw"), role="admin")
+    db.add(u)
+    p = await _patient(db, "C-36", "見本 外す")
+    await _baseline(db, [_row(p, d(8), time(10), s["A"])])
+    await _extract(db)
+    (c,) = await _cands(db)
+    await cc.decide(db, c, user_id=u.id, decision="office", now=NOW)
+    await db.commit()
+    assert c.decided_by_user_id == u.id and c.decided_at is not None
+    await cc.decide(db, c, user_id=u.id, decision=None, now=NOW)
+    await db.commit()
+    (c,) = await _cands(db)
+    assert (c.decision, c.decided_by_user_id, c.decided_at) == (None, None, None)
+    hist = (
+        await db.scalars(
+            select(CancelCandidateDecision).where(CancelCandidateDecision.candidate_id == c.id)
+        )
+    ).all()
+    assert sorted((h.old_decision or "", h.new_decision or "") for h in hist) == [
+        ("", "office"),
+        ("office", ""),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_trainee_rule_same_for_candidates_and_denominator(db, base) -> None:
+    s = base["staff"]
+    p = await _patient(db, "C-37", "見本 新人一致")
+    await _baseline(
+        db,
+        [
+            _row(p, d(8), time(10), s["T"]),  # 新人だけ
+            _row(p, d(9), time(10), s["A"], s["T"]),  # 2 人目が新人
+            _row(p, d(10), time(10), s["B"]),
+        ],
+    )
+    await _extract(db)
+    # 抜き出しの後で、新人が新人でなくなり、B が新人になっても、控えた値で数える
+    s["T"].is_trainee = False
+    s["B"].is_trainee = True
+    await db.commit()
+    await _extract(db)
+    c8, c9, c10 = await _cands(db)
+    staff = await cc._staff_rows(db, [c8.id, c9.id, c10.id])
+    assert staff.get(c8.id, []) == []
+    assert [x.staff_id for x in staff[c9.id]] == [s["A"].id] and c9.flags == []
+    assert [x.staff_id for x in staff[c10.id]] == [s["B"].id]
+    for c in (c8, c9, c10):
+        await cc.decide(db, c, user_id=None, decision="patient", now=NOW)
+    await db.commit()
+    rates = await cc.cancel_rates(db, "2026-12", now=NOW)
+    by = {r["staff_id"]: r for r in rates["staff"]}
+    assert str(s["T"].id) not in by
+    assert (by[str(s["A"].id)]["baseline_visits"], by[str(s["A"].id)]["patient_cancels"]) == (1, 1)
+    assert (by[str(s["B"].id)]["baseline_visits"], by[str(s["B"].id)]["patient_cancels"]) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_extraction_conflict_is_retried_then_reported(db, base, monkeypatch) -> None:
+    s = base["staff"]
+    p = await _patient(db, "C-38", "見本 同時")
+    await _baseline(db, [_row(p, d(8), time(10), s["A"])])
+    real = cc.extract_week
+    calls = {"n": 0}
+
+    async def flaky(db_, baseline, now):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise sa.exc.IntegrityError("insert", {}, Exception("unique"))
+        return await real(db_, baseline, now)
+
+    monkeypatch.setattr(cc, "extract_week", flaky)
+    out = await _extract(db)
+    assert out["weeks"][0]["candidates"] == 1 and calls["n"] == 2
+
+    async def always(db_, baseline, now):
+        raise sa.exc.IntegrityError("insert", {}, Exception("unique"))
+
+    monkeypatch.setattr(cc, "extract_week", always)
+    out = await _extract(db)
+    assert out["weeks"] == [{"week_start": "2026-12-07", "error": "conflict"}]
+    assert len(await _cands(db)) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -731,8 +929,18 @@ def test_migration_0116_sqlite_roundtrip(tmp_path: Path) -> None:
             with engine.begin() as conn:
                 conn.execute(sa.text(bad))
 
+    added = {"patient_status_on_day", "primary_is_trainee", "secondary_is_trainee"}
+    assert added <= {c["name"] for c in inspect(engine).get_columns("week_baseline_visits")}
+    head_cols = {c["name"] for c in inspect(engine).get_columns("week_baselines")}
+    assert "candidates_extracted_at" in head_cols
+
     run(m116.downgrade)
     assert not (tables & set(inspect(engine).get_table_names()))
+    assert not (added & {c["name"] for c in inspect(engine).get_columns("week_baseline_visits")})
+    head_cols = {c["name"] for c in inspect(engine).get_columns("week_baselines")}
+    assert "candidates_extracted_at" not in head_cols
+    with engine.connect() as conn:  # 控えの行は残る
+        assert conn.execute(sa.text("SELECT count(*) FROM week_baseline_visits")).scalar() == 1
     run(m116.upgrade)
     assert tables <= set(inspect(engine).get_table_names())
     engine.dispose()

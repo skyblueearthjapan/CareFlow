@@ -22,6 +22,7 @@ import uuid
 from datetime import date, datetime, time
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -65,6 +66,10 @@ class WeekBaseline(Base):
     visit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    #: キャンセル見込みを初めて抜き出した時刻 (mig 0116)。NULL の週はキャンセル率の分母に入れない。
+    candidates_extracted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
 
     __table_args__ = (
@@ -111,6 +116,12 @@ class WeekBaselineVisit(Base):
     companion_staff_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     companion_kind: Mapped[str | None] = mapped_column(String(8), nullable=True)
     course_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    #: その日の患者様の状態 (mig 0116)。毎日の cron が前日と当日の分を控える。NULL = 控えが無い。
+    patient_status_on_day: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    #: 1 人目・2 人目が新人だったか (mig 0116)。その日の cron か、初めての抜き出しで一度だけ控える。
+    #: キャンセル率の分母と見込みの職員は、どちらもこの値で新人を除く。NULL = 新人ではない扱い。
+    primary_is_trainee: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    secondary_is_trainee: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     __table_args__ = (
         Index("ix_week_baseline_visits_baseline_id", "baseline_id"),

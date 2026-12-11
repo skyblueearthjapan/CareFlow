@@ -5,15 +5,21 @@ Revises: 0115_week_baselines
 Create Date: 2026-12-11
 
 正典: ``docs/plans/staff-cancel-rate-design-2026-12-10.md`` §3〜§5 (職員ごとのキャンセル率の段階 2)・
-API ``docs/plans/staff-cancel-rate-api-2026-12-11.md``。新しい表 3 つだけを作る (今ある表は変えない)。
+API ``docs/plans/staff-cancel-rate-api-2026-12-11.md``。新しい表 3 つを作り、0115 の控えの表に
+空を許す欄を足す (今ある行の値は変えない)。
 
 * ``cancel_candidates``: 元の予定の訪問 1 件 (``week_baseline_visits``) に 1 行まで
   (``baseline_visit_id`` が UNIQUE・抜き出しを何回流しても 1 行)。
 * ``cancel_candidate_staff``: 見込みの職員 (1 人目・2 人目・数えるか)。
 * ``cancel_candidate_decisions``: 人の判定の履歴。
+* ``week_baselines.candidates_extracted_at``: 見込みを抜き出した週の印 (率の分母に入れる週)。
+* ``week_baseline_visits.patient_status_on_day``: その日の患者様の状態 (毎日の cron が控える。
+  患者様の状態の履歴が無いため、短い入院・休止を見落とさないように)。
+* ``week_baseline_visits.primary_is_trainee`` / ``secondary_is_trainee``: その時点で新人だったか
+  (率の分母と見込みの職員を同じ値で決める)。
 
 ## downgrade
-表を消す (見込みと人の判定は失われる。元の予定の控えは変えない)。
+表と足した欄を消す (見込みと人の判定は失われる。元の予定の控えの行は変えない)。
 """
 
 # ruff: noqa: I001
@@ -160,6 +166,13 @@ def upgrade() -> None:
     )
     op.create_index("ix_cancel_candidate_decisions_candidate_id", _HIST, ["candidate_id"])
 
+    with op.batch_alter_table("week_baselines") as batch:
+        batch.add_column(sa.Column("candidates_extracted_at", _TS, nullable=True))
+    with op.batch_alter_table("week_baseline_visits") as batch:
+        batch.add_column(sa.Column("patient_status_on_day", sa.String(16), nullable=True))
+        batch.add_column(sa.Column("primary_is_trainee", sa.Boolean(), nullable=True))
+        batch.add_column(sa.Column("secondary_is_trainee", sa.Boolean(), nullable=True))
+
 
 def downgrade() -> None:
     op.drop_index("ix_cancel_candidate_decisions_candidate_id", table_name=_HIST)
@@ -169,3 +182,10 @@ def downgrade() -> None:
     op.drop_index("ix_cancel_candidates_visit_date", table_name=_CAND)
     op.drop_index("ix_cancel_candidates_week_start", table_name=_CAND)
     op.drop_table(_CAND)
+
+    with op.batch_alter_table("week_baseline_visits") as batch:
+        batch.drop_column("secondary_is_trainee")
+        batch.drop_column("primary_is_trainee")
+        batch.drop_column("patient_status_on_day")
+    with op.batch_alter_table("week_baselines") as batch:
+        batch.drop_column("candidates_extracted_at")

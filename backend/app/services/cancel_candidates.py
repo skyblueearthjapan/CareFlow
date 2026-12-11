@@ -24,12 +24,21 @@ API: ``docs/plans/staff-cancel-rate-api-2026-12-11.md``。
 3. 残った予定 → 見込み (``status='open'``)。組んだ相手との日時の差が、別の予定との差と
    :data:`AMBIGUOUS_MARGIN_MINUTES` 分以内なら ``ambiguous_pairing`` の印を付ける。
 
-印: ``hospital_or_pause`` (その日に患者様が入院・休止。いまの状態と、状態が変わった時刻で
-見る・状態の履歴は無いので一度付けたら外さない) / ``two_staff`` (新人以外の 2 人) /
+印: ``hospital_or_pause`` (その日に患者様が入院・休止。患者様の状態の履歴は無いので、毎日の
+cron が控えた「その日の状態」 (``week_baseline_visits.patient_status_on_day``) で見る。控えが無い
+行だけ、いまの状態と状態が変わった時刻で見る (変わった時刻が無ければ付けない)。一度付けたら
+外さない) / ``two_staff`` (新人以外の 2 人) /
 ``ambiguous_pairing`` / ``evidence_found`` (人が判定した後で証拠が見つかった)。
 
 状態: その月のカイポケの実績の控えが、月が終わった後に読まれていれば ``confirmed``、
 それ以外は ``provisional``。
+
+新人: 元の予定の行の ``primary_is_trainee`` / ``secondary_is_trainee`` で決める (その日の cron か、
+初めての抜き出しで一度だけ控える)。見込みの職員とキャンセル率の分母は、どちらも
+:func:`_baseline_staff` を通す (同じ行・同じ決まり)。
+
+率の分母: 週が終わり (日本時間)、見込みを抜き出した週 (``week_baselines.candidates_extracted_at``)
+だけ。まだの週は ``weeks_pending`` に出す。
 
 流し直し: 人の判定・メモ・数える職員は変えない。判定の無い見込みに証拠が見つかれば
 ``resolved`` にする (実績 = ``actual_found``・振替 = ``transfer``)。判定済みの見込みに
@@ -48,7 +57,8 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.cancel_candidate import (
@@ -330,38 +340,109 @@ async def _collect_evidence(db: AsyncSession, first: date, last: date) -> _Evide
 
 
 def _paused_on(patient: Any, day: date) -> bool:
+    """いまの状態で見る (その日の控えが無い行の手当て). 変わった時刻が無ければ分からないので偽."""
     if patient is None or patient.status not in PAUSED_STATUSES:
         return False
     changed = patient.status_changed_at
     if changed is None:
-        return True
+        return False
     if changed.tzinfo is None:
         changed = changed.replace(tzinfo=UTC)
     return changed.astimezone(JST).date() <= day
 
 
-async def _trainee_ids(db: AsyncSession, ids: set[uuid.UUID]) -> set[uuid.UUID]:
-    if not ids:
-        return set()
-    rows = await db.scalars(select(Staff.id).where(Staff.id.in_(ids), Staff.is_trainee.is_(True)))
-    return set(rows.all())
+def _paused_for(row: WeekBaselineVisit, patient: Any) -> bool:
+    """その日に入院・休止だったか. 控えたその日の状態があればそれで、無ければいまの状態で."""
+    if row.patient_status_on_day is not None:
+        return row.patient_status_on_day in PAUSED_STATUSES
+    return _paused_on(patient, row.visit_date)
 
 
-def _baseline_staff(
-    row: WeekBaselineVisit, trainees: set[uuid.UUID]
-) -> list[tuple[str, uuid.UUID | None, str | None]]:
-    """元の予定の職員 (新人を除く) → [(役, id, 名前)]."""
+async def _fill_trainee(db: AsyncSession, rows: list[WeekBaselineVisit]) -> None:
+    """新人かどうかがまだ控えていない行に、いまの値を一度だけ控える (flush しない)."""
+    need = {
+        sid
+        for r in rows
+        for sid, flag in (
+            (r.primary_staff_id, r.primary_is_trainee),
+            (r.secondary_staff_id, r.secondary_is_trainee),
+        )
+        if sid is not None and flag is None
+    }
+    if not need:
+        return
+    trainees = set(
+        (
+            await db.scalars(select(Staff.id).where(Staff.id.in_(need), Staff.is_trainee.is_(True)))
+        ).all()
+    )
+    for r in rows:
+        if r.primary_staff_id is not None and r.primary_is_trainee is None:
+            r.primary_is_trainee = r.primary_staff_id in trainees
+        if r.secondary_staff_id is not None and r.secondary_is_trainee is None:
+            r.secondary_is_trainee = r.secondary_staff_id in trainees
+
+
+def _baseline_staff(row: WeekBaselineVisit) -> list[tuple[str, uuid.UUID | None, str | None]]:
+    """元の予定の職員 (行に控えた新人を除く) → [(役, id, 名前)].
+
+    見込みの職員と、キャンセル率の分母の両方がこれを通す (同じ行・同じ決まり)。
+    """
     out = []
-    for role, sid, name in (
-        (ROLE_PRIMARY, row.primary_staff_id, row.primary_staff_name),
-        (ROLE_SECONDARY, row.secondary_staff_id, row.secondary_staff_name),
+    for role, sid, name, trainee in (
+        (ROLE_PRIMARY, row.primary_staff_id, row.primary_staff_name, row.primary_is_trainee),
+        (
+            ROLE_SECONDARY,
+            row.secondary_staff_id,
+            row.secondary_staff_name,
+            row.secondary_is_trainee,
+        ),
     ):
         if sid is None and not name:
             continue
-        if sid is not None and sid in trainees:
+        if trainee:
             continue
         out.append((role, sid, name))
     return out
+
+
+async def record_day_facts(db: AsyncSession, now: datetime) -> int:
+    """前日と当日 (日本時間) の元の予定に、その日の患者様の状態と新人かどうかを控える (commit しない).
+
+    状態は、控えが無い行に入れる。すでに控えがあっても、いまが入院・休止で控えがそうでなければ
+    入れ替える (前日の途中で入院・休止になった訪問を見落とさない)。控えた行の数を返す。
+    """
+    today = today_jst(now)
+    rows = list(
+        (
+            await db.scalars(
+                select(WeekBaselineVisit).where(
+                    WeekBaselineVisit.visit_date >= today - timedelta(days=1),
+                    WeekBaselineVisit.visit_date <= today,
+                )
+            )
+        ).all()
+    )
+    if not rows:
+        return 0
+    await _fill_trainee(db, rows)
+    pids = {r.patient_id for r in rows if r.patient_id}
+    status: dict[uuid.UUID, str] = {}
+    if pids:
+        status = dict(
+            (await db.execute(select(Patient.id, Patient.status).where(Patient.id.in_(pids)))).all()
+        )
+    n = 0
+    for r in rows:
+        st = status.get(r.patient_id) if r.patient_id else None
+        if st is None:
+            continue
+        old = r.patient_status_on_day
+        if old is None or (st in PAUSED_STATUSES and old not in PAUSED_STATUSES):
+            r.patient_status_on_day = st
+            n += 1
+    await db.flush()
+    return n
 
 
 async def extract_week(db: AsyncSession, baseline: WeekBaseline, now: datetime) -> dict[str, Any]:
@@ -389,17 +470,16 @@ async def extract_week(db: AsyncSession, baseline: WeekBaseline, now: datetime) 
         patients = {
             p.id: p for p in (await db.scalars(select(Patient).where(Patient.id.in_(pids))))
         }
-    trainees = await _trainee_ids(
-        db, {sid for r in rows for sid in (r.primary_staff_id, r.secondary_staff_id) if sid}
-    )
+    await _fill_trainee(db, rows)
+    # 人の判定 (PUT) と同時に流れても、判定を上書きしないように行を押さえる (SQLite では何もしない)。
     existing = (
         {
             c.baseline_visit_id: c
             for c in (
                 await db.scalars(
-                    select(CancelCandidate).where(
-                        CancelCandidate.baseline_visit_id.in_([r.id for r in rows])
-                    )
+                    select(CancelCandidate)
+                    .where(CancelCandidate.baseline_visit_id.in_([r.id for r in rows]))
+                    .with_for_update()
                 )
             ).all()
         }
@@ -424,12 +504,14 @@ async def extract_week(db: AsyncSession, baseline: WeekBaseline, now: datetime) 
             outcome[r.id] = o
 
     counts = {"candidates": 0, "transfers": 0, "resolved": 0, "created": 0, "decided": 0}
+    new_staff: list[CancelCandidateStaff] = []
     for r in rows:
         o = outcome[r.id]
         cand = existing.get(r.id)
         if o.kind == "went" and cand is None:
             continue
         confirmed = _ym(r.visit_date) in evidence.confirmed_months
+        is_new = cand is None
         if cand is None:
             cand = CancelCandidate(
                 id=uuid.uuid4(),
@@ -447,26 +529,42 @@ async def extract_week(db: AsyncSession, baseline: WeekBaseline, now: datetime) 
                 refreshed_at=now,
             )
             db.add(cand)
-            await db.flush()
-            for role, sid, name in _baseline_staff(r, trainees):
-                db.add(
-                    CancelCandidateStaff(
-                        candidate_id=cand.id, staff_id=sid, staff_name=name, role=role, counted=True
-                    )
+            new_staff.extend(
+                CancelCandidateStaff(
+                    candidate_id=cand.id, staff_id=sid, staff_name=name, role=role, counted=True
                 )
+                for role, sid, name in _baseline_staff(r)
+            )
             counts["created"] += 1
 
         flags: list[str] = []
-        if FLAG_HOSPITAL_OR_PAUSE in (cand.flags or []) or _paused_on(
-            patients.get(r.patient_id), r.visit_date
+        if FLAG_HOSPITAL_OR_PAUSE in (cand.flags or []) or _paused_for(
+            r, patients.get(r.patient_id)
         ):
             flags.append(FLAG_HOSPITAL_OR_PAUSE)
-        if len(_baseline_staff(r, trainees)) >= 2:
+        if len(_baseline_staff(r)) >= 2:
             flags.append(FLAG_TWO_STAFF)
         if o.ambiguous:
             flags.append(FLAG_AMBIGUOUS_PAIRING)
 
         decided = cand.decision is not None
+        if o.kind != "candidate" and not decided and not is_new:
+            # 自動で解決するのは、判定がまだ無いときだけ (同時の PUT の判定を消さない)。
+            res = await db.execute(
+                update(CancelCandidate)
+                .where(CancelCandidate.id == cand.id, CancelCandidate.decision.is_(None))
+                .values(
+                    status=STATUS_RESOLVED,
+                    resolution=(
+                        RESOLUTION_TRANSFER if o.kind == "transfer" else RESOLUTION_ACTUAL_FOUND
+                    ),
+                    evidence_date=o.evidence.day if o.evidence else None,
+                    evidence_time=o.evidence.at if o.evidence else None,
+                )
+            )
+            if res.rowcount == 0:
+                await db.refresh(cand)
+                decided = cand.decision is not None
         if o.kind == "candidate":
             cand.status = STATUS_OPEN
             cand.resolution = None
@@ -499,6 +597,11 @@ async def extract_week(db: AsyncSession, baseline: WeekBaseline, now: datetime) 
             counts["transfers"] += 1
         else:
             counts["resolved"] += 1
+    await db.flush()  # 見込みを先に書く (職員の行が外部キーで指すため)
+    if new_staff:
+        db.add_all(new_staff)
+    if baseline.candidates_extracted_at is None:
+        baseline.candidates_extracted_at = now
     await db.flush()
     return {"week_start": first.isoformat(), "baseline_visits": len(rows), **counts}
 
@@ -536,8 +639,22 @@ async def run_extraction(
                 )
             ).all()
         )
-    weeks = [await extract_week(db, b, now) for b in baselines]
-    return {"weeks": weeks}
+    recorded = await record_day_facts(db, now)
+    weeks = []
+    for b in baselines:
+        week_iso = b.week_start.isoformat()
+        for attempt in (1, 2):
+            try:
+                async with db.begin_nested():
+                    weeks.append(await extract_week(db, b, now))
+                break
+            except IntegrityError:
+                # 同時に流れた抜き出しが先に見込みを作った: その週だけ戻し、もう一度 (今度は見直し)。
+                if attempt == 2:
+                    weeks.append({"week_start": week_iso, "error": "conflict"})
+                else:
+                    await db.refresh(b)
+    return {"weeks": weeks, "day_status_recorded": recorded}
 
 
 # ---------------------------------------------------------------------------
@@ -636,15 +753,15 @@ async def serialize(db: AsyncSession, cands: list[CancelCandidate]) -> list[dict
 
 
 async def undecided_count(db: AsyncSession, first: date, last: date) -> int:
-    rows = await db.scalars(
-        select(CancelCandidate.id).where(
+    n = await db.scalar(
+        select(func.count()).where(
             CancelCandidate.status == STATUS_OPEN,
             CancelCandidate.decision.is_(None),
             CancelCandidate.visit_date >= first,
             CancelCandidate.visit_date <= last,
         )
     )
-    return len(rows.all())
+    return int(n or 0)
 
 
 async def list_candidates(db: AsyncSession, month: str, *, only_undecided: bool) -> dict[str, Any]:
@@ -717,8 +834,9 @@ async def decide(
     cand.decision = decision
     if note is not _UNSET:
         cand.note = note
-    cand.decided_by_user_id = user_id
-    cand.decided_at = now
+    # 判定を外したら、誰が・いつも外す (履歴の行は残る)。
+    cand.decided_by_user_id = user_id if decision is not None else None
+    cand.decided_at = now if decision is not None else None
     db.add(history)
     await db.flush()
 
@@ -739,53 +857,63 @@ def _rate(n: int, d: int) -> float | None:
     return round(n / d, 4) if d else None
 
 
-async def _month_data(
-    db: AsyncSession, month: str
-) -> tuple[
-    list[date],
-    list[WeekBaselineVisit],
-    set[uuid.UUID],
-    list[CancelCandidate],
-    dict[uuid.UUID, list[CancelCandidateStaff]],
-]:
+@dataclass
+class _MonthData:
+    weeks_covered: list[date]
+    weeks_pending: list[date]
+    rows: list[WeekBaselineVisit]
+    cands: list[CancelCandidate]
+    staff: dict[uuid.UUID, list[CancelCandidateStaff]]
+
+
+async def _month_data(db: AsyncSession, month: str, now: datetime) -> _MonthData:
+    """率に数える週 (終わって抜き出した週) の元の予定と、開いている見込み."""
     first, last = month_bounds(month)
-    weeks = list(
-        (
-            await db.scalars(
-                select(WeekBaseline.week_start)
-                .where(
-                    WeekBaseline.week_start <= last,
-                    WeekBaseline.week_start >= first - timedelta(days=6),
-                )
-                .order_by(WeekBaseline.week_start)
+    today = today_jst(now)
+    heads = (
+        await db.execute(
+            select(WeekBaseline.id, WeekBaseline.week_start, WeekBaseline.candidates_extracted_at)
+            .where(
+                WeekBaseline.week_start <= last,
+                WeekBaseline.week_start >= first - timedelta(days=6),
             )
-        ).all()
-    )
-    rows = list(
-        (
-            await db.scalars(
-                select(WeekBaselineVisit).where(
-                    WeekBaselineVisit.visit_date >= first, WeekBaselineVisit.visit_date <= last
+            .order_by(WeekBaseline.week_start)
+        )
+    ).all()
+    counted = {
+        bid: ws
+        for bid, ws, extracted in heads
+        if extracted is not None and ws + timedelta(days=7) <= today
+    }
+    pending = [ws for bid, ws, _ in heads if bid not in counted]
+    rows: list[WeekBaselineVisit] = []
+    cands: list[CancelCandidate] = []
+    if counted:
+        rows = list(
+            (
+                await db.scalars(
+                    select(WeekBaselineVisit).where(
+                        WeekBaselineVisit.baseline_id.in_(list(counted)),
+                        WeekBaselineVisit.visit_date >= first,
+                        WeekBaselineVisit.visit_date <= last,
+                    )
                 )
-            )
-        ).all()
-    )
-    trainees = await _trainee_ids(
-        db, {sid for r in rows for sid in (r.primary_staff_id, r.secondary_staff_id) if sid}
-    )
-    cands = list(
-        (
-            await db.scalars(
-                select(CancelCandidate).where(
-                    CancelCandidate.status == STATUS_OPEN,
-                    CancelCandidate.visit_date >= first,
-                    CancelCandidate.visit_date <= last,
+            ).all()
+        )
+        cands = list(
+            (
+                await db.scalars(
+                    select(CancelCandidate).where(
+                        CancelCandidate.status == STATUS_OPEN,
+                        CancelCandidate.week_start.in_(list(counted.values())),
+                        CancelCandidate.visit_date >= first,
+                        CancelCandidate.visit_date <= last,
+                    )
                 )
-            )
-        ).all()
-    )
+            ).all()
+        )
     staff = await _staff_rows(db, [c.id for c in cands])
-    return weeks, rows, trainees, cands, staff
+    return _MonthData(sorted(counted.values()), pending, rows, cands, staff)
 
 
 def _count_cancel(t: _Tally, decision: str | None) -> None:
@@ -797,23 +925,20 @@ def _count_cancel(t: _Tally, decision: str | None) -> None:
         t.undecided += 1
 
 
-async def cancel_rates(db: AsyncSession, month: str) -> dict[str, Any]:
+async def cancel_rates(db: AsyncSession, month: str, now: datetime | None = None) -> dict[str, Any]:
     first, last = month_bounds(month)
-    weeks, rows, trainees, cands, staff = await _month_data(db, month)
+    md = await _month_data(db, month, now or datetime.now(UTC))
     tally: dict[uuid.UUID, _Tally] = defaultdict(_Tally)
     fallback_names: dict[uuid.UUID, str] = {}
-    for r in rows:
-        for sid, name in (
-            (r.primary_staff_id, r.primary_staff_name),
-            (r.secondary_staff_id, r.secondary_staff_name),
-        ):
-            if sid is None or sid in trainees:
+    for r in md.rows:
+        for _role, sid, name in _baseline_staff(r):
+            if sid is None:
                 continue
             tally[sid].baseline_visits += 1
             if name:
                 fallback_names.setdefault(sid, name)
-    for c in cands:
-        for s in staff.get(c.id, []):
+    for c in md.cands:
+        for s in md.staff.get(c.id, []):
             if s.staff_id is None or not s.counted:
                 continue
             _count_cancel(tally[s.staff_id], c.decision)
@@ -846,31 +971,31 @@ async def cancel_rates(db: AsyncSession, month: str) -> dict[str, Any]:
     return {
         "month": month,
         "undecided_count": await undecided_count(db, first, last),
-        "weeks_covered": [w.isoformat() for w in weeks],
+        "weeks_covered": [w.isoformat() for w in md.weeks_covered],
+        "weeks_pending": [w.isoformat() for w in md.weeks_pending],
         "staff": items,
     }
 
 
 async def staff_cancel_detail(
-    db: AsyncSession, staff_id: uuid.UUID, month: str
+    db: AsyncSession, staff_id: uuid.UUID, month: str, now: datetime | None = None
 ) -> dict[str, Any] | None:
     """職員 1 人の患者様ごとの内訳. 職員が無ければ None."""
     staff_row = await db.get(Staff, staff_id)
     if staff_row is None:
         return None
-    _weeks, rows, trainees, cands, staff = await _month_data(db, month)
+    md = await _month_data(db, month, now or datetime.now(UTC))
     tally: dict[str, _Tally] = defaultdict(_Tally)
     pid_of: dict[str, uuid.UUID | None] = {}
     pname_of: dict[str, str | None] = {}
-    if staff_id not in trainees:
-        for r in rows:
-            if staff_id not in (r.primary_staff_id, r.secondary_staff_id):
-                continue
-            key = _patient_key(r.patient_id, r.patient_name, str(r.id))
-            tally[key].baseline_visits += 1
-            pid_of[key], pname_of[key] = r.patient_id, r.patient_name
-    for c in cands:
-        if not any(s.staff_id == staff_id and s.counted for s in staff.get(c.id, [])):
+    for r in md.rows:
+        if not any(sid == staff_id for _role, sid, _name in _baseline_staff(r)):
+            continue
+        key = _patient_key(r.patient_id, r.patient_name, str(r.id))
+        tally[key].baseline_visits += 1
+        pid_of[key], pname_of[key] = r.patient_id, r.patient_name
+    for c in md.cands:
+        if not any(s.staff_id == staff_id and s.counted for s in md.staff.get(c.id, [])):
             continue
         key = _patient_key(c.patient_id, c.patient_name, str(c.baseline_visit_id))
         _count_cancel(tally[key], c.decision)

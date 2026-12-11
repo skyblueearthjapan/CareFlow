@@ -48,6 +48,7 @@ Body: `{"decision": "patient|office|not_cancel|null", "note": "string|null", "co
   "month": "2026-12",
   "undecided_count": 3,
   "weeks_covered": ["2026-12-14"],
+  "weeks_pending": ["2026-12-21"],
   "staff": [
     {
       "staff_id": "uuid", "name": "…",
@@ -59,7 +60,8 @@ Body: `{"decision": "patient|office|not_cancel|null", "note": "string|null", "co
   ]
 }
 ```
-- Denominator: baseline visits in that month where the staff is primary or secondary (trainee companions excluded), only weeks that have a baseline (`weeks_covered`).
+- Denominator: baseline visits in that month where the staff is primary or secondary (trainees excluded), only baseline weeks that have ended (JST) **and** been extracted (`weeks_covered`).
+- `weeks_pending` (additive, 2026-12-11 review): baseline weeks overlapping the month that are not counted yet (week not ended, or not extracted yet). Frontends can show「まだ数えていない週」.
 - Numerator: candidates with decision patient/office where that staff is `counted`.
 - Rates are null when baseline_visits is 0. Sorted by rate_total desc, then name.
 
@@ -95,9 +97,24 @@ The shapes above are implemented exactly. Additions and clarifications (no field
   candidate). Staff rows without an id (name-only CSV rows) are not listed. Rates are rounded to 4 decimals.
 - `cancel-rates/{staff_id}`: 404 when the staff id is unknown. Ties on `total_cancels` are ordered by
   `baseline_visits` desc, then name.
-- `weeks_covered` = baseline weeks (`week_start`) overlapping the month.
+- `weeks_covered` = baseline weeks (`week_start`) overlapping the month that have ended (JST) and been
+  extracted (`week_baselines.candidates_extracted_at` set). Only these weeks feed the denominator and the
+  numerator. Other overlapping baseline weeks are listed in `weeks_pending`. A month-crossing week
+  (e.g. 2026-11-30) appears in both months; its visits are split by `visit_date`.
+- Trainee rule: each baseline row records whether its primary/secondary was a trainee
+  (`primary_is_trainee` / `secondary_is_trainee`, written once by the daily cron for that day or by the first
+  extraction). Candidate `staff` and the rate denominator both use that recorded value, so they always agree.
+- `hospital_or_pause`: uses the patient status recorded for that day (`week_baseline_visits.patient_status_on_day`,
+  written by the daily cron for yesterday and today; a later paused status replaces an earlier active one).
+  Rows without it fall back to the current status + `status_changed_at`; when `status_changed_at` is null the
+  flag is not set (unknown).
+- `PUT` with `decision: null` also clears `decided_by_name` / `decided_at` (the history row is kept).
 - `decided_at` is returned in JST (`+09:00`).
 - Extraction run response: `{"weeks": [{"week_start", "baseline_visits", "candidates" (open), "transfers",
-  "resolved" (actual found), "created" (new rows this run), "decided" (open and already decided)}]}`.
+  "resolved" (actual found), "created" (new rows this run), "decided" (open and already decided)}],
+  "day_status_recorded": 12}`. `day_status_recorded` (additive) = baseline rows of yesterday/today (JST) whose
+  day status was written this run. When a week conflicts with a concurrent run twice, that week's entry is
+  `{"week_start", "error": "conflict"}` (additive; the run does not fail, the next run fixes it).
+  Auto-resolve only applies to candidates whose decision is still null at write time.
   With `week_start`: 422 when not a Monday, the week has not ended (JST), or no baseline exists for it.
   Without: every baseline week that has ended and starts within 6 weeks before the current week.
