@@ -19,6 +19,16 @@ vi.mock('@/lib/queries/dashboard', () => ({
   useStaffPerformance: (...a: unknown[]) => useStaffPerformance(...a),
 }));
 
+// キャンセル見込み・キャンセル率 (管理者だけ)
+const useCancelCandidates = vi.fn();
+const useCancelRates = vi.fn();
+vi.mock('@/lib/queries/cancelRate', () => ({
+  useCancelCandidates: (...a: unknown[]) => useCancelCandidates(...a),
+  useCancelRates: (...a: unknown[]) => useCancelRates(...a),
+  useCancelRateDetail: () => ({ data: undefined, isError: false }),
+  useDecideCancelCandidate: () => ({ mutate: vi.fn(), isPending: false, isError: false }),
+}));
+
 // 「M月の休み」のカード (休み・勤務表の月の API)
 const useLeaveMonthSummary = vi.fn();
 vi.mock('@/lib/queries/leave', () => ({
@@ -175,6 +185,16 @@ beforeEach(() => {
   });
   useStaffPerformance.mockReset();
   useStaffPerformance.mockReturnValue({ data: PERF, isLoading: false, isError: false });
+  useCancelCandidates.mockReset();
+  useCancelCandidates.mockReturnValue({
+    data: { month: '2026-12', undecided_count: 0, items: [] },
+    isError: false,
+  });
+  useCancelRates.mockReset();
+  useCancelRates.mockReturnValue({
+    data: { month: '2026-12', undecided_count: 0, weeks_covered: [], staff: [] },
+    isError: false,
+  });
   useLeaveMonthSummary.mockReset();
   useLeaveMonthSummary.mockReturnValue({
     data: {
@@ -275,6 +295,14 @@ describe('管理者', () => {
     expect(
       screen.getByRole('button', { name: '佐藤 花子の実績をくわしく見る' }),
     ).toBeInTheDocument();
+  });
+
+  it('キャンセル見込みと職員ごとのキャンセル率を出す', () => {
+    asRole('admin');
+    render(<DashboardPage />);
+    expect(screen.getByTestId('cancel-candidates')).toBeInTheDocument();
+    expect(screen.getByTestId('cancel-rates')).toBeInTheDocument();
+    expect(String(useCancelRates.mock.calls.at(-1)?.[0])).toMatch(/^\d{4}-\d{2}$/);
   });
 
   it('チームの実績の時間は「全員の QR 記録の平均」と書く', () => {
@@ -435,5 +463,10 @@ describe('staff ロール', () => {
     expect(screen.queryByTestId('perf-staff-card')).not.toBeInTheDocument();
     expect(screen.queryByTestId('perf-caveats')).not.toBeInTheDocument();
     expect(screen.queryByText('QR で時間が取れた訪問')).not.toBeInTheDocument();
+    // キャンセル見込み・率は管理者だけ (呼ばない・出さない)。
+    expect(useCancelCandidates).not.toHaveBeenCalled();
+    expect(useCancelRates).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('cancel-candidates')).not.toBeInTheDocument();
+    expect(screen.queryByText('キャンセル見込み')).not.toBeInTheDocument();
   });
 });

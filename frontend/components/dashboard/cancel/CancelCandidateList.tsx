@@ -1,0 +1,243 @@
+/**
+ * キャンセル見込みの一覧 (管理者だけ)。1 行ずつ、人が「患者様の都合／事業所の都合／
+ * キャンセルではない」を選ぶ。2 名訪問は数える職員を選べる (初めは 2 人とも)。
+ *
+ * 設計: docs/plans/staff-cancel-rate-design-2026-12-10.md §4。
+ */
+'use client';
+
+import * as React from 'react';
+
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Skeleton } from '@/components/ui/skeleton';
+import { fmtClock, fmtDateTimeShort, fmtDayJp } from '@/lib/leave-sheet';
+import { useCancelCandidates, useDecideCancelCandidate } from '@/lib/queries/cancelRate';
+import type { CancelCandidate, CancelDecision } from '@/lib/schemas/cancelRate';
+import { cn } from '@/lib/utils';
+
+export const CANCEL_FLAG_LABEL: Record<string, string> = {
+  hospital_or_pause: '入院・休止の見込み',
+  two_staff: '2 名訪問・確かめる',
+  ambiguous_pairing: '組み合わせを確かめる',
+};
+
+export const CANCEL_STATE_LABEL: Record<CancelCandidate['state'], string> = {
+  provisional: '仮（QR で見た）',
+  confirmed: '確定（カイポケの実績で確かめた）',
+};
+
+const DECISION_CHOICES: { key: CancelDecision | null; label: string }[] = [
+  { key: 'patient', label: 'キャンセル（患者様の都合）' },
+  { key: 'office', label: 'キャンセル（事業所の都合）' },
+  { key: 'not_cancel', label: 'キャンセルではない' },
+  { key: null, label: '未判定に戻す' },
+];
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : '不明なエラー';
+}
+
+function CandidateRow({ item }: { item: CancelCandidate }) {
+  const decide = useDecideCancelCandidate();
+  const isTwoStaff = item.flags.includes('two_staff');
+  const [note, setNote] = React.useState(item.note ?? '');
+  React.useEffect(() => setNote(item.note ?? ''), [item.note]);
+  const savedNote = item.note ?? '';
+
+  const countedIds = item.staff.filter((s) => s.counted && s.staff_id).map((s) => s.staff_id!);
+
+  function save(next: {
+    decision?: CancelDecision | null;
+    note?: string;
+    countedStaffIds?: string[];
+  }) {
+    const text = (next.note ?? note).trim();
+    decide.mutate({
+      id: item.id,
+      body: {
+        decision: next.decision !== undefined ? next.decision : item.decision,
+        note: text === '' ? null : text,
+        ...(isTwoStaff ? { counted_staff_ids: next.countedStaffIds ?? countedIds } : {}),
+      },
+    });
+  }
+
+  function toggleStaff(staffId: string, checked: boolean) {
+    const ids = checked
+      ? [...countedIds.filter((id) => id !== staffId), staffId]
+      : countedIds.filter((id) => id !== staffId);
+    save({ countedStaffIds: ids });
+  }
+
+  const flags = item.flags.filter((f) => CANCEL_FLAG_LABEL[f]);
+
+  return (
+    <li
+      className="space-y-2 border-b border-border-default px-4 py-3 last:border-b-0"
+      data-testid="cancel-candidate-row"
+    >
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-text-primary">
+        <span className="font-bold tnum">{fmtDayJp(item.visit_date)}</span>
+        <span className="tnum text-text-secondary">
+          {fmtClock(item.start_time)}〜{fmtClock(item.end_time)}
+        </span>
+        <span className="font-bold">{item.patient.name} 様</span>
+        {!isTwoStaff && (
+          <span className="text-text-secondary">
+            元の予定：{item.staff.map((s) => s.name).join('・') || '担当なし'}
+          </span>
+        )}
+        {flags.map((f) => (
+          <Badge key={f} variant="warning">
+            {CANCEL_FLAG_LABEL[f]}
+          </Badge>
+        ))}
+        <Badge variant={item.state === 'confirmed' ? 'info' : 'secondary'}>
+          {CANCEL_STATE_LABEL[item.state]}
+        </Badge>
+      </div>
+
+      {isTwoStaff && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+          <span className="text-text-secondary">元の予定（数える職員にチェック）：</span>
+          {item.staff.map((s, i) => (
+            <label key={s.staff_id ?? `${s.name}-${i}`} className="flex items-center gap-1.5">
+              <Checkbox
+                aria-label={`${s.name}を数える`}
+                checked={s.counted}
+                disabled={!s.staff_id || decide.isPending}
+                onCheckedChange={(v) => s.staff_id && toggleStaff(s.staff_id, v === true)}
+              />
+              {s.name}
+            </label>
+          ))}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <div role="group" aria-label="判定" className="flex flex-wrap gap-1.5">
+          {DECISION_CHOICES.map((c) => {
+            const active = item.decision === c.key;
+            return (
+              <Button
+                key={c.key ?? 'undecided'}
+                type="button"
+                size="sm"
+                variant={active ? 'default' : 'outline'}
+                aria-pressed={active}
+                disabled={decide.isPending || (c.key === null && item.decision === null)}
+                onClick={() => save({ decision: c.key })}
+              >
+                {c.key === null && item.decision === null ? '未判定' : c.label}
+              </Button>
+            );
+          })}
+        </div>
+        <form
+          className="flex flex-1 items-center gap-1.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save({ note });
+          }}
+        >
+          <input
+            type="text"
+            aria-label="メモ"
+            placeholder="メモ（任意・一言）"
+            maxLength={200}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            className="min-w-[12rem] flex-1 rounded-md border border-border-default bg-bg-base px-2 py-1 text-sm"
+          />
+          {note.trim() !== savedNote.trim() && (
+            <Button type="submit" size="sm" variant="outline" disabled={decide.isPending}>
+              メモを保存
+            </Button>
+          )}
+        </form>
+      </div>
+
+      {item.decided_at && (
+        <p className="text-xs text-text-muted">
+          {item.decided_by_name ?? '（名前なし）'}さんが {fmtDateTimeShort(item.decided_at)}{' '}
+          に選びました。
+        </p>
+      )}
+      {decide.isError && (
+        <p className="text-xs text-error" role="alert">
+          保存できませんでした：{errorText(decide.error)}
+        </p>
+      )}
+    </li>
+  );
+}
+
+export function CancelCandidateList({ month }: { month: string }) {
+  const [onlyUndecided, setOnlyUndecided] = React.useState(false);
+  const query = useCancelCandidates(month, onlyUndecided);
+  const data = query.data;
+
+  return (
+    <Card className="overflow-hidden" data-testid="cancel-candidates">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-default px-4 py-3">
+        <div className="flex items-baseline gap-3">
+          <h2 className="font-serif text-lg font-bold text-text-primary">キャンセル見込み</h2>
+          {data && (
+            <span
+              className={cn(
+                'text-sm tnum',
+                data.undecided_count > 0 ? 'font-bold text-warning-strong' : 'text-text-muted',
+              )}
+              data-testid="cancel-undecided-count"
+            >
+              未判定 {data.undecided_count} 件
+            </span>
+          )}
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant={onlyUndecided ? 'default' : 'outline'}
+          aria-pressed={onlyUndecided}
+          onClick={() => setOnlyUndecided((v) => !v)}
+        >
+          未判定だけ
+        </Button>
+      </div>
+      <p className="px-4 pt-2 text-xs text-text-muted">
+        元の予定（週のお知らせを最初に送ったときの予定）にあって、行った記録が見つからない訪問です。
+        どれに当たるかを選んでください。いつでも選び直せます。
+      </p>
+
+      {query.isError ? (
+        <div className="p-4">
+          <Alert variant="destructive">
+            <AlertTitle>キャンセル見込みを読み込めませんでした</AlertTitle>
+            <AlertDescription>{errorText(query.error)}</AlertDescription>
+          </Alert>
+        </div>
+      ) : !data ? (
+        <div className="space-y-2 p-4">
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-16 w-full" />
+        </div>
+      ) : data.items.length === 0 ? (
+        <p className="px-4 py-6 text-center text-sm text-text-muted">
+          {onlyUndecided
+            ? '未判定のキャンセル見込みはありません。'
+            : 'この月のキャンセル見込みはありません。'}
+        </p>
+      ) : (
+        <ul>
+          {data.items.map((it) => (
+            <CandidateRow key={it.id} item={it} />
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}

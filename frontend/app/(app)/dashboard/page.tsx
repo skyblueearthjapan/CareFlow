@@ -6,6 +6,7 @@ import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { RakusukeTitle } from '@/components/brand/Rakusuke';
+import { CancelSection } from '@/components/dashboard/cancel/CancelSection';
 import { EmptyState } from '@/components/dashboard/EmptyState';
 import { KpiCard } from '@/components/dashboard/KpiCard';
 import { TrendChart } from '@/components/dashboard/TrendChart';
@@ -113,6 +114,7 @@ export default function DashboardPage() {
         <StaffPerformanceSection
           opsSummary={<OpsSummary kpi={kpi.data} isLoading={kpiLoading} />}
         />
+        <CancelSection />
       </section>
     );
   }

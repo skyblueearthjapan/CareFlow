@@ -1,0 +1,415 @@
+/**
+ * キャンセル見込みと職員ごとのキャンセル率 — 本物の QueryClient と fetch のまねで確かめる。
+ *
+ * 設計: docs/plans/staff-cancel-rate-design-2026-12-10.md §4・§5。データは作り物。
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+
+vi.mock('next-auth/react', () => ({
+  useSession: () => ({
+    data: { accessToken: 'token', refreshToken: null, user: { role: 'admin' } },
+    status: 'authenticated',
+  }),
+  signOut: vi.fn(),
+}));
+
+import {
+  cancelCandidatesResponseSchema,
+  cancelRateDetailSchema,
+  cancelRatesResponseSchema,
+  type CancelCandidate,
+} from '@/lib/schemas/cancelRate';
+
+import { CancelSection } from '../CancelSection';
+import { fmtCountRate } from '../CancelRatesTable';
+
+// API の約束の例 (そのまま)
+const CONTRACT_CANDIDATES = {
+  month: '2026-12',
+  undecided_count: 3,
+  items: [
+    {
+      id: 'uuid',
+      week_start: '2026-12-14',
+      visit_date: '2026-12-16',
+      start_time: '10:00',
+      end_time: '11:00',
+      patient: { id: 'uuid', name: '姓 名' },
+      staff: [{ staff_id: 'uuid', name: '…', role: 'primary', counted: true }],
+      flags: ['hospital_or_pause', 'two_staff', 'ambiguous_pairing'],
+      state: 'provisional',
+      decision: null,
+      note: null,
+      decided_by_name: null,
+      decided_at: null,
+    },
+  ],
+};
+const CONTRACT_RATES = {
+  month: '2026-12',
+  undecided_count: 3,
+  weeks_covered: ['2026-12-14'],
+  staff: [
+    {
+      staff_id: 'uuid',
+      name: '…',
+      baseline_visits: 40,
+      patient_cancels: 2,
+      office_cancels: 1,
+      total_cancels: 3,
+      rate_patient: 0.05,
+      rate_office: 0.025,
+      rate_total: 0.075,
+      undecided: 1,
+    },
+  ],
+};
+const CONTRACT_DETAIL = {
+  staff_id: 'uuid',
+  name: '…',
+  month: '2026-12',
+  patients: [
+    {
+      patient_id: null,
+      name: '…',
+      baseline_visits: 4,
+      patient_cancels: 1,
+      office_cancels: 0,
+      total_cancels: 1,
+    },
+  ],
+};
+
+const ONE: CancelCandidate = {
+  id: 'c-1',
+  week_start: '2026-12-14',
+  visit_date: '2026-12-16',
+  start_time: '10:00',
+  end_time: '11:00',
+  patient: { id: 'p-1', name: '山田 一郎' },
+  staff: [{ staff_id: 's-1', name: '佐藤 花子', role: 'primary', counted: true }],
+  flags: ['hospital_or_pause'],
+  state: 'provisional',
+  decision: null,
+  note: null,
+  decided_by_name: null,
+  decided_at: null,
+};
+const TWO: CancelCandidate = {
+  ...ONE,
+  id: 'c-2',
+  visit_date: '2026-12-17',
+  start_time: '14:00',
+  end_time: '15:00',
+  patient: { id: 'p-2', name: '田中 二郎' },
+  staff: [
+    { staff_id: 's-1', name: '佐藤 花子', role: 'primary', counted: true },
+    { staff_id: 's-2', name: '鈴木 次郎', role: 'secondary', counted: true },
+  ],
+  flags: ['two_staff'],
+  state: 'confirmed',
+  decision: 'patient',
+  note: '入院のため',
+  decided_by_name: '事務 太郎',
+  decided_at: '2026-12-18T09:05:00+09:00',
+};
+const RATES = {
+  month: '2026-12',
+  undecided_count: 1,
+  weeks_covered: ['2026-12-21', '2026-12-14'],
+  staff: [
+    {
+      staff_id: 's-1',
+      name: '佐藤 花子',
+      baseline_visits: 40,
+      patient_cancels: 2,
+      office_cancels: 0,
+      total_cancels: 2,
+      rate_patient: 0.05,
+      rate_office: 0,
+      rate_total: 0.05,
+      undecided: 1,
+    },
+    {
+      staff_id: 's-2',
+      name: '鈴木 次郎',
+      baseline_visits: 0,
+      patient_cancels: 0,
+      office_cancels: 0,
+      total_cancels: 0,
+      rate_patient: null,
+      rate_office: null,
+      rate_total: null,
+      undecided: 0,
+    },
+  ],
+};
+
+const fetchMock = vi.fn();
+let candidates: CancelCandidate[];
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-20T03:00:00Z'));
+  candidates = [ONE, TWO];
+  fetchMock.mockReset();
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    const u = new URL(String(url), 'http://x');
+    if (init?.method === 'PUT') {
+      const id = u.pathname.split('/').pop()!;
+      const body = JSON.parse(String(init.body)) as {
+        decision: CancelCandidate['decision'];
+        note: string | null;
+        counted_staff_ids?: string[];
+      };
+      const base = candidates.find((c) => c.id === id)!;
+      const updated: CancelCandidate = {
+        ...base,
+        decision: body.decision,
+        note: body.note,
+        staff: body.counted_staff_ids
+          ? base.staff.map((s) => ({
+              ...s,
+              counted: body.counted_staff_ids!.includes(s.staff_id ?? ''),
+            }))
+          : base.staff,
+        decided_by_name: '管理 一子',
+        decided_at: '2026-12-20T12:00:00+09:00',
+      };
+      candidates = candidates.map((c) => (c.id === id ? updated : c));
+      return json(updated);
+    }
+    if (u.pathname.endsWith('/cancel-candidates')) {
+      const only = u.searchParams.get('only_undecided') === 'true';
+      const items = only ? candidates.filter((c) => c.decision == null) : candidates;
+      return json({
+        month: u.searchParams.get('month'),
+        undecided_count: candidates.filter((c) => c.decision == null).length,
+        items,
+      });
+    }
+    if (u.pathname.endsWith('/cancel-rates')) return json(RATES);
+    if (u.pathname.includes('/cancel-rates/s-1')) {
+      return json({
+        staff_id: 's-1',
+        name: '佐藤 花子',
+        month: '2026-12',
+        patients: [
+          {
+            patient_id: 'p-1',
+            name: '山田 一郎',
+            baseline_visits: 4,
+            patient_cancels: 2,
+            office_cancels: 0,
+            total_cancels: 2,
+          },
+        ],
+      });
+    }
+    return json({ detail: 'not found' }, 404);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+function renderSection() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={qc}>
+      <CancelSection />
+    </QueryClientProvider>,
+  );
+}
+
+function putCalls() {
+  return fetchMock.mock.calls
+    .filter(([, init]) => (init as RequestInit | undefined)?.method === 'PUT')
+    .map(([url, init]) => ({
+      url: String(url),
+      body: JSON.parse(String((init as RequestInit).body)) as Record<string, unknown>,
+    }));
+}
+
+describe('スキーマ', () => {
+  it('API の約束の例を読める', () => {
+    expect(cancelCandidatesResponseSchema.parse(CONTRACT_CANDIDATES).items[0]?.state).toBe(
+      'provisional',
+    );
+    expect(cancelRatesResponseSchema.parse(CONTRACT_RATES).staff[0]?.rate_total).toBe(0.075);
+    expect(cancelRateDetailSchema.parse(CONTRACT_DETAIL).patients).toHaveLength(1);
+    // 率が null (元の予定が 0 件) でも読める
+    expect(cancelRatesResponseSchema.parse(RATES).staff[1]?.rate_total).toBeNull();
+  });
+
+  it('知らない判定は読まない', () => {
+    const bad = {
+      ...CONTRACT_CANDIDATES,
+      items: [{ ...CONTRACT_CANDIDATES.items[0], decision: 'staff' }],
+    };
+    expect(() => cancelCandidatesResponseSchema.parse(bad)).toThrow();
+  });
+});
+
+describe('キャンセル見込み', () => {
+  it('行に日・時刻・患者様・職員・印・仮／確定を出し、今月を読む', async () => {
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    expect(rows).toHaveLength(2);
+    expect(screen.getByTestId('cancel-month')).toHaveTextContent('2026年12月');
+    expect(screen.getByTestId('cancel-undecided-count')).toHaveTextContent('未判定 1 件');
+
+    const first = within(rows[0]!);
+    expect(first.getByText('12/16（水）')).toBeInTheDocument();
+    expect(first.getByText('10:00〜11:00')).toBeInTheDocument();
+    expect(first.getByText('山田 一郎 様')).toBeInTheDocument();
+    expect(first.getByText('元の予定：佐藤 花子')).toBeInTheDocument();
+    expect(first.getByText('入院・休止の見込み')).toBeInTheDocument();
+    expect(first.getByText('仮（QR で見た）')).toBeInTheDocument();
+    expect(first.getByRole('button', { name: '未判定' })).toHaveAttribute('aria-pressed', 'true');
+
+    const second = within(rows[1]!);
+    expect(second.getByText('2 名訪問・確かめる')).toBeInTheDocument();
+    expect(second.getByText('確定（カイポケの実績で確かめた）')).toBeInTheDocument();
+    expect(second.getByRole('button', { name: 'キャンセル（患者様の都合）' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(second.getByText(/事務 太郎さんが 12\/18 9:05/)).toBeInTheDocument();
+    expect(second.getByLabelText('メモ')).toHaveValue('入院のため');
+
+    const url = new URL(String(fetchMock.mock.calls[0]?.[0]), 'http://x');
+    expect(url.searchParams.get('month')).toBe('2026-12');
+    expect(url.searchParams.get('only_undecided')).toBe('false');
+  });
+
+  it('判定を選ぶと PUT で送り、選んだ人を出す', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    await user.type(within(rows[0]!).getByLabelText('メモ'), ' 家族から電話 ');
+    await user.click(within(rows[0]!).getByRole('button', { name: 'キャンセル（事業所の都合）' }));
+
+    await waitFor(() => expect(putCalls()).toHaveLength(1));
+    expect(putCalls()[0]).toEqual({
+      url: expect.stringMatching(/\/api\/v1\/dashboard\/cancel-candidates\/c-1$/),
+      body: { decision: 'office', note: '家族から電話' },
+    });
+    await waitFor(() =>
+      expect(
+        within(screen.getAllByTestId('cancel-candidate-row')[0]!).getByRole('button', {
+          name: 'キャンセル（事業所の都合）',
+        }),
+      ).toHaveAttribute('aria-pressed', 'true'),
+    );
+    expect(screen.getByText(/管理 一子さんが 12\/20 12:00/)).toBeInTheDocument();
+  });
+
+  it('未判定に戻すと decision: null を送る', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    await user.click(within(rows[1]!).getByRole('button', { name: '未判定に戻す' }));
+    await waitFor(() => expect(putCalls()).toHaveLength(1));
+    expect(putCalls()[0]?.body).toEqual({
+      decision: null,
+      note: '入院のため',
+      counted_staff_ids: ['s-1', 's-2'],
+    });
+  });
+
+  it('2 名訪問はチェックを外した職員を数えない (counted_staff_ids)', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    const two = within(rows[1]!);
+    expect(two.getByRole('checkbox', { name: '佐藤 花子を数える' })).toBeChecked();
+    await user.click(two.getByRole('checkbox', { name: '鈴木 次郎を数える' }));
+    await waitFor(() => expect(putCalls()).toHaveLength(1));
+    expect(putCalls()[0]?.body).toEqual({
+      decision: 'patient',
+      note: '入院のため',
+      counted_staff_ids: ['s-1'],
+    });
+    await waitFor(() =>
+      expect(
+        within(screen.getAllByTestId('cancel-candidate-row')[1]!).getByRole('checkbox', {
+          name: '鈴木 次郎を数える',
+        }),
+      ).not.toBeChecked(),
+    );
+  });
+
+  it('保存できないときは行に知らせる', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    fetchMock.mockImplementationOnce(async () => json({ detail: 'bad' }, 422));
+    await user.click(within(rows[0]!).getByRole('button', { name: 'キャンセルではない' }));
+    expect(await within(rows[0]!).findByRole('alert')).toHaveTextContent('保存できませんでした');
+  });
+
+  it('「未判定だけ」で only_undecided=true を読む', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    await screen.findAllByTestId('cancel-candidate-row');
+    await user.click(screen.getByRole('button', { name: '未判定だけ' }));
+    await waitFor(() => expect(screen.getAllByTestId('cancel-candidate-row')).toHaveLength(1));
+    const last = fetchMock.mock.calls
+      .map(([u]) => new URL(String(u), 'http://x'))
+      .filter((u) => u.pathname.endsWith('/cancel-candidates'))
+      .at(-1)!;
+    expect(last.searchParams.get('only_undecided')).toBe('true');
+  });
+
+  it('前の月へ移れ、今月より先へは進めない', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    await screen.findAllByTestId('cancel-candidate-row');
+    expect(screen.getByRole('button', { name: '次の月' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: '前の月' }));
+    expect(screen.getByTestId('cancel-month')).toHaveTextContent('2026年11月');
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([u]) => String(u).includes('cancel-rates?month=2026-11')),
+      ).toBe(true),
+    );
+  });
+});
+
+describe('職員ごとのキャンセル率', () => {
+  it('件数と率を並べ、率が無いときは「—」、未判定と数えた週を出す', async () => {
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-rate-row');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent('佐藤 花子40 件2 件（5.0%）0 件（0.0%）2 件（5.0%）1 件');
+    expect(rows[1]).toHaveTextContent('鈴木 次郎0 件0 件（—）0 件（—）0 件（—）—');
+    expect(screen.getByTestId('cancel-rates-note')).toHaveTextContent(
+      '未判定 1 件・12/14 の週から数えています',
+    );
+    expect(fmtCountRate(3, 0.075)).toBe('3 件（7.5%）');
+  });
+
+  it('職員を押すと患者様ごとの内訳を開く', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-rate-row');
+    await user.click(within(rows[0]!).getByRole('button', { name: '佐藤 花子' }));
+    expect(await screen.findByText('佐藤 花子さんの患者様ごとの内訳')).toBeInTheDocument();
+    const table = await screen.findByTestId('cancel-rate-detail');
+    expect(table).toHaveTextContent('山田 一郎 様4 件2 件0 件2 件');
+    expect(
+      fetchMock.mock.calls.some(([u]) => String(u).includes('/cancel-rates/s-1?month=2026-12')),
+    ).toBe(true);
+  });
+});
