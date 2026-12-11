@@ -27,7 +27,13 @@ import { useCancelCandidates } from '@/lib/queries/cancelRate';
 import { CancelCandidateList } from './CancelCandidateList';
 
 export function CancelCandidatesButton() {
-  const thisMonth = todayJst().slice(0, 7);
+  // 今月は、窓を開いたときと画面に戻ったときに読み直す (開いたまま月が替わっても今月を合わせる)。
+  const [thisMonth, setThisMonth] = React.useState(() => todayJst().slice(0, 7));
+  React.useEffect(() => {
+    const onFocus = () => setThisMonth(todayJst().slice(0, 7));
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
   const prevMonth = addMonths(thisMonth, -1);
   // 件数だけを見る (未判定だけを読む。窓の「未判定だけ」と同じ読み込みを使い回す)。
   const current = useCancelCandidates(thisMonth, true);
@@ -35,12 +41,19 @@ export function CancelCandidatesButton() {
   const currentCount = current.data?.undecided_count ?? 0;
   const previousCount = previous.data?.undecided_count ?? 0;
   const count = currentCount + previousCount;
+  // 読めなかった月があるときは、件数を「？」で出す (0 件と見分けるため)。
+  const failed = current.isError || previous.isError;
 
   const [open, setOpen] = React.useState(false);
   const [month, setMonth] = React.useState(thisMonth);
 
   function openDialog() {
-    setMonth(currentCount === 0 && previousCount > 0 ? prevMonth : thisMonth);
+    const nowMonth = todayJst().slice(0, 7);
+    setThisMonth(nowMonth);
+    // 前の月で開くのは、今月の件数を読めて 0 件のときだけ。
+    const onlyPrevious =
+      nowMonth === thisMonth && current.isSuccess && currentCount === 0 && previousCount > 0;
+    setMonth(onlyPrevious ? prevMonth : nowMonth);
     setOpen(true);
   }
 
@@ -51,16 +64,23 @@ export function CancelCandidatesButton() {
         variant="outline"
         size="md"
         onClick={openDialog}
-        aria-label={count > 0 ? `キャンセル見込み（未判定 ${count} 件）` : 'キャンセル見込み'}
+        aria-label={
+          failed
+            ? 'キャンセル見込み（件数を読めませんでした）'
+            : count > 0
+              ? `キャンセル見込み（未判定 ${count} 件）`
+              : 'キャンセル見込み'
+        }
+        title={failed ? '件数を読めませんでした' : undefined}
         data-testid="cancel-candidates-button"
       >
         キャンセル見込み
-        {count > 0 && (
+        {(failed || count > 0) && (
           <span
             className="rounded-full bg-warning-bg px-2 text-sm font-bold tnum text-warning-strong"
             data-testid="cancel-candidates-badge"
           >
-            ＋{count}
+            {failed ? '＋?' : `＋${count}`}
           </span>
         )}
       </Button>
@@ -69,7 +89,7 @@ export function CancelCandidatesButton() {
           <DialogHeader>
             <DialogTitle className="font-serif text-xl">キャンセル見込み</DialogTitle>
             <DialogDescription className="text-sm">
-              選んだ結果は、職員のカードのキャンセルの件数と率に入ります。
+              選んだ結果は、職員のカードに出るキャンセルの件数と率に入ります。
             </DialogDescription>
           </DialogHeader>
           <CancelCandidateList

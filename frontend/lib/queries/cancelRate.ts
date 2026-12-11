@@ -34,7 +34,8 @@ const CANCEL_KEY = ['dashboard', 'cancel'] as const;
 function useAuth() {
   const { data: session, status } = useSession();
   return {
-    authenticated: status === 'authenticated',
+    // 管理者だけが読める API なので、ほかのロールでは呼ばない。
+    isAdmin: status === 'authenticated' && session?.user?.role === 'admin',
     accessToken: session?.accessToken ?? null,
     refreshToken: session?.refreshToken ?? null,
   };
@@ -47,10 +48,10 @@ export function useCancelCandidates(
   options: { enabled?: boolean } = {},
 ): UseQueryResult<CancelCandidatesResponse, Error> {
   const { enabled = true } = options;
-  const { authenticated, accessToken, refreshToken } = useAuth();
+  const { isAdmin, accessToken, refreshToken } = useAuth();
   return useQuery<CancelCandidatesResponse, Error>({
     queryKey: [...CANCEL_KEY, 'candidates', { month, onlyUndecided }],
-    enabled: enabled && authenticated && Boolean(month),
+    enabled: enabled && isAdmin && Boolean(month),
     queryFn: async () => {
       const qs = new URLSearchParams({ month, only_undecided: String(onlyUndecided) });
       const raw = await fetcher<unknown>(`${BASE}/cancel-candidates?${qs.toString()}`, {
@@ -100,10 +101,10 @@ export function useCancelRates(
   options: { enabled?: boolean } = {},
 ): UseQueryResult<CancelRatesResponse, Error> {
   const { enabled = true } = options;
-  const { authenticated, accessToken, refreshToken } = useAuth();
+  const { isAdmin, accessToken, refreshToken } = useAuth();
   return useQuery<CancelRatesResponse, Error>({
     queryKey: [...CANCEL_KEY, 'rates', month],
-    enabled: enabled && authenticated && Boolean(month),
+    enabled: enabled && isAdmin && Boolean(month),
     queryFn: async () => {
       const raw = await fetcher<unknown>(
         `${BASE}/cancel-rates?${new URLSearchParams({ month }).toString()}`,
@@ -119,10 +120,10 @@ export function useCancelRateDetail(
   staffId: string | null,
   month: string,
 ): UseQueryResult<CancelRateDetail, Error> {
-  const { authenticated, accessToken, refreshToken } = useAuth();
+  const { isAdmin, accessToken, refreshToken } = useAuth();
   return useQuery<CancelRateDetail, Error>({
     queryKey: [...CANCEL_KEY, 'rate-detail', staffId, month],
-    enabled: authenticated && Boolean(staffId && month),
+    enabled: isAdmin && Boolean(staffId && month),
     queryFn: async () => {
       const raw = await fetcher<unknown>(
         `${BASE}/cancel-rates/${encodeURIComponent(staffId ?? '')}?${new URLSearchParams({ month }).toString()}`,

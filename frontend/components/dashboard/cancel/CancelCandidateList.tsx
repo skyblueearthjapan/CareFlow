@@ -77,6 +77,9 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
   };
   const noneCounted = item.staff.every((s) => !isCounted(s));
 
+  // 最後に送ったメモ (窓を閉じたときに、同じメモを 2 回送らないため)。
+  const sentNote = React.useRef<string | null>(null);
+
   function save(next: SaveInput, base: CancelCandidate = item) {
     if (decide.isPending) {
       setQueued((q) => ({
@@ -87,6 +90,7 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
       return;
     }
     const text = (draft ?? base.note ?? '').trim();
+    sentNote.current = text;
     const counted = next.staff
       ? base.staff
           .filter((s) => s.staff_id && (next.staff![s.staff_id] ?? s.counted))
@@ -134,6 +138,32 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
     // 保存が終わったときと、待ちが増えたときだけ見る (メモ・行はそのときの値を読む)。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [decide.isPending, queued]);
+
+  // 窓を Esc や外のクリックで閉じると、行はフォーカスが外れる前に消える。打ちかけのメモと
+  // 保存中に押して待っている判定・チェックは、消えるときに送る (送り始めた保存は消えた後も続く)。
+  const flushOnUnmount = React.useRef<() => void>(() => {});
+  React.useEffect(() => {
+    flushOnUnmount.current = () => {
+      const noteDirty = draft != null && draft.trim() !== (sentNote.current ?? savedNote).trim();
+      const pendingQueue = queued != null && !decide.isError;
+      if (!noteDirty && !pendingQueue) return;
+      decide.mutate({
+        id: item.id,
+        body: {
+          decision,
+          note: (draft ?? sentNote.current ?? savedNote).trim() || null,
+          ...(queued?.staff
+            ? {
+                counted_staff_ids: item.staff
+                  .filter((s) => s.staff_id && isCounted(s))
+                  .map((s) => s.staff_id!),
+              }
+            : {}),
+        },
+      });
+    };
+  });
+  React.useEffect(() => () => flushOnUnmount.current(), []);
 
   function saveNoteIfChanged() {
     if (noteChanged) save({});

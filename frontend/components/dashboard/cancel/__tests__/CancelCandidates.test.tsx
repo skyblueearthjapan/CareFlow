@@ -467,6 +467,50 @@ describe('キャンセル見込み', () => {
     );
   });
 
+  it('メモを打ったまま Esc で窓を閉じても、メモを 1 回だけ保存する', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    await user.type(within(rows[0]!).getByLabelText('メモ'), '電話あり');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(putCalls()).toHaveLength(1));
+    expect(putCalls()[0]?.body).toEqual({ decision: null, note: '電話あり' });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(putCalls()).toHaveLength(1);
+  });
+
+  it('メモを打ったまま窓の外を押して閉じても、メモを 1 回だけ保存する', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    await user.type(within(rows[1]!).getByLabelText('メモ'), '・退院待ち');
+    fireEvent.pointerDown(document.body);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(putCalls()).toHaveLength(1));
+    expect(putCalls()[0]?.body).toEqual({ decision: 'patient', note: '入院のため・退院待ち' });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(putCalls()).toHaveLength(1);
+  });
+
+  it('メモを保存した後に窓を閉じても、もう一度は送らない', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    await user.type(within(rows[0]!).getByLabelText('メモ'), '電話あり{Enter}');
+    await waitFor(() => expect(putCalls()).toHaveLength(1));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(putCalls()).toHaveLength(1);
+  });
+
   it('ある行でメモを打ち、別の行の判定を押すと、前の行のメモも保存する', async () => {
     const user = userEvent.setup();
     renderSection();
@@ -693,6 +737,46 @@ describe('キャンセル見込みのボタン', () => {
     fireEvent.click(screen.getByTestId('cancel-candidates-button'));
     expect(await screen.findByTestId('cancel-month')).toHaveTextContent('2026年11月');
     expect(screen.getByRole('button', { name: '次の月' })).not.toBeDisabled();
+  });
+  it('件数を読めなかったときは ＋? と出し、前の月で開かない', async () => {
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const u = new URL(String(url), 'http://x');
+      if (u.pathname.endsWith('/cancel-candidates') && u.searchParams.get('month') === '2026-12') {
+        return json({ detail: 'error' }, 500);
+      }
+      return base(url, init);
+    });
+    renderWith(<CancelCandidatesButton />);
+    expect(await screen.findByTestId('cancel-candidates-badge')).toHaveTextContent('＋?');
+    const button = screen.getByTestId('cancel-candidates-button');
+    expect(button).toHaveAttribute('title', '件数を読めませんでした');
+    expect(button).toHaveAccessibleName('キャンセル見込み（件数を読めませんでした）');
+    fireEvent.click(button);
+    expect(await screen.findByTestId('cancel-month')).toHaveTextContent('2026年12月');
+  });
+
+  it('月が替わった後に窓を開くと、新しい今月で開く', async () => {
+    vi.setSystemTime(new Date('2026-11-30T14:00:00Z')); // JST 11/30 23:00
+    renderWith(<CancelCandidatesButton />);
+    await waitFor(() =>
+      expect(candidateCalls().map((u) => u.searchParams.get('month'))).toContain('2026-11'),
+    );
+    vi.setSystemTime(new Date('2026-11-30T15:30:00Z')); // JST 12/1 0:30
+    fireEvent.click(screen.getByTestId('cancel-candidates-button'));
+    expect(await screen.findByTestId('cancel-month')).toHaveTextContent('2026年12月');
+    expect(screen.getByRole('button', { name: '次の月' })).toBeDisabled();
+  });
+
+  it('画面に戻ると今月を読み直す', async () => {
+    vi.setSystemTime(new Date('2026-11-30T14:00:00Z'));
+    renderWith(<CancelCandidatesButton />);
+    await waitFor(() => expect(candidateCalls().length).toBeGreaterThanOrEqual(2));
+    vi.setSystemTime(new Date('2026-11-30T15:30:00Z'));
+    fireEvent.focus(window);
+    await waitFor(() =>
+      expect(candidateCalls().map((u) => u.searchParams.get('month'))).toContain('2026-12'),
+    );
   });
 });
 
