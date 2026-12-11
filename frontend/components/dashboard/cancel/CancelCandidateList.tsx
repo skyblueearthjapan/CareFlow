@@ -69,7 +69,9 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
   const decision =
     queued?.decision !== undefined ? queued.decision : sending ? sending.decision : item.decision;
   const isCounted = (s: CancelCandidate['staff'][number]) => {
-    const q = s.staff_id ? queued?.staff?.[s.staff_id] : undefined;
+    // 職員の id がない人は送る中身に入らないので、いまの値のまま見せる (保存中のちらつきを出さない)。
+    if (!s.staff_id) return s.counted;
+    const q = queued?.staff?.[s.staff_id];
     if (q !== undefined) return q;
     if (sending?.counted_staff_ids) return sending.counted_staff_ids.includes(s.staff_id ?? '');
     return s.counted;
@@ -119,8 +121,17 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
     const fresh = decide.data?.id === item.id ? decide.data : item;
     const freshNote = (fresh.note ?? '').trim();
     const sameDecision = next.decision === undefined || next.decision === fresh.decision;
-    if (sameDecision && !next.staff && (draft ?? freshNote).trim() === freshNote) return;
-    save(next, fresh);
+    // 保存中に押して元に戻したチェックは、返ってきた値と同じなので送らない。
+    const changedStaff = next.staff
+      ? Object.fromEntries(
+          Object.entries(next.staff).filter(
+            ([id, on]) => fresh.staff.find((s) => s.staff_id === id)?.counted !== on,
+          ),
+        )
+      : undefined;
+    const staff = changedStaff && Object.keys(changedStaff).length > 0 ? changedStaff : undefined;
+    if (sameDecision && !staff && (draft ?? freshNote).trim() === freshNote) return;
+    save({ ...next, staff }, fresh);
     // 保存が終わったときと、待ちが増えたときだけ見る (メモ・行はそのときの値を読む)。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [decide.isPending, queued]);
