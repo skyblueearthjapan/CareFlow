@@ -23,6 +23,7 @@ export const CANCEL_FLAG_LABEL: Record<string, string> = {
   hospital_or_pause: '入院・休止の見込み',
   two_staff: '2 名訪問・確かめる',
   ambiguous_pairing: '組み合わせを確かめる',
+  evidence_found: '判定の後に行った記録が見つかりました',
 };
 
 export const CANCEL_STATE_LABEL: Record<CancelCandidate['state'], string> = {
@@ -44,26 +45,37 @@ function errorText(err: unknown): string {
 function CandidateRow({ item }: { item: CancelCandidate }) {
   const decide = useDecideCancelCandidate();
   const isTwoStaff = item.flags.includes('two_staff');
-  const [note, setNote] = React.useState(item.note ?? '');
-  React.useEffect(() => setNote(item.note ?? ''), [item.note]);
   const savedNote = item.note ?? '';
+  // 打ちかけのメモ。null の間は保存済みのメモを出す (保存中に打った文字を上書きしないため)。
+  const [draft, setDraft] = React.useState<string | null>(null);
+  const note = draft ?? savedNote;
+  const noteChanged = note.trim() !== savedNote.trim();
 
   const countedIds = item.staff.filter((s) => s.counted && s.staff_id).map((s) => s.staff_id!);
+  const noneCounted = item.staff.every((s) => !s.counted);
 
-  function save(next: {
-    decision?: CancelDecision | null;
-    note?: string;
-    countedStaffIds?: string[];
-  }) {
-    const text = (next.note ?? note).trim();
-    decide.mutate({
-      id: item.id,
-      body: {
-        decision: next.decision !== undefined ? next.decision : item.decision,
-        note: text === '' ? null : text,
-        ...(isTwoStaff ? { counted_staff_ids: next.countedStaffIds ?? countedIds } : {}),
+  function save(next: { decision?: CancelDecision | null; countedStaffIds?: string[] }) {
+    if (decide.isPending) return;
+    const text = note.trim();
+    decide.mutate(
+      {
+        id: item.id,
+        body: {
+          decision: next.decision !== undefined ? next.decision : item.decision,
+          note: text === '' ? null : text,
+          // 数える職員はチェックを変えたときだけ送る (職員の id がない人を外さないため)。
+          ...(next.countedStaffIds ? { counted_staff_ids: next.countedStaffIds } : {}),
+        },
       },
-    });
+      {
+        onSuccess: (updated) =>
+          setDraft((d) => (d != null && d.trim() === (updated.note ?? '') ? null : d)),
+      },
+    );
+  }
+
+  function saveNoteIfChanged() {
+    if (noteChanged) save({});
   }
 
   function toggleStaff(staffId: string, checked: boolean) {
@@ -79,6 +91,10 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
     <li
       className="space-y-2 border-b border-border-default px-4 py-3 last:border-b-0"
       data-testid="cancel-candidate-row"
+      onBlur={(e) => {
+        // 行の外へ移ったら、打ちかけのメモを保存する (行の中の判定ボタンはメモも一緒に送る)。
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) saveNoteIfChanged();
+      }}
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-text-primary">
         <span className="font-bold tnum">{fmtDayJp(item.visit_date)}</span>
@@ -115,6 +131,11 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
               {s.name}
             </label>
           ))}
+          {noneCounted && (
+            <span className="text-warning-strong" data-testid="cancel-none-counted">
+              数える職員がいません（率に入りません）
+            </span>
+          )}
         </div>
       )}
 
@@ -130,7 +151,9 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
                 variant={active ? 'default' : 'outline'}
                 aria-pressed={active}
                 disabled={decide.isPending || (c.key === null && item.decision === null)}
-                onClick={() => save({ decision: c.key })}
+                onClick={() => {
+                  if (!active) save({ decision: c.key });
+                }}
               >
                 {c.key === null && item.decision === null ? '未判定' : c.label}
               </Button>
@@ -141,7 +164,7 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
           className="flex flex-1 items-center gap-1.5"
           onSubmit={(e) => {
             e.preventDefault();
-            save({ note });
+            saveNoteIfChanged();
           }}
         >
           <input
@@ -150,10 +173,10 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
             placeholder="メモ（任意・一言）"
             maxLength={200}
             value={note}
-            onChange={(e) => setNote(e.target.value)}
+            onChange={(e) => setDraft(e.target.value)}
             className="min-w-[12rem] flex-1 rounded-md border border-border-default bg-bg-base px-2 py-1 text-sm"
           />
-          {note.trim() !== savedNote.trim() && (
+          {noteChanged && (
             <Button type="submit" size="sm" variant="outline" disabled={decide.isPending}>
               メモを保存
             </Button>
@@ -161,7 +184,7 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
         </form>
       </div>
 
-      {item.decided_at && (
+      {item.decision != null && item.decided_at && (
         <p className="text-xs text-text-muted">
           {item.decided_by_name ?? '（名前なし）'}さんが {fmtDateTimeShort(item.decided_at)}{' '}
           に選びました。

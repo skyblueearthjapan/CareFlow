@@ -42,17 +42,19 @@ const TD = 'px-3 py-2 text-sm tnum text-text-primary';
 
 function DetailDialog({
   staff,
+  open,
   month,
   onClose,
 }: {
   staff: CancelRateRow | null;
+  open: boolean;
   month: string;
   onClose: () => void;
 }) {
   const query = useCancelRateDetail(staff?.staff_id ?? null, month);
   const data = query.data;
   return (
-    <Dialog open={staff != null} onOpenChange={(o) => !o && onClose()}>
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle>{staff?.name}さんの患者様ごとの内訳</DialogTitle>
@@ -71,31 +73,33 @@ function DetailDialog({
         ) : data.patients.length === 0 ? (
           <p className="text-sm text-text-muted">この月の元の予定はありません。</p>
         ) : (
-          <table className="w-full" data-testid="cancel-rate-detail">
-            <thead>
-              <tr className="border-b border-border-default">
-                <th className={TH}>患者様</th>
-                <th className={TH}>元の予定</th>
-                <th className={TH}>患者様の都合</th>
-                <th className={TH}>事業所の都合</th>
-                <th className={TH}>合計</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.patients.map((p, i) => (
-                <tr
-                  key={p.patient_id ?? `${p.name}-${i}`}
-                  className="border-b border-border-default"
-                >
-                  <td className="px-3 py-2 text-sm text-text-primary">{p.name} 様</td>
-                  <td className={TD}>{p.baseline_visits} 件</td>
-                  <td className={TD}>{p.patient_cancels} 件</td>
-                  <td className={TD}>{p.office_cancels} 件</td>
-                  <td className={TD}>{p.total_cancels} 件</td>
+          <div className="overflow-x-auto">
+            <table className="w-full" data-testid="cancel-rate-detail">
+              <thead>
+                <tr className="border-b border-border-default">
+                  <th className={TH}>患者様</th>
+                  <th className={TH}>元の予定</th>
+                  <th className={TH}>患者様の都合</th>
+                  <th className={TH}>事業所の都合</th>
+                  <th className={TH}>合計</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {data.patients.map((p, i) => (
+                  <tr
+                    key={p.patient_id ?? `${p.name}-${i}`}
+                    className="border-b border-border-default"
+                  >
+                    <td className="px-3 py-2 text-sm text-text-primary">{p.name} 様</td>
+                    <td className={TD}>{p.baseline_visits} 件</td>
+                    <td className={TD}>{p.patient_cancels} 件</td>
+                    <td className={TD}>{p.office_cancels} 件</td>
+                    <td className={TD}>{p.total_cancels} 件</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </DialogContent>
     </Dialog>
@@ -105,7 +109,9 @@ function DetailDialog({
 export function CancelRatesTable({ month }: { month: string }) {
   const query = useCancelRates(month);
   const data = query.data;
+  // 閉じても最後に選んだ職員を残す (閉じる途中で題が消えたり、読み込み中に戻ったりしないため)。
   const [selected, setSelected] = React.useState<CancelRateRow | null>(null);
+  const [detailOpen, setDetailOpen] = React.useState(false);
   const firstWeek = data ? [...data.weeks_covered].sort()[0] : undefined;
 
   return (
@@ -168,7 +174,10 @@ export function CancelRatesTable({ month }: { month: string }) {
                     <button
                       type="button"
                       className="font-bold text-brand-primary underline-offset-2 hover:underline"
-                      onClick={() => setSelected(s)}
+                      onClick={() => {
+                        setSelected(s);
+                        setDetailOpen(true);
+                      }}
                     >
                       {s.name}
                     </button>
@@ -192,7 +201,12 @@ export function CancelRatesTable({ month }: { month: string }) {
           </table>
         </div>
       )}
-      <DetailDialog staff={selected} month={month} onClose={() => setSelected(null)} />
+      <DetailDialog
+        staff={selected}
+        open={detailOpen}
+        month={month}
+        onClose={() => setDetailOpen(false)}
+      />
     </Card>
   );
 }

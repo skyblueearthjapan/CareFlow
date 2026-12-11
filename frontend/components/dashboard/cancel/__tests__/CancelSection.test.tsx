@@ -321,11 +321,90 @@ describe('キャンセル見込み', () => {
     const rows = await screen.findAllByTestId('cancel-candidate-row');
     await user.click(within(rows[1]!).getByRole('button', { name: '未判定に戻す' }));
     await waitFor(() => expect(putCalls()).toHaveLength(1));
-    expect(putCalls()[0]?.body).toEqual({
-      decision: null,
-      note: '入院のため',
-      counted_staff_ids: ['s-1', 's-2'],
-    });
+    // 数える職員はチェックを変えたときだけ送る
+    expect(putCalls()[0]?.body).toEqual({ decision: null, note: '入院のため' });
+  });
+
+  it('判定を保存すると職員ごとのキャンセル率も読み直す', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    await screen.findAllByTestId('cancel-rate-row');
+    const ratesCalls = () =>
+      fetchMock.mock.calls.filter(([u]) =>
+        new URL(String(u), 'http://x').pathname.endsWith('/cancel-rates'),
+      ).length;
+    const before = ratesCalls();
+    await user.click(within(rows[0]!).getByRole('button', { name: 'キャンセルではない' }));
+    await waitFor(() => expect(putCalls()).toHaveLength(1));
+    await waitFor(() => expect(ratesCalls()).toBeGreaterThan(before));
+  });
+
+  it('メモは Enter で保存し、変えていなければ送らない', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    const input = within(rows[0]!).getByLabelText('メモ');
+    await user.type(input, '{Enter}');
+    expect(putCalls()).toHaveLength(0);
+    await user.type(input, '連絡待ち{Enter}');
+    await waitFor(() => expect(putCalls()).toHaveLength(1));
+    expect(putCalls()[0]?.body).toEqual({ decision: null, note: '連絡待ち' });
+    // 保存した後は判定の言葉を出さない (未判定のまま)
+    expect(within(rows[0]!).queryByText(/に選びました/)).not.toBeInTheDocument();
+  });
+
+  it('メモを打って行の外へ移ると保存する', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    await user.type(within(rows[0]!).getByLabelText('メモ'), '電話あり');
+    expect(putCalls()).toHaveLength(0);
+    await user.click(screen.getByRole('button', { name: '未判定だけ' }));
+    await waitFor(() => expect(putCalls()).toHaveLength(1));
+    expect(putCalls()[0]?.body).toEqual({ decision: null, note: '電話あり' });
+  });
+
+  it('選んである判定をもう一度押しても送らない', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    await user.click(within(rows[1]!).getByRole('button', { name: 'キャンセル（患者様の都合）' }));
+    await user.click(document.body);
+    expect(putCalls()).toHaveLength(0);
+  });
+
+  it('2 名訪問でメモだけ保存するときは counted_staff_ids を送らない', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    const input = within(rows[1]!).getByLabelText('メモ');
+    await user.clear(input);
+    await user.type(input, '退院待ち{Enter}');
+    await waitFor(() => expect(putCalls()).toHaveLength(1));
+    expect(putCalls()[0]?.body).toEqual({ decision: 'patient', note: '退院待ち' });
+  });
+
+  it('判定の後に行った記録が見つかった行に印を出す (evidence_found)', async () => {
+    candidates = [{ ...TWO, flags: ['evidence_found'] }];
+    renderSection();
+    const [row] = await screen.findAllByTestId('cancel-candidate-row');
+    expect(within(row!).getByText('判定の後に行った記録が見つかりました')).toBeInTheDocument();
+    expect(
+      cancelCandidatesResponseSchema.parse({
+        ...CONTRACT_CANDIDATES,
+        items: [{ ...CONTRACT_CANDIDATES.items[0], flags: ['evidence_found'] }],
+      }).items[0]?.flags,
+    ).toEqual(['evidence_found']);
+  });
+
+  it('2 名訪問で数える職員がいないときは知らせる', async () => {
+    candidates = [{ ...TWO, staff: TWO.staff.map((s) => ({ ...s, counted: false })) }];
+    renderSection();
+    const [row] = await screen.findAllByTestId('cancel-candidate-row');
+    expect(within(row!).getByTestId('cancel-none-counted')).toHaveTextContent(
+      '数える職員がいません（率に入りません）',
+    );
   });
 
   it('2 名訪問はチェックを外した職員を数えない (counted_staff_ids)', async () => {

@@ -8,6 +8,7 @@
  *   GET /api/v1/dashboard/cancel-rates/{staff_id}?month=YYYY-MM
  *
  * 印 (flags) は知らない値が増えても読めるよう文字列のまま受け、画面で知っているものだけ出す。
+ * 今の値: hospital_or_pause / two_staff / ambiguous_pairing / evidence_found (判定の後に記録が見つかった)。
  */
 import { z } from 'zod';
 
