@@ -105,10 +105,16 @@ The shapes above are implemented exactly. Additions and clarifications (no field
   (`primary_is_trainee` / `secondary_is_trainee`, written once by the daily cron for that day or by the first
   extraction). Candidate `staff` and the rate denominator both use that recorded value, so they always agree.
 - `hospital_or_pause`: uses the patient status recorded for that day (`week_baseline_visits.patient_status_on_day`,
-  written by the daily cron for yesterday and today; a later paused status replaces an earlier active one).
+  written by the daily cron for yesterday and today. Today's row: set when empty, and a later paused status
+  replaces an earlier non-paused one. Yesterday's row: set to the status at the end of that day in both
+  directions (current status when `status_changed_at` is null or before today 00:00 JST; left as is when the
+  status changed today).
   Rows without it fall back to the current status + `status_changed_at`; when `status_changed_at` is null the
   flag is not set (unknown).
-- `PUT` with `decision: null` also clears `decided_by_name` / `decided_at` (the history row is kept).
+- `decided_by_name` / `decided_at` change only when the decision value changes. A `PUT` that changes only
+  `note` or `counted_staff_ids` keeps them (a history row is still recorded).
+- `PUT` with `decision: null` (from a decided value) also clears `decided_by_name` / `decided_at` (the history
+  row is kept).
 - `decided_at` is returned in JST (`+09:00`).
 - Extraction run response: `{"weeks": [{"week_start", "baseline_visits", "candidates" (open), "transfers",
   "resolved" (actual found), "created" (new rows this run), "decided" (open and already decided)}],

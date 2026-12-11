@@ -88,7 +88,7 @@ from app.models.visit import VISIT_STATUS_COMPLETED, Visit
 from app.models.visit_checkin import VisitCheckin
 from app.models.week_baseline import WeekBaseline, WeekBaselineVisit
 from app.services.kaipoke.csv_snapshot import get_latest
-from app.services.kaipoke.name_match import build_name_index, normalize_name_key
+from app.services.kaipoke.name_match import build_name_index, match_name, normalize_name_key
 from app.services.kaipoke.plan_actual_compare import VISIT_BUSINESS_TYPES
 from app.services.week_baseline import _hhmm, _match_patient, monday_of
 
@@ -359,16 +359,38 @@ def _paused_for(row: WeekBaselineVisit, patient: Any) -> bool:
 
 
 async def _fill_trainee(db: AsyncSession, rows: list[WeekBaselineVisit]) -> None:
-    """新人かどうかがまだ控えていない行に、いまの値を一度だけ控える (flush しない)."""
-    need = {
-        sid
+    """新人かどうかがまだ控えていない行に、いまの値を一度だけ控える (flush しない).
+
+    職員の id が無い行 (CSV の控えで名前だけ) は、控えと同じ名前の当て方 (空白・異体字を
+    そろえる) で、稼働中の職員 1 人に決まるときだけその職員の値を控える。決まらなければ空のまま。
+    """
+    slots = [
+        (r, sid, name, attr)
         for r in rows
-        for sid, flag in (
-            (r.primary_staff_id, r.primary_is_trainee),
-            (r.secondary_staff_id, r.secondary_is_trainee),
+        for sid, name, attr in (
+            (r.primary_staff_id, r.primary_staff_name, "primary_is_trainee"),
+            (r.secondary_staff_id, r.secondary_staff_name, "secondary_is_trainee"),
         )
-        if sid is not None and flag is None
-    }
+        if getattr(r, attr) is None and (sid is not None or name)
+    ]
+    if not slots:
+        return
+    by_name: dict[str, uuid.UUID] = {}
+    if any(sid is None for _r, sid, _n, _a in slots):
+        active = (
+            await db.execute(
+                select(Staff.id, Staff.name).where(
+                    Staff.deleted_at.is_(None), Staff.status == "active"
+                )
+            )
+        ).all()
+        index = build_name_index({str(i): n for i, n in active})
+        for _r, sid, name, _a in slots:
+            if sid is None and name:
+                hit = match_name(name, index)
+                if hit is not None:
+                    by_name[name] = uuid.UUID(hit)
+    need = {sid for _r, sid, _n, _a in slots if sid is not None} | set(by_name.values())
     if not need:
         return
     trainees = set(
@@ -376,11 +398,10 @@ async def _fill_trainee(db: AsyncSession, rows: list[WeekBaselineVisit]) -> None
             await db.scalars(select(Staff.id).where(Staff.id.in_(need), Staff.is_trainee.is_(True)))
         ).all()
     )
-    for r in rows:
-        if r.primary_staff_id is not None and r.primary_is_trainee is None:
-            r.primary_is_trainee = r.primary_staff_id in trainees
-        if r.secondary_staff_id is not None and r.secondary_is_trainee is None:
-            r.secondary_is_trainee = r.secondary_staff_id in trainees
+    for r, sid, name, attr in slots:
+        sid = sid if sid is not None else by_name.get(name or "")
+        if sid is not None:
+            setattr(r, attr, sid in trainees)
 
 
 def _baseline_staff(row: WeekBaselineVisit) -> list[tuple[str, uuid.UUID | None, str | None]]:
@@ -406,11 +427,30 @@ def _baseline_staff(row: WeekBaselineVisit) -> list[tuple[str, uuid.UUID | None,
     return out
 
 
+def _two_staff(row: WeekBaselineVisit) -> bool:
+    """新人以外の 2 人か. id の無い職員は、新人でないと控えてあるときだけ数える."""
+    known = [
+        sid
+        for sid, trainee in (
+            (row.primary_staff_id, row.primary_is_trainee),
+            (row.secondary_staff_id, row.secondary_is_trainee),
+        )
+        if trainee is False or (sid is not None and trainee is None)
+    ]
+    return len(known) >= 2
+
+
 async def record_day_facts(db: AsyncSession, now: datetime) -> int:
     """前日と当日 (日本時間) の元の予定に、その日の患者様の状態と新人かどうかを控える (commit しない).
 
-    状態は、控えが無い行に入れる。すでに控えがあっても、いまが入院・休止で控えがそうでなければ
-    入れ替える (前日の途中で入院・休止になった訪問を見落とさない)。控えた行の数を返す。
+    状態の決まり (控えた行の数を返す):
+
+    * 当日の行: 控えが無ければいまの状態を入れる。控えがあっても、いまが入院・休止で控えが
+      そうでなければ入れ替える。
+    * 前日の行: その日の終わりの状態に合わせる (入院・休止へも、戻った方へも)。状態が
+      変わった時刻が今日 (日本時間) より前か空なら、いまの状態がその日の終わりの状態なので
+      それを入れる (前日の途中で入院した・退院した、のどちらも)。今日になってから変わった
+      ときは、その日の終わりの状態が分からないので控えをそのままにする。
     """
     today = today_jst(now)
     rows = list(
@@ -427,19 +467,37 @@ async def record_day_facts(db: AsyncSession, now: datetime) -> int:
         return 0
     await _fill_trainee(db, rows)
     pids = {r.patient_id for r in rows if r.patient_id}
-    status: dict[uuid.UUID, str] = {}
+    status: dict[uuid.UUID, tuple[str, datetime | None]] = {}
     if pids:
-        status = dict(
-            (await db.execute(select(Patient.id, Patient.status).where(Patient.id.in_(pids)))).all()
-        )
+        status = {
+            pid: (st, changed)
+            for pid, st, changed in (
+                await db.execute(
+                    select(Patient.id, Patient.status, Patient.status_changed_at).where(
+                        Patient.id.in_(pids)
+                    )
+                )
+            ).all()
+        }
     n = 0
     for r in rows:
-        st = status.get(r.patient_id) if r.patient_id else None
-        if st is None:
+        if r.patient_id not in status:
             continue
+        st, changed = status[r.patient_id]
         old = r.patient_status_on_day
-        if old is None or (st in PAUSED_STATUSES and old not in PAUSED_STATUSES):
-            r.patient_status_on_day = st
+        if r.visit_date < today:
+            if changed is not None:
+                if changed.tzinfo is None:
+                    changed = changed.replace(tzinfo=UTC)
+                if changed.astimezone(JST).date() >= today:
+                    continue
+            new = st
+        elif old is None or (st in PAUSED_STATUSES and old not in PAUSED_STATUSES):
+            new = st
+        else:
+            continue
+        if new != old:
+            r.patient_status_on_day = new
             n += 1
     await db.flush()
     return n
@@ -542,7 +600,7 @@ async def extract_week(db: AsyncSession, baseline: WeekBaseline, now: datetime) 
             r, patients.get(r.patient_id)
         ):
             flags.append(FLAG_HOSPITAL_OR_PAUSE)
-        if len(_baseline_staff(r)) >= 2:
+        if _two_staff(r):
             flags.append(FLAG_TWO_STAFF)
         if o.ambiguous:
             flags.append(FLAG_AMBIGUOUS_PAIRING)
@@ -831,12 +889,15 @@ async def decide(
         for s in staff:
             s.counted = s.staff_id in keep
     history.new_counted = sorted(str(s.staff_id) for s in staff if s.counted and s.staff_id)
+    changed = cand.decision != decision
     cand.decision = decision
     if note is not _UNSET:
         cand.note = note
+    # 誰が・いつは、判定が変わったときだけ入れ替える (メモ・数える職員だけの保存では変えない)。
     # 判定を外したら、誰が・いつも外す (履歴の行は残る)。
-    cand.decided_by_user_id = user_id if decision is not None else None
-    cand.decided_at = now if decision is not None else None
+    if changed:
+        cand.decided_by_user_id = user_id if decision is not None else None
+        cand.decided_at = now if decision is not None else None
     db.add(history)
     await db.flush()
 

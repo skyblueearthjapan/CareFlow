@@ -42,6 +42,14 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : '不明なエラー';
 }
 
+type SaveInput = { decision?: CancelDecision | null; countedStaffIds?: string[] };
+
+/** 押してもメモの欄からフォーカスを外さない (Mac の Safari はボタンにフォーカスが移らず、
+ * 先にメモだけの保存が始まって押した判定が届かないため)。判定とメモを一緒に送る。 */
+function keepFocus(e: React.MouseEvent) {
+  e.preventDefault();
+}
+
 function CandidateRow({ item }: { item: CancelCandidate }) {
   const decide = useDecideCancelCandidate();
   const isTwoStaff = item.flags.includes('two_staff');
@@ -54,14 +62,20 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
   const countedIds = item.staff.filter((s) => s.counted && s.staff_id).map((s) => s.staff_id!);
   const noneCounted = item.staff.every((s) => !s.counted);
 
-  function save(next: { decision?: CancelDecision | null; countedStaffIds?: string[] }) {
-    if (decide.isPending) return;
-    const text = note.trim();
+  // 保存中に押された判定・チェック。保存が終わったら、そのときのメモと一緒に送る (押した分を捨てない)。
+  const queued = React.useRef<SaveInput | null>(null);
+
+  function save(next: SaveInput, base: Pick<CancelCandidate, 'decision' | 'note'> = item) {
+    if (decide.isPending) {
+      queued.current = { ...queued.current, ...next };
+      return;
+    }
+    const text = (draft ?? base.note ?? '').trim();
     decide.mutate(
       {
         id: item.id,
         body: {
-          decision: next.decision !== undefined ? next.decision : item.decision,
+          decision: next.decision !== undefined ? next.decision : base.decision,
           note: text === '' ? null : text,
           // 数える職員はチェックを変えたときだけ送る (職員の id がない人を外さないため)。
           ...(next.countedStaffIds ? { counted_staff_ids: next.countedStaffIds } : {}),
@@ -73,6 +87,18 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
       },
     );
   }
+
+  React.useEffect(() => {
+    if (decide.isPending || !queued.current) return;
+    const next = queued.current;
+    queued.current = null;
+    // 一覧の行が保存の返事に追いつく前でも、返ってきた値を元にする (メモ・判定を古い値で送らない)。
+    const fresh = decide.data?.id === item.id ? decide.data : item;
+    const freshNote = (fresh.note ?? '').trim();
+    const sameDecision = next.decision === undefined || next.decision === fresh.decision;
+    if (sameDecision && !next.countedStaffIds && (draft ?? freshNote).trim() === freshNote) return;
+    save(next, fresh);
+  });
 
   function saveNoteIfChanged() {
     if (noteChanged) save({});
@@ -121,11 +147,15 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
           <span className="text-text-secondary">元の予定（数える職員にチェック）：</span>
           {item.staff.map((s, i) => (
-            <label key={s.staff_id ?? `${s.name}-${i}`} className="flex items-center gap-1.5">
+            <label
+              key={s.staff_id ?? `${s.name}-${i}`}
+              className="flex items-center gap-1.5"
+              onMouseDown={keepFocus}
+            >
               <Checkbox
                 aria-label={`${s.name}を数える`}
                 checked={s.counted}
-                disabled={!s.staff_id || decide.isPending}
+                disabled={!s.staff_id}
                 onCheckedChange={(v) => s.staff_id && toggleStaff(s.staff_id, v === true)}
               />
               {s.name}
@@ -150,7 +180,8 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
                 size="sm"
                 variant={active ? 'default' : 'outline'}
                 aria-pressed={active}
-                disabled={decide.isPending || (c.key === null && item.decision === null)}
+                disabled={c.key === null && item.decision === null}
+                onMouseDown={keepFocus}
                 onClick={() => {
                   if (!active) save({ decision: c.key });
                 }}

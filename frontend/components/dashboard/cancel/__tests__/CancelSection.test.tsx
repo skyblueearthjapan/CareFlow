@@ -4,7 +4,7 @@
  * 設計: docs/plans/staff-cancel-rate-design-2026-12-10.md §4・§5。データは作り物。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
@@ -372,6 +372,59 @@ describe('キャンセル見込み', () => {
     await user.click(screen.getByRole('button', { name: '未判定だけ' }));
     await waitFor(() => expect(putCalls()).toHaveLength(1));
     expect(putCalls()[0]?.body).toEqual({ decision: null, note: '電話あり' });
+  });
+
+  it('判定ボタンを押してもメモの欄からフォーカスを外さず、判定とメモを 1 回で送る', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    const input = within(rows[0]!).getByLabelText('メモ');
+    await user.type(input, '電話あり');
+    const button = within(rows[0]!).getByRole('button', { name: 'キャンセル（事業所の都合）' });
+    // mousedown の既定の動き (フォーカスの移動) を止めている
+    expect(fireEvent.mouseDown(button)).toBe(false);
+    expect(fireEvent.mouseDown(within(rows[1]!).getByText('鈴木 次郎'))).toBe(false);
+    await user.click(button);
+    expect(input).toHaveFocus();
+    await waitFor(() => expect(putCalls()).toHaveLength(1));
+    expect(putCalls()[0]?.body).toEqual({ decision: 'office', note: '電話あり' });
+  });
+
+  it('メモだけの保存の途中に押した判定は、保存が終わってからメモと一緒に送る', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const rows = await screen.findAllByTestId('cancel-candidate-row');
+    const input = within(rows[0]!).getByLabelText('メモ');
+    await user.type(input, '電話あり');
+
+    // 1 回目の PUT (メモだけ) を止めておく
+    const base = fetchMock.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    fetchMock.mockImplementationOnce(async (url: string, init?: RequestInit) => {
+      await gate;
+      return base(url, init);
+    });
+    // Mac の Safari: ボタンにフォーカスが移らず、行の外へのフォーカスアウト (relatedTarget なし)
+    fireEvent.focusOut(input, { relatedTarget: null });
+    await waitFor(() => expect(putCalls()).toHaveLength(1));
+    expect(putCalls()[0]?.body).toEqual({ decision: null, note: '電話あり' });
+
+    const button = within(rows[0]!).getByRole('button', { name: 'キャンセル（事業所の都合）' });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(putCalls()).toHaveLength(1);
+    await act(async () => release());
+
+    await waitFor(() => expect(putCalls()).toHaveLength(2));
+    expect(putCalls()[1]?.body).toEqual({ decision: 'office', note: '電話あり' });
+    await waitFor(() =>
+      expect(
+        within(screen.getAllByTestId('cancel-candidate-row')[0]!).getByRole('button', {
+          name: 'キャンセル（事業所の都合）',
+        }),
+      ).toHaveAttribute('aria-pressed', 'true'),
+    );
   });
 
   it('選んである判定をもう一度押しても送らない', async () => {

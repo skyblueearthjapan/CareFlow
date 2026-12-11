@@ -526,6 +526,111 @@ async def test_recorded_day_status_flags_short_stay(db, base) -> None:
 
 
 @pytest.mark.asyncio
+async def test_yesterday_status_follows_end_of_day_both_ways(db, base) -> None:
+    s = base["staff"]
+    back = await _patient(db, "C-34b", "見本 退院", status="admitted", status_changed_at=jst(1, 9))
+    gone = await _patient(db, "C-34c", "見本 入院")
+    late = await _patient(db, "C-34d", "見本 夜中")
+    await _baseline(
+        db,
+        [
+            _row(back, d(10), time(15), s["A"]),
+            _row(gone, d(10), time(15), s["A"]),
+            _row(late, d(10), time(15), s["A"]),
+        ],
+    )
+    # 12/10 00:20: 当日の控え (退院前なので入院中・ほかは稼働中)
+    assert await cc.record_day_facts(db, jst(10, 0, 20)) == 3
+    await db.commit()
+    # 12/10 の日中に退院・入院。late は 12/11 になってから (00:10) 入院
+    back.status, back.status_changed_at = "active", jst(10, 11)
+    gone.status, gone.status_changed_at = "paused", jst(10, 13)
+    late.status, late.status_changed_at = "admitted", jst(11, 0, 10)
+    await db.commit()
+    # 12/11 00:20: 前日 (12/10) はその日の終わりの状態へ (両方向)・今日変わった人は控えのまま
+    assert await cc.record_day_facts(db, jst(11, 0, 20)) == 2
+    await db.commit()
+    rows = {
+        r.patient_id: r.patient_status_on_day
+        for r in (
+            await db.scalars(select(WeekBaselineVisit).execution_options(populate_existing=True))
+        ).all()
+    }
+    assert rows == {back.id: "active", gone.id: "paused", late.id: "active"}
+
+
+@pytest.mark.asyncio
+async def test_csv_name_only_staff_trainee_and_two_staff(db, base) -> None:
+    s = base["staff"]
+    p1 = await _patient(db, "C-60", "見本 名前新人")
+    p2 = await _patient(db, "C-61", "見本 名前不明")
+    p3 = await _patient(db, "C-62", "見本 名前二名")
+
+    def named(p, t, second: str) -> dict:
+        r = _row(p, d(8), t, s["A"])
+        r.update(secondary_staff_id=None, secondary_staff_name=second)
+        return r
+
+    await _baseline(
+        db,
+        [
+            named(p1, time(10), "見本 職員T"),  # 名前で新人と分かる (空白の違いはそろえる)
+            named(p2, time(11), "見本 誰か"),  # 当たらない → 新人か分からない
+            named(p3, time(12), "見本 職員B"),  # 名前で新人でないと分かる
+        ],
+    )
+    await _extract(db)
+    c1, c2, c3 = await _cands(db)
+    rows = {
+        r.patient_id: r
+        for r in (
+            await db.scalars(select(WeekBaselineVisit).execution_options(populate_existing=True))
+        ).all()
+    }
+    assert rows[p1.id].secondary_is_trainee is True
+    assert rows[p2.id].secondary_is_trainee is None
+    assert rows[p3.id].secondary_is_trainee is False
+    assert c1.flags == [] and c2.flags == [] and c3.flags == ["two_staff"]
+    staff = await cc._staff_rows(db, [c1.id])
+    assert [x.staff_id for x in staff[c1.id]] == [s["A"].id]
+
+
+@pytest.mark.asyncio
+async def test_note_only_change_keeps_decided_by_and_at(db, base) -> None:
+    s = base["staff"]
+    u1 = User(email="cc-keep1@example.com", password_hash=hash_password("pw"), role="admin")
+    u2 = User(email="cc-keep2@example.com", password_hash=hash_password("pw"), role="admin")
+    db.add_all([u1, u2])
+    p = await _patient(db, "C-63", "見本 メモだけ")
+    await _baseline(db, [_row(p, d(8), time(10), s["A"], s["B"])])
+    await _extract(db)
+    (c,) = await _cands(db)
+    t1 = datetime(2026, 12, 15, 1, 0, tzinfo=UTC)
+    await cc.decide(db, c, user_id=u1.id, decision="office", now=t1)
+    await db.commit()
+    later = datetime(2026, 12, 16, 1, 0, tzinfo=UTC)
+    await cc.decide(db, c, user_id=u2.id, decision="office", note="一言", now=later)
+    await cc.decide(
+        db, c, user_id=u2.id, decision="office", counted_staff_ids=[s["A"].id], now=later
+    )
+    await db.commit()
+    (c,) = await _cands(db)
+    assert c.decided_by_user_id == u1.id
+    assert c.decided_at.replace(tzinfo=c.decided_at.tzinfo or UTC) == t1
+    assert c.note == "一言"
+    hist = (
+        await db.scalars(
+            select(CancelCandidateDecision).where(CancelCandidateDecision.candidate_id == c.id)
+        )
+    ).all()
+    assert len(hist) == 3
+    await cc.decide(db, c, user_id=u2.id, decision="patient", now=later)
+    await db.commit()
+    (c,) = await _cands(db)
+    assert c.decided_by_user_id == u2.id
+
+
+@pytest.mark.asyncio
 async def test_decision_null_clears_decided_by_and_at(db, base) -> None:
     s = base["staff"]
     u = User(email="cc-clear@example.com", password_hash=hash_password("pw"), role="admin")
