@@ -719,3 +719,39 @@ def test_config_web_host_case_is_normalized(home, monkeypatch):
     monkeypatch.setenv("RK_MODE", "web")
     monkeypatch.setenv("RK_BASE_URL", "https://CareLink.Kaipoke-API.net/api/v1")
     assert load_config().base_url == DEFAULT_BASE_URL
+
+
+def test_http_sends_extra_user_agent(monkeypatch):
+    import urllib.request
+    from rk.transport import Http
+    seen = {}
+
+    class Resp:
+        status = 200
+        headers = {}
+
+        def read(self):
+            return b"{}"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    http = Http("https://carelink.kaipoke-api.net/api/v1", follow_redirects=False,
+                headers={"User-Agent": "rakusuke-rk/1.0"})
+
+    def fake_open(req, timeout=None):
+        seen["ua"] = req.get_header("User-agent")
+        return Resp()
+
+    monkeypatch.setattr(http, "_opener", type("O", (), {"open": staticmethod(fake_open)})())
+    http.request("GET", "/auth/me", token="t")
+    assert seen["ua"] == "rakusuke-rk/1.0"
+
+
+def test_is_iso_date_rejects_non_str():
+    from datetime import date as _d
+    from rk.applyrun import _is_iso_date
+    assert _is_iso_date("2026-12-18") and not _is_iso_date(20261218) and not _is_iso_date(_d(2026, 12, 18))

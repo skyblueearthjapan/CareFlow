@@ -207,8 +207,10 @@ def _read_week(api: Api, monday: date) -> dict:
 
 
 def _is_iso_date(d: object) -> bool:
+    if not isinstance(d, str):
+        return False
     try:
-        date.fromisoformat(str(d))
+        date.fromisoformat(d)
         return True
     except ValueError:
         return False
