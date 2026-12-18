@@ -206,6 +206,14 @@ def _read_week(api: Api, monday: date) -> dict:
             "notes": notes, "visits": rows}
 
 
+def _is_iso_date(d: object) -> bool:
+    try:
+        date.fromisoformat(str(d))
+        return True
+    except ValueError:
+        return False
+
+
 def read_week_before(plan: dict, api: Api, warn: Callable[[str], None] | None = None) -> dict:
     """案の操作が触れる日の週（ISO 週ごと・月〜日）の訪問を画面と同じ GET /visits で読む（web の before.json）。
 
@@ -218,13 +226,7 @@ def read_week_before(plan: dict, api: Api, warn: Callable[[str], None] | None = 
         if not isinstance(op, dict):
             continue
         got = op_days(op, plan)
-        bad = False
-        for d in got or ():
-            try:
-                date.fromisoformat(d)
-            except (TypeError, ValueError):
-                bad = True
-        if got and not bad:
+        if got and all(_is_iso_date(d) for d in got):
             days |= got
         else:
             unknown.append({"i": i, "op": op.get("op"), "label": op.get("label", "")})

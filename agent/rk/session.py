@@ -17,6 +17,9 @@ from rk import RkError
 from rk.transport import Http, RelayClient, SshTunnel, normalize_path, relay_client
 
 
+WEB_USER_AGENT = "rakusuke-rk/1.0"
+
+
 class RkApi:
     def __init__(self, http: Http, tokens: TokenManager):
         self.http = http
@@ -60,7 +63,8 @@ def open_api(cfg: Config, tunnel_factory=SshTunnel) -> Iterator[RkApi]:
         yield RelayApi(relay_client(cfg))  # type: ignore[misc]
         return
     if cfg.mode == "web":  # SSH は張らない。本人のアカウントで画面と同じ入口へ
-        http = Http(cfg.base_url, follow_redirects=False)  # 転送で Authorization を外へ出さない
+        # 転送で Authorization を外へ出さない。名乗りは rk 自身（入口の Cloudflare は Python-urllib の名乗りを 1010 で断る）
+        http = Http(cfg.base_url, follow_redirects=False, headers={"User-Agent": WEB_USER_AGENT})
         yield RkApi(http, TokenManager(cfg, http))
         return
     if cfg.mode == "vps":

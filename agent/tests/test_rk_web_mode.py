@@ -144,11 +144,12 @@ def test_config_other_modes_unchanged(home, monkeypatch):
 def test_open_api_web_uses_no_tunnel(tmp_path, monkeypatch):
     from rk import session
     _no_subprocess(monkeypatch)
-    made = []
+    made, heads = [], []
 
     class FakeHttp:
         def __init__(self, base_url, *a, **k):
             made.append(base_url)
+            heads.append(k.get("headers") or {})
 
     def no_tunnel(cfg):
         raise AssertionError("web で SSH のトンネルを張った")
@@ -157,6 +158,8 @@ def test_open_api_web_uses_no_tunnel(tmp_path, monkeypatch):
     with session.open_api(_web(tmp_path), tunnel_factory=no_tunnel) as api:
         assert isinstance(api, session.RkApi)
     assert made == [DEFAULT_BASE_URL]
+    # 入口の Cloudflare は Python-urllib の名乗りを断る（1010）ので、rk の名乗りを付ける
+    assert heads[0].get("User-Agent", "").startswith("rakusuke-rk/")
 
 
 def test_ssh_paths_refuse_in_web(tmp_path, monkeypatch):
