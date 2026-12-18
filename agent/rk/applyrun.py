@@ -218,7 +218,13 @@ def read_week_before(plan: dict, api: Api, warn: Callable[[str], None] | None = 
         if not isinstance(op, dict):
             continue
         got = op_days(op, plan)
-        if got:
+        bad = False
+        for d in got or ():
+            try:
+                date.fromisoformat(d)
+            except (TypeError, ValueError):
+                bad = True
+        if got and not bad:
             days |= got
         else:
             unknown.append({"i": i, "op": op.get("op"), "label": op.get("label", "")})

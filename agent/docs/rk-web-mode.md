@@ -25,7 +25,7 @@ SSH もサーバーの鍵も使いません。設計は `../../docs/plans/rk-web
    別の入口を使うときだけ `RK_BASE_URL` を設定します。`https://` で始まる、ふつうのホスト名だけを受け付けます。
    http・IP アドレス・`user@`・ポート・`?`・`#`・空白は断ります。
    ホストは `carelink.kaipoke-api.net` だけを通します。似た名前（`carelink.kaipoke-api.net.attacker.example` など）も断ります。
-   試験の入口など別のホストを使うときは、`~/.rakusuke/web-hosts.json` にホスト名を書きます（環境変数だけでは足せません）。
+   試験の入口など別のホストを使うときは、`~/.rakusuke/web-hosts.json` にホスト名を書きます（環境変数だけでは足せません）。このファイルと `credentials.json` は人が書きます。AI に書かせたり、読ませたりしないでください。
 
    ```json
    {"hosts": ["stg.example.net"]}

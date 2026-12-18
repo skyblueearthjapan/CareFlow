@@ -192,7 +192,8 @@ def check_web_url(url: str, allowed_hosts: set[str] | frozenset[str] = frozenset
         raise RkError(f"RK_BASE_URL のホスト {host} は許可されていません（使えるのは {DEFAULT_WEB_HOST} だけです）。"
                       f"試験の入口などを使うときは、~/.rakusuke/{WEB_HOSTS_FILE} に "
                       '{"hosts": ["ホスト名"]} と書いてください')
-    return url.rstrip("/")
+    # ホストは小文字にそろえる（トークンの入口の比べ方を大文字小文字で揺らさない）
+    return (url[: m.start(1)] + host + url[m.end(1):]).rstrip("/")
 
 
 def load_credentials(cfg: Config) -> tuple[str, str] | None:

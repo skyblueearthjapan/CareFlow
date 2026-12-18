@@ -700,3 +700,19 @@ def test_open_api_web_disables_redirects(tmp_path, monkeypatch):
     with session.open_api(_web(tmp_path)):
         pass
     assert made == [(DEFAULT_BASE_URL, False)]
+
+
+def test_web_before_treats_bad_date_as_unknown(tmp_path):
+    from rk.applyrun import read_week_before
+    api = RangeApi([])
+    warned = []
+    plan = {"kind": "x", "title": "t", "target": {},
+            "ops": [{"op": "o", "date": "2026-13-40", "label": "壊れた日"}]}
+    before = read_week_before(plan, api, warn=warned.append)
+    assert before["unknown_day_ops"][0]["label"] == "壊れた日" and warned
+
+
+def test_config_web_host_case_is_normalized(home, monkeypatch):
+    monkeypatch.setenv("RK_MODE", "web")
+    monkeypatch.setenv("RK_BASE_URL", "https://CareLink.Kaipoke-API.net/api/v1")
+    assert load_config().base_url == DEFAULT_BASE_URL
