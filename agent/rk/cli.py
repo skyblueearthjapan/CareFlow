@@ -51,7 +51,8 @@ def cmd_whoami(args) -> int:
     with _open_api(args) as api:
         me = api.get("/auth/me")
     who = {k: me.get(k) for k in ("id", "username", "email", "display_name", "name", "role") if isinstance(me, dict) and k in me}
-    print(f"つながりました（RK_ENV={cfg.env}・RK_MODE={cfg.mode}" + (f"・ssh {cfg.ssh}" if cfg.mode == "pc" else "") + "）")
+    where = f"・ssh {cfg.ssh}" if cfg.mode == "pc" else (f"・{cfg.base_url}" if cfg.mode == "web" else "")
+    print(f"つながりました（RK_ENV={cfg.env}・RK_MODE={cfg.mode}{where}）")
     _print_json(who or me)
     return 0
 
@@ -82,6 +83,7 @@ def cmd_post_read(args) -> int:
 def cmd_sql(args) -> int:
     from rk import sqlrun
     cfg = args.cfg
+    sqlrun.refuse_in_web(cfg)  # --list・名前・--file のどれも web では断る
     if args.list:
         items = sqlrun.list_sql(cfg)
         if not items:
@@ -194,8 +196,13 @@ def cmd_progress(args) -> int:
 
 
 def cmd_backup(args) -> int:
-    from rk.backup import run_backup
+    from rk.backup import FRESH_MINUTES, run_backup
     rec = run_backup(args.cfg, args.label)
+    if rec.get("kind") == "web":
+        print("この PC（RK_MODE=web）からは、サーバーの控え（pg_dump）を取れません。"
+              f"反映の前の印だけを残しました（{rec['at_utc']}・{FRESH_MINUTES} 分有効・{rec['label']}）。"
+              "反映した後に戻すときは rk undo か、らく助の画面で合わせてください。")
+        return 0
     print(f"バックアップを取りました: {rec['path']}（{rec['size']:,} バイト・{rec['at_utc']}）")
     if rec.get("ls"):
         print(rec["ls"])
@@ -241,6 +248,9 @@ def cmd_apply(args) -> int:
     if (plan.get("source") or {}).get("basis_hash"):
         if args.no_basis_check:
             print("注意: 案を作った後に予定が変わっていないかを確かめずに反映します（--no-basis-check）", file=sys.stderr)
+        elif args.cfg.mode == "web":
+            raise RkError("この案は「作った後に予定が変わっていないか」を SQL で確かめる案ですが、この PC（RK_MODE=web）では"
+                          " SQL を使えません。この PC で案を作り直すか、PO の了承のうえで --no-basis-check を付けてください")
         else:
             from rk.applyrun import check_basis
             print("案を作った後に予定が変わっていないかを確かめています（読むだけ）…", file=sys.stderr)
@@ -349,7 +359,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("text", nargs="+")
     p.set_defaults(func=cmd_progress)
 
-    p = sub.add_parser("backup", help="VPS で pg_dump")
+    p = sub.add_parser("backup", help="VPS で pg_dump（RK_MODE=web では控えは取れず、反映の前の印だけ残す）")
     p.add_argument("--label", required=True)
     p.set_defaults(func=cmd_backup)
 

@@ -2,6 +2,8 @@
 
 apply は「承認の記録」と「30 分以内のバックアップ」が無いと動かない。
 runs/<UTC 時刻>-<kind>/ に plan.json・meta.json・before.jsonl・log.jsonl・undo.json を残す。
+RK_MODE=web はサーバーの控えが無いので、反映の前に案の週の訪問を API で読み直して before.json に残し、
+meta.json にログインした人（/auth/me の名前だけ）を残す。
 1 件ずつ API を呼び、最初の想定外で止まる。undo.json は 1 件ごとに書き直す（途中で止まっても戻せる）。
 """
 
@@ -15,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from rk import RkError
-from rk.backup import FRESH_MINUTES, backups_log, recent_backup
+from rk.backup import FRESH_MINUTES, backups_log, recent_backup, usable_for
 from rk.config import AGENT_DIR, Config
 from rk.journal import record_apply
 from rk.opsbase import Api, ApiError, Registry, load_all
@@ -53,6 +55,14 @@ def require_approval_and_backup(cfg: Config, approved: str | None, backup: str |
                                 now: datetime | None = None) -> dict:
     if not approved or len(approved.strip()) < 2:
         raise RkError('反映には --approved "<誰が・いつ>"（了承の記録）が要ります')
+    if cfg.mode == "web":
+        if backup:
+            raise RkError("この PC（RK_MODE=web）では --backup は使えません（サーバーの控えを取れないため）")
+        rec = recent_backup(cfg, now=now)
+        if rec is None:
+            raise RkError(f"{FRESH_MINUTES} 分以内の反映の前の印がありません。先に rk backup --label <名前> を実行してください"
+                          "（この PC ではサーバーの控えは取れず、印だけが残ります）")
+        return rec
     if backup:
         rec = _recorded_backup(cfg, backup, now)
         if rec is None:
@@ -78,6 +88,8 @@ def _recorded_backup(cfg: Config, path: str, now: datetime | None = None) -> dic
             rec = json.loads(ln)
             at = datetime.strptime(rec["at_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
         except (ValueError, KeyError, TypeError):
+            continue
+        if not usable_for(cfg, rec):
             continue
         p = str(rec.get("path", ""))
         if want not in (p, p.rsplit("/", 1)[-1]):
@@ -140,6 +152,41 @@ def check_basis(cfg: Config, plan: dict, run_sql: Callable[[str], Any] | None = 
     return got
 
 
+WEEK_PAGE = 500
+WEEK_MAX_PAGES = 40
+
+
+def read_week_before(plan: dict, api: Api) -> dict:
+    """案の週（月〜日）の訪問を画面と同じ GET /visits で読む（web の before.json）。週が分からない案は週なし。"""
+    try:
+        monday = _plan_monday(plan)
+    except RkError:
+        return {"week_start": None, "visits": None, "note": "案の target から週が分からないため、週の訪問は読んでいません"}
+    sunday = monday + timedelta(days=6)
+    rows: list = []
+    for page in range(WEEK_MAX_PAGES):
+        got = api.get("/visits", {"week_start": monday.isoformat(), "week_end": sunday.isoformat(),
+                                  "limit": WEEK_PAGE, "offset": page * WEEK_PAGE}) or []
+        if not isinstance(got, list):
+            raise RkError("反映の前に週の訪問を読み直せません（応答が想定外）")
+        rows += got
+        if len(got) < WEEK_PAGE:
+            break
+    else:
+        raise RkError(f"反映の前に週の訪問を読み切れません（{WEEK_PAGE * WEEK_MAX_PAGES} 件を超えました）")
+    days = (plan.get("target") or {}).get("days")
+    return {"week_start": monday.isoformat(), "week_end": sunday.isoformat(),
+            "days": days if isinstance(days, list) else None, "count": len(rows), "visits": rows}
+
+
+def _web_user(api: Api) -> dict:
+    """ログインした人（名前と役割だけ。トークンは持たない）。"""
+    me = api.get("/auth/me")
+    if not isinstance(me, dict):
+        return {}
+    return {k: me[k] for k in ("id", "username", "display_name", "name", "role") if k in me}
+
+
 def apply_plan(cfg: Config, plan: dict, api: Api, approved: str | None, backup: str | None = None,
                registry: Registry | None = None, now: datetime | None = None,
                source: dict | None = None,
@@ -153,6 +200,10 @@ def apply_plan(cfg: Config, plan: dict, api: Api, approved: str | None, backup: 
     if errs:
         raise RkError("案に誤りがあります:\n  " + "\n  ".join(errs))
     backup_rec = require_approval_and_backup(cfg, approved, backup, now)
+    web_before = web_user = None
+    if cfg.mode == "web":  # サーバーの控えが無いので、書く前に週を読んで手元に残す（読めなければ書かない）
+        web_user = _web_user(api)
+        web_before = read_week_before(plan, api)
     now = now or _utcnow()
     run_id = f"{now.strftime('%Y%m%d-%H%M%S')}-{_slug(plan['kind'])}"
     run_dir = cfg.runs_dir / run_id
@@ -163,9 +214,13 @@ def apply_plan(cfg: Config, plan: dict, api: Api, approved: str | None, backup: 
     run_id = run_dir.name
     run_dir.mkdir(parents=True)
     _write_json(run_dir / "plan.json", plan)
+    if web_before is not None:
+        _write_json(run_dir / "before.json", web_before)
     meta = {"run_id": run_id, "approved": approved.strip(), "backup": backup_rec,
             "started_at_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": cfg.mode,
             "kind": plan["kind"], "title": plan["title"], "source": source or {}}
+    if cfg.mode == "web":
+        meta["user"] = web_user
     _write_json(run_dir / "meta.json", meta)
 
     undo_parts: list[list[dict]] = []  # 反映できた操作ごとの戻し方（後で逆順に並べる）
@@ -249,7 +304,7 @@ def apply_plan(cfg: Config, plan: dict, api: Api, approved: str | None, backup: 
     record_apply(cfg, plan, approved, source, run_id, applied, unknown, error, bool(backup_rec.get("path")))
     return {"run_id": run_id, "run_dir": str(run_dir), "total": len(plan["ops"]), "applied": applied,
             "unknown": unknown, "ok": error is None, "error": error, "not_undoable": not_undoable,
-            "backup": backup_rec.get("path")}
+            "backup": backup_rec.get("path"), "mode": cfg.mode}
 
 
 def _add_inverse(impl, op, before, i, label, undo_parts, not_undoable) -> None:
@@ -327,7 +382,10 @@ def summary_ja(res: dict) -> str:
                      "rk verify で確かめてください。元に戻す案には入れてあります）")
     done = res["applied"] + (res.get("unknown") or 0)
     nu = len(res.get("not_undoable") or [])
-    where = f"（戻すにはバックアップから: {res['backup']}）" if res.get("backup") else "（戻すにはバックアップから）"
+    if res.get("mode") == "web":
+        where = "（この PC からはサーバーの控えを取れないため、らく助の画面で合わせてください）"
+    else:
+        where = f"（戻すにはバックアップから: {res['backup']}）" if res.get("backup") else "（戻すにはバックアップから）"
     if done and nu >= done:
         lines.append("この反映は API では元に戻せません" + where)
     elif done:

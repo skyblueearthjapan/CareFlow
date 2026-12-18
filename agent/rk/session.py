@@ -1,4 +1,4 @@
-"""API の窓口（rk.opsbase.Api の実装）と、つなぎ方（pc=ssh 転送・vps=直接）の切り替え。
+"""API の窓口（rk.opsbase.Api の実装）と、つなぎ方（pc=ssh 転送・vps=直接・web=画面と同じ https の入口）の切り替え。
 
     from rk.session import open_api
     with open_api(cfg) as api:
@@ -58,6 +58,10 @@ class RelayApi:
 def open_api(cfg: Config, tunnel_factory=SshTunnel) -> Iterator[RkApi]:
     if cfg.mode == "relay":
         yield RelayApi(relay_client(cfg))  # type: ignore[misc]
+        return
+    if cfg.mode == "web":  # SSH は張らない。本人のアカウントで画面と同じ入口へ
+        http = Http(cfg.base_url)
+        yield RkApi(http, TokenManager(cfg, http))
         return
     if cfg.mode == "vps":
         http = Http(cfg.api_base_remote)

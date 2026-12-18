@@ -18,6 +18,14 @@ from rk.transport import Runner, default_runner, remote_cmd
 
 PARAM_KEY_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 SQL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+WEB_SQL_REFUSED = ("この PC では集計の SQL は使えません。画面と同じ読み口（rk get）で答えるか、"
+                   "らく助の画面の右下のエージェントに頼んでください。")
+
+
+def refuse_in_web(cfg: Config) -> None:
+    """RK_MODE=web では SQL を使わない（SSH もサーバーの鍵も無い）。SQL を読む道はすべてここで止まる。"""
+    if cfg.mode == "web":
+        raise RkError(WEB_SQL_REFUSED)
 
 
 def parse_params(pairs: list[str] | None) -> dict[str, str]:
@@ -172,6 +180,7 @@ def psql_argv(cfg: Config, params: dict[str, str]) -> list[str]:
 
 def run_sql(cfg: Config, sql: str, params: dict[str, str] | None = None, runner: Runner = default_runner,
             name: str | None = None) -> Any:
+    refuse_in_web(cfg)
     script = wrap_sql(sql)  # relay でも先にここで形を確かめる（中継も同じ検査をする）
     if cfg.mode == "relay":
         from rk.transport import relay_client

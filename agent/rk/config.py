@@ -4,8 +4,11 @@
   RK_ENV             prod | staging（既定 prod）。staging は VPS の使い捨て試験環境（agent/staging）:
                      ポート 18101・コンテナ stg-postgres・バックアップ /opt/carelink/agent-staging/backups・
                      資格情報/トークンは ~/.rakusuke/*-staging.json・実行記録は agent/runs/staging
-  RK_MODE            pc | vps | relay（既定 pc）。relay = 中継（agent/relay）の内側口だけに話す（箱の中の CLI 用・
-                     設計 docs/plans/agent-ui/phase3-implementation-design-2026-10-12.md §2-2）
+  RK_MODE            pc | vps | relay | web（既定 pc）。relay = 中継（agent/relay）の内側口だけに話す（箱の中の CLI 用・
+                     設計 docs/plans/agent-ui/phase3-implementation-design-2026-10-12.md §2-2）。
+                     web = 事業所の管理者の PC から、本人のアカウントで画面と同じ入口（RK_BASE_URL）だけを使う
+                     （SSH・サーバーの鍵なし。rk sql と pg_dump は使えない・設計 docs/plans/rk-web-mode-design-2026-12-18.md）
+  RK_BASE_URL        web のときの API の入口（既定 https://carelink.kaipoke-api.net/api/v1・https だけ）
   RK_RELAY_URL       relay のときの内側口（http://host:port か unix:/path/to.sock）
   RK_RELAY_TOKEN     relay のときの会話ごとの合言葉（中継が CLI を起こすときに渡す）
   RK_WORK_DIR        relay のときの作業フォルダ（runs/・帳票の置き場所。箱の中で書ける所）
@@ -35,6 +38,10 @@ ICON_PATH = REPO_ROOT / "frontend" / "public" / "brand" / "rakusuke-icon-round.p
 _NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _SSH_RE = re.compile(r"^[A-Za-z0-9_.@:-]+$")
 _RELAY_URL_RE = re.compile(r"^(https?://[A-Za-z0-9_.-]+(:[0-9]+)?/?|unix:/[A-Za-z0-9_./-]+)$")
+# web の入口: https・ふつうのホスト名（IP・userinfo・ポート・クエリ・# は不可）・パスは英数字と / - _ . だけ
+_WEB_URL_RE = re.compile(r"https://([A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]*(/[A-Za-z0-9_./-]*)?")
+DEFAULT_BASE_URL = "https://carelink.kaipoke-api.net/api/v1"
+MODES = ("pc", "vps", "relay", "web")
 
 
 def _env(name: str, default: str) -> str:
@@ -63,6 +70,7 @@ class Config:
     home: Path = field(default_factory=rakusuke_dir)
     relay_url: str = ""
     relay_token: str = ""
+    base_url: str = ""  # web のときの API の入口
 
     @property
     def api_base_remote(self) -> str:
@@ -97,8 +105,8 @@ def load_config() -> Config:
         raise RkError(f"RK_ENV は prod か staging です（今: {env}）")
     d = _ENV_DEFAULTS[env]
     mode = _env("RK_MODE", "pc").lower()
-    if mode not in ("pc", "vps", "relay"):
-        raise RkError(f"RK_MODE は pc・vps・relay のどれかです（今: {mode}）")
+    if mode not in MODES:
+        raise RkError(f"RK_MODE は pc・vps・relay・web のどれかです（今: {mode}）")
     try:
         port = int(_env("RK_API_PORT", d["port"]))
     except ValueError as e:
@@ -127,6 +135,10 @@ def load_config() -> Config:
         if work:
             cfg.runs_dir = Path(work) / "runs"
             cfg.reports_dir = Path(work) / "reports"
+    if mode == "web":
+        if env != "prod" and not os.environ.get("RK_BASE_URL"):  # 既定の入口は本番。staging の資格情報で本番へ行かない
+            raise RkError("RK_MODE=web で RK_ENV=staging のときは RK_BASE_URL（試験の入口）が要ります")
+        cfg.base_url = check_web_url(_env("RK_BASE_URL", DEFAULT_BASE_URL))
     if os.environ.get("RK_RUNS_DIR"):
         cfg.runs_dir = Path(os.environ["RK_RUNS_DIR"])
     if os.environ.get("RK_SQL_DIR"):
@@ -141,6 +153,14 @@ def load_config() -> Config:
     if not re.match(r"^/[A-Za-z0-9_./-]+$", cfg.remote_dir):
         raise RkError("RK_REMOTE_DIR は / から始まる英数字のパスです")
     return cfg
+
+
+def check_web_url(url: str) -> str:
+    """RK_BASE_URL を確かめる。https で、ふつうのホスト名だけ（http・user@・クエリ・#・空白は断る）。"""
+    if not _WEB_URL_RE.fullmatch(url or "") or ".." in url.split("/"):
+        raise RkError("RK_BASE_URL は https:// から始まる、ふつうのホスト名の入口です"
+                      f"（例 {DEFAULT_BASE_URL}。http・user@・?・#・空白・ポートは使えません）")
+    return url.rstrip("/")
 
 
 def load_credentials(cfg: Config) -> tuple[str, str] | None:

@@ -1,6 +1,8 @@
 """反映の前のバックアップ（VPS で pg_dump → /opt/carelink/backups/agent-<名前>-<UTC>.sql.gz）。
 
 記録は agent/runs/backups.jsonl（{label, path, at_utc, size}）。rk apply は 30 分以内の記録を求める。
+RK_MODE=web（管理者の PC）は SSH も pg_dump も使えないので、控えは取らずに印 {kind: web, mode: web, label, at_utc}
+だけを残す。web の印は web の apply/undo だけが受け取り、pc・vps の dump の記録は web では受け取らない。
 """
 
 from __future__ import annotations
@@ -30,6 +32,8 @@ def backups_log(cfg: Config) -> Path:
 def run_backup(cfg: Config, label: str, runner: Runner = default_runner, now: datetime | None = None) -> dict:
     if not LABEL_RE.match(label or ""):
         raise RkError("--label は英小文字・数字・- だけです（例 w43-absence）")
+    if cfg.mode == "web":
+        return _web_marker(cfg, label, now or _utcnow())
     if cfg.mode == "relay":  # 中継が agent_dump ロールで取る（箱には DB への道が無い）
         from rk.transport import relay_client
         return relay_client(cfg).request("POST", "/rk/backup", {"label": label})
@@ -62,6 +66,23 @@ def run_backup(cfg: Config, label: str, runner: Runner = default_runner, now: da
     return rec
 
 
+def _web_marker(cfg: Config, label: str, now: datetime) -> dict:
+    """web では控えを取れない。反映の前に「控えは無い」と知らせた印だけを残す（ssh・subprocess は呼ばない）。"""
+    rec = {"kind": "web", "mode": "web", "label": label, "at_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+    log = backups_log(cfg)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return rec
+
+
+def usable_for(cfg: Config, rec: dict) -> bool:
+    """この記録を今のつなぎ方の apply/undo で使えるか。web は web の印だけ、ほかは web の印を使わない。"""
+    if cfg.mode == "web":
+        return rec.get("kind") == "web" and rec.get("mode") == "web"
+    return rec.get("kind") != "web" and rec.get("mode") != "web"
+
+
 def recent_backup(cfg: Config, now: datetime | None = None, minutes: int = FRESH_MINUTES) -> dict | None:
     log = backups_log(cfg)
     if not log.exists():
@@ -73,6 +94,8 @@ def recent_backup(cfg: Config, now: datetime | None = None, minutes: int = FRESH
             rec = json.loads(ln)
             at = datetime.strptime(rec["at_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
         except (ValueError, KeyError, TypeError):
+            continue
+        if not usable_for(cfg, rec):
             continue
         if timedelta(0) <= now - at <= timedelta(minutes=minutes) or timedelta(minutes=-2) <= now - at < timedelta(0):
             best = rec

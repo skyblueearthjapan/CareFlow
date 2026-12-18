@@ -31,7 +31,9 @@ def default_runner(cmd: list, input_bytes: bytes | None = None, timeout: float =
 
 
 def remote_cmd(cfg: Config, argv: list[str]) -> list[str]:
-    """VPS で argv を動かすコマンド。pc は ssh 経由（引数はシェル用に引用）、vps はそのまま。"""
+    """VPS で argv を動かすコマンド。pc は ssh 経由（引数はシェル用に引用）、vps はそのまま。web は断る。"""
+    if cfg.mode == "web":
+        raise RkError("この PC（RK_MODE=web）からはサーバーのコマンドを動かせません（SSH を使いません）")
     if cfg.mode == "vps":
         return list(argv)
     return ["ssh", "-o", "BatchMode=yes", cfg.ssh, " ".join(shlex.quote(a) for a in argv)]
@@ -54,6 +56,8 @@ class SshTunnel:
         self.port: int | None = None
 
     def __enter__(self) -> int:
+        if self.cfg.mode == "web":
+            raise RkError("この PC（RK_MODE=web）からは SSH のポート転送を張りません")
         self.port = free_port()
         cmd = [
             "ssh", "-N", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes",

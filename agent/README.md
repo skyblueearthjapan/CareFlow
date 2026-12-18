@@ -28,6 +28,7 @@ rk 自身も 15 分に 3 回までに抑えます。パスワード・トーク�
 | `pc`（既定） | 実行のたびに `ssh -N -L <空きポート>:127.0.0.1:18001 <RK_SSH>` を張り、終わったら閉じる | `ssh <RK_SSH> docker exec -i carelink-postgres psql ...` |
 | `vps` | `http://127.0.0.1:<RK_API_PORT>/api/v1` に直接 | `docker exec -i ... psql ...` |
 | `relay` | 中継（`relay/`）の内側口だけ（`RK_RELAY_URL`・`RK_RELAY_TOKEN`・`RK_WORK_DIR`）。GET と読むだけの POST だけ通り、書き込みは画面の承認番号 `ap_…` で `rk apply --approved ap_…` を中継が確かめて中継自身が行う | 中継が agent_ro ロールで |
+| `web` | 事業所の管理者の PC から、本人のアカウントで `RK_BASE_URL`（既定 `https://carelink.kaipoke-api.net/api/v1`）に直接。SSH・サーバーの鍵は使わない。手引きは `docs/rk-web-mode.md` | 使えない（`rk sql`・SQL を読むコマンドは断る。`rk backup` は印だけ） |
 
 `RK_ENV`（`prod` 既定／`staging`）: `staging` は VPS の使い捨て試験環境（`agent/staging/`）に向ける。
 ポート 18101・コンテナ `stg-postgres`・バックアップ `/opt/carelink/agent-staging/backups`・資格情報/トークンは `~/.rakusuke/*-staging.json`・実行記録は `agent/runs/staging/`。

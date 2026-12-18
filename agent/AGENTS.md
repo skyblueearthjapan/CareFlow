@@ -128,7 +128,7 @@ Claude Code は `CLAUDE.md`（この文書を読み込むだけ）、Codex は�
 ```
 PYTHONPATH=. python -m rk <コマンド> ...      # または  agent/bin/rk <コマンド> ...
 ```
-Windows の PowerShell では `$env:PYTHONPATH='.'; python -m rk ...`。つなぎ先は `RK_MODE`（`pc` = PC から SSH 経由・`vps` = サーバー上）。資格情報は環境変数か `~/.rakusuke/credentials.json`（`{"identifier": "...", "password": "..."}`・リポジトリに置かない）。**ログインを繰り返さない**（15 分に 5 回で締め出される。rk は refresh トークンを使い回す）。
+Windows の PowerShell では `$env:PYTHONPATH='.'; python -m rk ...`。つなぎ先は `RK_MODE`（`pc` = PC から SSH 経由・`vps` = サーバー上・`web` = 事業所の管理者の PC から本人のアカウントで画面と同じ入口）。資格情報は環境変数か `~/.rakusuke/credentials.json`（`{"identifier": "...", "password": "..."}`・リポジトリに置かない）。**ログインを繰り返さない**（15 分に 5 回で締め出される。rk は refresh トークンを使い回す）。
 
 | コマンド | 働き |
 |---|---|
@@ -153,6 +153,7 @@ Windows の PowerShell では `$env:PYTHONPATH='.'; python -m rk ...`。つな�
 - 案（plan.json）の `op` は許可リストにあるものだけ反映できる（担当の付け替え・今週だけ移動/取消/追加・プールへ戻す/置く・コースの担当・休み・急休代替・同行・特別訪問週間・患者の状態・固定枠・希望・NG・週を作る＝前の週をコピー `copy-week`（空の週だけ・自動スタッフ割当なし））。一覧は `rk plan check` の誤りの表示か `rk/ops/*.py`。
 - `ready: false` の案（`blockers` に理由）は `rk plan check`・`rk apply` が断る。入らない訪問だけが理由なら、管理者に選択肢で聞いて `rk plan resolve` で決めると反映できる。`source.basis_hash` のある案は `rk apply` が週を読み直して比べ、作った後に予定が変わっていれば止まる。
 - 試算・案の作成は 1 本ずつ（PC のメモリが少ない）。
+- **`RK_MODE=web`（管理者の PC・SSH なし）のとき**: `rk sql` は使えない（`rk period scope`・`rk level`・`rk courseplan`・`rk template new` など SQL で読むコマンドも断られる）。問いには `rk get`（画面と同じ読み口）で答え、それで答えられないときは「らく助の画面の右下のエージェントに頼んでください」と伝える。`rk backup` はサーバーの控えを取れず、反映の前の印（30 分有効）だけを残す。手順（backup → apply → verify）は同じで、戻すのは `rk undo` か画面。手引きは `docs/rk-web-mode.md`。
 
 ## 5-1. ならしの「変わった注文」（部品箱）
 
