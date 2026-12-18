@@ -2,8 +2,8 @@
 
 apply は「承認の記録」と「30 分以内のバックアップ」が無いと動かない。
 runs/<UTC 時刻>-<kind>/ に plan.json・meta.json・before.jsonl・log.jsonl・undo.json を残す。
-RK_MODE=web はサーバーの控えが無いので、反映の前に案の週の訪問を API で読み直して before.json に残し、
-meta.json にログインした人（/auth/me の名前だけ）を残す。
+RK_MODE=web はサーバーの控えが無いので、反映の前に案の操作が触れる日の週（ISO 週ごと）の訪問を API で読み直して
+before.json に残し、meta.json にログインした人（/auth/me の名前だけ）を残す。web で書けるのは管理者（role=admin）だけ。
 1 件ずつ API を呼び、最初の想定外で止まる。undo.json は 1 件ごとに書き直す（途中で止まっても戻せる）。
 """
 
@@ -21,7 +21,7 @@ from rk.backup import FRESH_MINUTES, backups_log, recent_backup, usable_for
 from rk.config import AGENT_DIR, Config
 from rk.journal import record_apply
 from rk.opsbase import Api, ApiError, Registry, load_all
-from rk.plan import check_plan
+from rk.plan import check_plan, op_days
 
 RUN_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[a-z0-9-]+$")
 
@@ -154,29 +154,108 @@ def check_basis(cfg: Config, plan: dict, run_sql: Callable[[str], Any] | None = 
 
 WEEK_PAGE = 500
 WEEK_MAX_PAGES = 40
+BEFORE_MAX_WEEKS = 12
 
 
-def read_week_before(plan: dict, api: Api) -> dict:
-    """案の週（月〜日）の訪問を画面と同じ GET /visits で読む（web の before.json）。週が分からない案は週なし。"""
-    try:
-        monday = _plan_monday(plan)
-    except RkError:
-        return {"week_start": None, "visits": None, "note": "案の target から週が分からないため、週の訪問は読んでいません"}
-    sunday = monday + timedelta(days=6)
+def _read_visits(api: Api, start: date, end: date) -> tuple[list, int, int]:
+    """GET /visits を start〜end で読み、id で重ねを除く。戻り値: (rows, 読んだ行の数, ページの数)。
+
+    並びは日付・開始時刻だけなので、同じ時刻の行はページをまたいで入れ替わることがある（重なり・抜けの元）。
+    """
     rows: list = []
+    seen: set = set()
+    raw = 0
     for page in range(WEEK_MAX_PAGES):
-        got = api.get("/visits", {"week_start": monday.isoformat(), "week_end": sunday.isoformat(),
+        got = api.get("/visits", {"week_start": start.isoformat(), "week_end": end.isoformat(),
                                   "limit": WEEK_PAGE, "offset": page * WEEK_PAGE}) or []
         if not isinstance(got, list):
             raise RkError("反映の前に週の訪問を読み直せません（応答が想定外）")
-        rows += got
+        raw += len(got)
+        for r in got:
+            key = r.get("id") if isinstance(r, dict) else None
+            if key is not None:
+                if key in seen:
+                    continue
+                seen.add(key)
+            rows.append(r)
         if len(got) < WEEK_PAGE:
-            break
-    else:
-        raise RkError(f"反映の前に週の訪問を読み切れません（{WEEK_PAGE * WEEK_MAX_PAGES} 件を超えました）")
-    days = (plan.get("target") or {}).get("days")
-    return {"week_start": monday.isoformat(), "week_end": sunday.isoformat(),
-            "days": days if isinstance(days, list) else None, "count": len(rows), "visits": rows}
+            return rows, raw, page + 1
+    raise RkError(f"反映の前に週の訪問を読み切れません（{WEEK_PAGE * WEEK_MAX_PAGES} 件を超えました）")
+
+
+def _read_week(api: Api, monday: date) -> dict:
+    """1 つの ISO 週（月〜日）。1 ページに収まらないときは、並びの揺れを避けるため日ごとに読み直す。"""
+    sunday = monday + timedelta(days=6)
+    rows, raw, pages = _read_visits(api, monday, sunday)
+    notes: list[str] = []
+    if pages > 1:
+        by_day: list = []
+        for k in range(7):
+            d = monday + timedelta(days=k)
+            r, n, _ = _read_visits(api, d, d)
+            by_day += r
+            if n != len(r):
+                notes.append(f"{d.isoformat()} を読むと同じ訪問が {n - len(r)} 件重なって返りました（重なりは除きました）")
+        if len(by_day) != len(rows):
+            notes.append(f"週をまとめて読んだ件数（{len(rows)}）と日ごとに読んだ件数（{len(by_day)}）が違いました。"
+                         "日ごとに読んだ方を残します")
+        rows = by_day
+    elif raw != len(rows):
+        notes.append(f"同じ訪問が {raw - len(rows)} 件重なって返りました（重なりは除きました）")
+    return {"week_start": monday.isoformat(), "week_end": sunday.isoformat(), "count": len(rows),
+            "notes": notes, "visits": rows}
+
+
+def read_week_before(plan: dict, api: Api, warn: Callable[[str], None] | None = None) -> dict:
+    """案の操作が触れる日の週（ISO 週ごと・月〜日）の訪問を画面と同じ GET /visits で読む（web の before.json）。
+
+    触れる日は rk.plan.op_days（date・曜日＋週・date_from〜date_to）。日の分からない操作（マスターの変更など）が
+    あるときは、案の target の週を足して読み、分からなかったことを warnings に残し、warn で知らせる。
+    """
+    days: set[str] = set()
+    unknown: list[dict] = []
+    for i, op in enumerate(plan.get("ops") or []):
+        if not isinstance(op, dict):
+            continue
+        got = op_days(op, plan)
+        if got:
+            days |= got
+        else:
+            unknown.append({"i": i, "op": op.get("op"), "label": op.get("label", "")})
+    t_days = (plan.get("target") or {}).get("days")
+    mondays: set[date] = set()
+    for d in days:
+        try:
+            x = date.fromisoformat(d)
+        except ValueError:
+            continue
+        mondays.add(x - timedelta(days=x.weekday()))
+    warnings: list[str] = []
+    if unknown:
+        try:
+            mondays.add(_plan_monday(plan))
+            where = "案の週だけを読みました"
+        except RkError:
+            where = "案の週も分からないため、その分は読んでいません"
+        names = "、".join(u["label"] or str(u["op"]) for u in unknown[:5]) + ("…" if len(unknown) > 5 else "")
+        warnings.append(f"日の分からない操作が {len(unknown)} 件あります（{names}）。{where}。"
+                        "この操作の前の状態は before.json には残っていません")
+    if len(mondays) > BEFORE_MAX_WEEKS:
+        raise RkError(f"この案は {len(mondays)} 週に触れます。反映の前に読み直せるのは {BEFORE_MAX_WEEKS} 週までです。"
+                      "案を分けてください")
+    weeks = [_read_week(api, m) for m in sorted(mondays)]
+    for w in weeks:
+        warnings += [f"{w['week_start']} の週: {n}" for n in w["notes"]]
+    if warn is not None:
+        for w in warnings:
+            warn(w)
+    return {"weeks": weeks, "days": sorted(days), "target_days": t_days if isinstance(t_days, list) else None,
+            "unknown_day_ops": unknown, "warnings": warnings,
+            "count": sum(w["count"] for w in weeks)}
+
+
+def _warn_stderr(msg: str) -> None:
+    print(f"注意: {msg}", file=sys.stderr)
 
 
 def _web_user(api: Api) -> dict:
@@ -203,7 +282,10 @@ def apply_plan(cfg: Config, plan: dict, api: Api, approved: str | None, backup: 
     web_before = web_user = None
     if cfg.mode == "web":  # サーバーの控えが無いので、書く前に週を読んで手元に残す（読めなければ書かない）
         web_user = _web_user(api)
-        web_before = read_week_before(plan, api)
+        if web_user.get("role") != "admin":
+            raise RkError("この PC（RK_MODE=web）から書き込めるのは、らく助の管理者のアカウントだけです"
+                          f"（いまのアカウントの役割: {web_user.get('role') or '分かりません'}）")
+        web_before = read_week_before(plan, api, warn=_warn_stderr)
     now = now or _utcnow()
     run_id = f"{now.strftime('%Y%m%d-%H%M%S')}-{_slug(plan['kind'])}"
     run_dir = cfg.runs_dir / run_id
@@ -229,6 +311,9 @@ def apply_plan(cfg: Config, plan: dict, api: Api, approved: str | None, backup: 
     unknown = 0  # 応答が無く、書けたか分からない件数（status 0）
     error = None
 
+    nu_where = ("この PC からはサーバーの控えを取れないため、戻すのは画面の取り消しになります" if cfg.mode == "web"
+                else f"バックアップから: {backup_rec.get('path')}")
+
     def write_undo() -> None:
         ops = [o for part in reversed(undo_parts) for o in part]
         _write_json(run_dir / "undo.json", {
@@ -238,7 +323,7 @@ def apply_plan(cfg: Config, plan: dict, api: Api, approved: str | None, backup: 
             "summary": [f"{run_id} で反映した {applied} 件を元に戻す（{len(ops)} 操作）"],
             "ops": ops,
             "checks": [],
-            "warnings": ([f"戻せない操作が {len(not_undoable)} 件あります（バックアップから: {backup_rec.get('path')}）"]
+            "warnings": ([f"戻せない操作が {len(not_undoable)} 件あります（{nu_where}）"]
                          if not_undoable else []),
             "not_undoable": not_undoable,
             "source_run": run_id,
@@ -360,8 +445,9 @@ def undo_run(cfg: Config, run_id: str, api: Api, approved: str | None, backup: s
     nu = plan.get("not_undoable") or []
     if nu and not partial:
         names = "、".join(x.get("label", "") for x in nu)
+        rest = "画面の取り消しで" if cfg.mode == "web" else "バックアップから"
         raise RkError(f"API で戻せない操作が {len(nu)} 件あります（{names}）。"
-                      "戻せる分だけ戻すなら --partial、全部ならバックアップから")
+                      f"戻せる分だけ戻すなら --partial、全部なら{rest}")
     if not plan.get("ops"):
         raise RkError("戻す操作がありません")
     res = apply_plan(cfg, plan, api, approved, backup, registry, now, source={"undo_of": run_id}, progress=progress)

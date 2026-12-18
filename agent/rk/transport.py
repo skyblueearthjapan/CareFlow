@@ -91,13 +91,43 @@ class SshTunnel:
         self.proc = None
 
 
-class Http:
-    """base_url（…/api/v1）への JSON の HTTP。2xx 以外は ApiError。"""
+def _origin(url: str) -> tuple[str, str, int | None]:
+    u = urllib.parse.urlsplit(url)
+    port = u.port or {"http": 80, "https": 443}.get(u.scheme.lower())
+    return u.scheme.lower(), (u.hostname or "").lower(), port
 
-    def __init__(self, base_url: str, timeout: float = 120, headers: dict | None = None):
+
+class _RedirectGuard(urllib.request.HTTPRedirectHandler):
+    """転送（30x）の守り。urllib は転送先へ Authorization を付けたまま行くので、
+    別の入口（scheme・ホスト・ポートが違う）への転送はいつも断る。allow_same_origin が偽なら同じ入口へも行かない。"""
+
+    def __init__(self, origin: tuple, allow_same_origin: bool):
+        super().__init__()
+        self.origin = origin
+        self.allow_same_origin = allow_same_origin
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        newurl = urllib.parse.urljoin(req.full_url, newurl)
+        dest = _origin(newurl)
+        if not self.allow_same_origin or dest != self.origin:
+            where = f"{dest[0]}://{dest[1]}" if dest[1] else "?"
+            raise RkError(f"API の入口が別の場所への転送（HTTP {code} → {where}）を返したので、つながずに止めました。"
+                          "ログインの情報を転送先へは送りません。入口（RK_BASE_URL）が正しいかを確かめてください")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class Http:
+    """base_url（…/api/v1）への JSON の HTTP。2xx 以外は ApiError。
+
+    転送（30x）: 別の入口へはいつも行かない。follow_redirects=False（web）なら同じ入口への転送も行かずに止める。
+    """
+
+    def __init__(self, base_url: str, timeout: float = 120, headers: dict | None = None,
+                 follow_redirects: bool = True):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.extra_headers = dict(headers or {})  # 例: 中継の User-Agent（監査ログに承認番号を残す）
+        self._opener = urllib.request.build_opener(_RedirectGuard(_origin(self.base_url), follow_redirects))
 
     def request(self, method: str, path: str, body: Any = None, params: dict | None = None,
                 token: str | None = None) -> Any:
@@ -114,7 +144,7 @@ class Http:
             headers["Authorization"] = f"Bearer {token}"
         req = urllib.request.Request(url, method=method.upper(), data=data, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with self._opener.open(req, timeout=self.timeout) as r:
                 raw = r.read().decode("utf-8")
                 return _parse(raw)
         except urllib.error.HTTPError as e:

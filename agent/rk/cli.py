@@ -250,7 +250,8 @@ def cmd_apply(args) -> int:
             print("注意: 案を作った後に予定が変わっていないかを確かめずに反映します（--no-basis-check）", file=sys.stderr)
         elif args.cfg.mode == "web":
             raise RkError("この案は「作った後に予定が変わっていないか」を SQL で確かめる案ですが、この PC（RK_MODE=web）では"
-                          " SQL を使えません。この PC で案を作り直すか、PO の了承のうえで --no-basis-check を付けてください")
+                          " SQL を使えません。SQL が使える所（らく助の画面の右下のエージェント）で案を作り直すか、"
+                          "PO の了承のうえで --no-basis-check を付けてください")
         else:
             from rk.applyrun import check_basis
             print("案を作った後に予定が変わっていないかを確かめています（読むだけ）…", file=sys.stderr)

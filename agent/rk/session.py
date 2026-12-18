@@ -60,7 +60,7 @@ def open_api(cfg: Config, tunnel_factory=SshTunnel) -> Iterator[RkApi]:
         yield RelayApi(relay_client(cfg))  # type: ignore[misc]
         return
     if cfg.mode == "web":  # SSH は張らない。本人のアカウントで画面と同じ入口へ
-        http = Http(cfg.base_url)
+        http = Http(cfg.base_url, follow_redirects=False)  # 転送で Authorization を外へ出さない
         yield RkApi(http, TokenManager(cfg, http))
         return
     if cfg.mode == "vps":

@@ -48,8 +48,51 @@ def test_config_web_default_base_url(home, monkeypatch):
     cfg = load_config()
     assert cfg.mode == "web" and cfg.base_url == DEFAULT_BASE_URL
     assert cfg.token_path == home / ".rakusuke" / "token.json"
-    monkeypatch.setenv("RK_BASE_URL", "https://example.test/api/v1/")
-    assert load_config().base_url == "https://example.test/api/v1"
+    monkeypatch.setenv("RK_BASE_URL", "https://carelink.kaipoke-api.net/api/v1/")
+    assert load_config().base_url == DEFAULT_BASE_URL
+
+
+@pytest.mark.parametrize("other", [
+    "https://example.test/api/v1",
+    "https://carelink.kaipoke-api.net.attacker.example/api/v1",
+    "https://evil-carelink.kaipoke-api.net/api/v1",
+    "https://xcarelink.kaipoke-api.net/api/v1",
+    "https://kaipoke-api.net/api/v1",
+    "https://carelink.kaipoke-api.network/api/v1",
+])
+def test_config_web_refuses_other_hosts(home, monkeypatch, other):
+    monkeypatch.setenv("RK_MODE", "web")
+    monkeypatch.setenv("RK_BASE_URL", other)
+    with pytest.raises(RkError, match="許可されていません"):
+        load_config()
+
+
+def _hosts_file(home, data):
+    d = home / ".rakusuke"
+    d.mkdir(exist_ok=True)
+    (d / "web-hosts.json").write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+
+
+def test_config_web_hosts_file_adds_host_env_alone_cannot(home, monkeypatch):
+    monkeypatch.setenv("RK_MODE", "web")
+    monkeypatch.setenv("RK_BASE_URL", "https://stg.example.test/api/v1")
+    with pytest.raises(RkError, match="web-hosts.json"):
+        load_config()  # 環境変数だけでは足せない
+    _hosts_file(home, {"hosts": ["STG.example.test"]})
+    assert load_config().base_url == "https://stg.example.test/api/v1"
+    # 書いたホストに似た名前は通らない
+    monkeypatch.setenv("RK_BASE_URL", "https://stg.example.test.attacker.example/api/v1")
+    with pytest.raises(RkError, match="許可されていません"):
+        load_config()
+
+
+@pytest.mark.parametrize("bad", ['{"hosts": ["https://x.example/api"]}', '{"hosts": "x.example"}',
+                                 "not json", '{"hosts": ["x.exa mple"]}', '{"hosts": ["127.0.0.1"]}'])
+def test_config_web_hosts_file_bad(home, monkeypatch, bad):
+    monkeypatch.setenv("RK_MODE", "web")
+    _hosts_file(home, bad)
+    with pytest.raises(RkError, match="web-hosts.json"):
+        load_config()
 
 
 def test_config_web_staging_needs_explicit_url(home, monkeypatch):
@@ -58,6 +101,9 @@ def test_config_web_staging_needs_explicit_url(home, monkeypatch):
     with pytest.raises(RkError, match="RK_BASE_URL"):
         load_config()
     monkeypatch.setenv("RK_BASE_URL", "https://stg.example.test/api/v1")
+    with pytest.raises(RkError, match="許可されていません"):
+        load_config()
+    _hosts_file(home, ["stg.example.test"])
     cfg = load_config()
     assert cfg.base_url == "https://stg.example.test/api/v1" and cfg.token_path.name == "token-staging.json"
 
@@ -297,8 +343,11 @@ def test_web_apply_writes_before_json_and_user(tmp_path, reg):
     assert res["ok"] and res["applied"] == 1 and res["mode"] == "web"
     run = Path(res["run_dir"])
     before = json.loads((run / "before.json").read_text(encoding="utf-8"))
-    assert before["week_start"] == "2026-12-14" and before["week_end"] == "2026-12-20"
-    assert before["visits"][0]["staff"] == "S1"  # 書く前の状態
+    (wk,) = before["weeks"]
+    assert wk["week_start"] == "2026-12-14" and wk["week_end"] == "2026-12-20"
+    assert wk["visits"][0]["staff"] == "S1"  # 書く前の状態
+    # この操作は日が分からない → 案の週を読み、分からなかったことを残す
+    assert before["unknown_day_ops"][0]["label"] == "v1 → S9" and "日の分からない操作" in before["warnings"][0]
     meta = json.loads((run / "meta.json").read_text(encoding="utf-8"))
     assert meta["mode"] == "web" and meta["backup"]["kind"] == "web"
     assert meta["user"] == {"id": "u1", "username": "kobayashi", "display_name": "小林", "role": "admin"}
@@ -358,3 +407,296 @@ def test_web_apply_basis_hash_needs_sql_refused(home, monkeypatch, capsys, tmp_p
     assert cli.main(["backup", "--label", "x"]) == 0
     assert cli.main(["apply", str(f), "--approved", "今泉"]) == 1
     assert "SQL を使えません" in capsys.readouterr().err
+
+
+# ---------- 管理者だけ・控えの範囲・undo の言葉 ----------
+def test_web_apply_refused_for_non_admin(tmp_path, reg):
+    cfg = _web(tmp_path)
+
+    class Staff(FakeApi):
+        def get(self, path, params=None):
+            if path == "/auth/me":
+                return {"id": "u2", "username": "nurse", "role": "staff"}
+            return super().get(path, params)
+    api = Staff()
+    _write_log(cfg, MARK)
+    with pytest.raises(RkError, match="管理者"):
+        apply_plan(cfg, _plan(), api, approved="今泉", registry=reg, now=NOW)
+    assert api.calls == []  # 週も読まず、書きもしない
+    assert not [p for p in cfg.runs_dir.iterdir() if p.is_dir()]
+
+
+class RangeApi(FakeApi):
+    """/visits を week_start〜week_end で絞って返す（日ごとに 1 件）。"""
+
+    def __init__(self, rows):
+        super().__init__()
+        self.rows = rows
+
+    def get(self, path, params=None):
+        if path == "/visits":
+            self.calls.append(("GET", path, params))
+            got = [r for r in self.rows if params["week_start"] <= r["date"] <= params["week_end"]]
+            return got[params["offset"]:params["offset"] + params["limit"]]
+        return super().get(path, params)
+
+
+def test_web_before_reads_every_week_the_ops_touch(tmp_path, reg, capsys):
+    from rk.applyrun import read_week_before
+    rows = [{"id": "a", "date": "2026-12-16"}, {"id": "b", "date": "2026-12-23"}, {"id": "c", "date": "2026-12-30"},
+            {"id": "z", "date": "2027-01-06"}]
+    api = RangeApi(rows)
+    plan = {"kind": "x", "title": "t", "target": {"iso_year": 2026, "iso_week": 51},
+            "ops": [{"op": "o", "date": "2026-12-16", "label": "一つ目"},
+                    {"op": "o", "date_from": "2026-12-22", "date_to": "2026-12-23", "label": "二つ目"},
+                    {"op": "o", "iso_year": 2026, "iso_week": 53, "weekday": 2, "label": "三つ目"}]}
+    before = read_week_before(plan, api)
+    assert [w["week_start"] for w in before["weeks"]] == ["2026-12-14", "2026-12-21", "2026-12-28"]
+    assert [[v["id"] for v in w["visits"]] for w in before["weeks"]] == [["a"], ["b"], ["c"]]
+    assert before["days"] == ["2026-12-16", "2026-12-22", "2026-12-23", "2026-12-30"]
+    assert before["warnings"] == [] and before["unknown_day_ops"] == [] and before["count"] == 3
+
+
+def test_web_before_warns_when_days_unknown(tmp_path):
+    from rk.applyrun import read_week_before
+    api = RangeApi([])
+    warned = []
+    plan = {"kind": "x", "title": "t", "target": {},
+            "ops": [{"op": "patient-status", "patient_id": "p1", "label": "入院にする"}]}
+    before = read_week_before(plan, api, warn=warned.append)
+    assert before["weeks"] == [] and before["unknown_day_ops"][0]["label"] == "入院にする"
+    assert warned == before["warnings"] and "案の週も分からない" in warned[0]
+    assert not any(c[1] == "/visits" for c in api.calls)
+
+
+def test_web_apply_prints_unknown_day_warning(tmp_path, reg, capsys):
+    cfg = _web(tmp_path)
+    _write_log(cfg, MARK)
+    apply_plan(cfg, _plan(), FakeApi(), approved="今泉", registry=reg, now=NOW)
+    assert "注意: 日の分からない操作が 1 件あります" in capsys.readouterr().err
+
+
+def test_web_before_dedupes_and_rereads_per_day_when_paged(monkeypatch):
+    from rk import applyrun
+    monkeypatch.setattr(applyrun, "WEEK_PAGE", 2)
+
+    class Shaky(RangeApi):
+        """週をまとめて読むと、ページをまたいで同じ行が重なり 1 件が抜ける（並びの揺れ）。"""
+
+        def get(self, path, params=None):
+            if path == "/visits" and params["week_start"] != params["week_end"]:
+                self.calls.append(("GET", path, params))
+                pages = [[self.rows[0], self.rows[1]], [self.rows[1], self.rows[2]], [self.rows[3]]]
+                k = params["offset"] // params["limit"]
+                return pages[k] if k < len(pages) else []
+            return super().get(path, params)
+    rows = [{"id": "a", "date": "2026-12-14"}, {"id": "b", "date": "2026-12-14"},
+            {"id": "c", "date": "2026-12-15"}, {"id": "d", "date": "2026-12-15"}, {"id": "e", "date": "2026-12-16"}]
+    api = Shaky(rows)
+    plan = {"kind": "x", "title": "t", "target": {}, "ops": [{"op": "o", "date": "2026-12-15", "label": "x"}]}
+    before = applyrun.read_week_before(plan, api)
+    (wk,) = before["weeks"]
+    assert sorted(v["id"] for v in wk["visits"]) == ["a", "b", "c", "d", "e"]  # 日ごとに読み直した
+    assert wk["count"] == 5 and any("日ごとに読んだ件数（5）" in n for n in wk["notes"])
+    assert any("2026-12-14 の週" in w for w in before["warnings"])
+
+
+def test_web_undo_json_wording_for_irreversible(tmp_path):
+    cfg = _web(tmp_path)
+
+    class OneWay(SetStaff):
+        name = "t-one-way"
+
+        def inverse(self, op, before):
+            return None
+    r = Registry()
+    r.add(OneWay)
+    _write_log(cfg, MARK)
+    plan = _plan()
+    plan["ops"][0]["op"] = "t-one-way"
+    res = apply_plan(cfg, plan, FakeApi(), approved="今泉", registry=r, now=NOW)
+    undo = json.loads((Path(res["run_dir"]) / "undo.json").read_text(encoding="utf-8"))
+    assert undo["warnings"] == ["戻せない操作が 1 件あります（この PC からはサーバーの控えを取れないため、"
+                                "戻すのは画面の取り消しになります）"]
+    assert "None" not in json.dumps(undo, ensure_ascii=False)
+
+
+def test_web_basis_refusal_points_to_widget(home, monkeypatch, capsys, tmp_path):
+    from rk import cli
+    _no_subprocess(monkeypatch)
+    monkeypatch.setenv("RK_MODE", "web")
+    monkeypatch.setenv("RK_RUNS_DIR", str(tmp_path / "runs"))
+    plan = {"kind": "noop", "title": "試験", "target": {"date": "2026-12-16"}, "summary": ["0"],
+            "ops": [{"op": "noop", "label": "何もしない"}], "checks": [], "warnings": [],
+            "source": {"basis_hash": "abc"}}
+    f = tmp_path / "plan.json"
+    f.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    cli.main(["backup", "--label", "x"])
+    assert cli.main(["apply", str(f), "--approved", "今泉"]) == 1
+    err = capsys.readouterr().err
+    assert "SQL が使える所（らく助の画面の右下のエージェント）で案を作り直すか" in err
+    assert "この PC で案を作り直す" not in err
+
+
+# ---------- トークンの入口 ----------
+def _jwt(exp):
+    import base64
+    body = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).decode().rstrip("=")
+    return f"x.{body}.y"
+
+
+class TokHttp:
+    def __init__(self, acc):
+        self.acc = acc
+        self.calls = []
+
+    def request(self, method, path, body=None, params=None, token=None):
+        self.calls.append(path)
+        return {"access_token": self.acc, "refresh_token": _jwt(2_000_000)}
+
+
+def test_token_bound_to_origin(home, monkeypatch):
+    from rk.auth import TokenManager
+    monkeypatch.setenv("RK_IDENTIFIER", "a")
+    monkeypatch.setenv("RK_PASSWORD", "b")
+    now = 1_000_000.0
+    pc = load_config()
+    # origin の無い古い token.json（pc で取ったもの）は pc・vps ではそのまま使える
+    pc.home.mkdir(parents=True, exist_ok=True)
+    old = _jwt(now + 3000)
+    pc.token_path.write_text(json.dumps({"access_token": old, "access_expires_at": now + 3000,
+                                         "refresh_token": _jwt(now + 9e5), "refresh_expires_at": now + 9e5}))
+    assert TokenManager(pc, TokHttp("new"), now=lambda: now).access_token() == old
+    monkeypatch.setenv("RK_MODE", "vps")
+    assert TokenManager(load_config(), TokHttp("new"), now=lambda: now).access_token() == old
+    # web は origin の無いトークンを使わない（refresh も送らず、ログインし直す）
+    monkeypatch.setenv("RK_MODE", "web")
+    web = load_config()
+    acc = _jwt(now + 3600)
+    http = TokHttp(acc)
+    tm = TokenManager(web, http, now=lambda: now)
+    assert tm.access_token() == acc and http.calls == ["/auth/login"]
+    assert json.loads(web.token_path.read_text())["origin"] == f"web:{DEFAULT_BASE_URL}"
+    assert TokenManager(web, TokHttp("x"), now=lambda: now).access_token() == acc  # 同じ入口では使い回す
+    # 入口が変わったら（許可した試験の入口へ）、前の入口のトークンは使わない
+    _hosts_file(home, {"hosts": ["stg.example.test"]})
+    monkeypatch.setenv("RK_BASE_URL", "https://stg.example.test/api/v1")
+    other = load_config()
+    h2 = TokHttp(_jwt(now + 1800))
+    assert TokenManager(other, h2, now=lambda: now).access_token() == _jwt(now + 1800)
+    assert h2.calls == ["/auth/login"]
+    # web で取ったトークンは pc では使わない
+    monkeypatch.delenv("RK_MODE")
+    monkeypatch.delenv("RK_BASE_URL")
+    h3 = TokHttp(_jwt(now + 1200))
+    assert TokenManager(load_config(), h3, now=lambda: now).access_token() == _jwt(now + 1200)
+    assert h3.calls == ["/auth/login"]
+
+
+# ---------- 転送（30x）で Authorization を外へ出さない ----------
+def _server(handler_factory):
+    import http.server
+    import threading
+    srv = http.server.HTTPServer(("127.0.0.1", 0), handler_factory)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def _recorder(log):
+    import http.server
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            log.append((self.path, self.headers.get("Authorization")))
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    return H
+
+
+def _redirector(log, location_of):
+    import http.server
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            log.append((self.path, self.headers.get("Authorization")))
+            self.send_response(302)
+            self.send_header("Location", location_of(self))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    return H
+
+
+@pytest.mark.parametrize("follow", [True, False])
+def test_http_never_sends_authorization_to_other_origin(follow):
+    from rk.transport import Http
+    got_elsewhere: list = []
+    first: list = []
+    other = _server(_recorder(got_elsewhere))
+    src = _server(_redirector(first, lambda h: f"http://127.0.0.1:{other.server_port}/api/v1/me"))
+    try:
+        http = Http(f"http://127.0.0.1:{src.server_port}/api/v1", timeout=5, follow_redirects=follow)
+        with pytest.raises(RkError, match="転送"):
+            http.request("GET", "/auth/me", token="tok-secret")
+    finally:
+        src.shutdown()
+        other.shutdown()
+    assert first == [("/api/v1/auth/me", "Bearer tok-secret")]
+    assert got_elsewhere == []  # 転送先へは 1 度も行かない（Authorization も送らない）
+
+
+def test_http_web_does_not_follow_same_origin_redirect_but_pc_does():
+    from rk.transport import Http
+    log: list = []
+    import http.server
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            log.append((self.path, self.headers.get("Authorization")))
+            if self.path.endswith("/old"):
+                self.send_response(307)
+                self.send_header("Location", "/api/v1/new")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = b'{"ok": 1}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = _server(H)
+    try:
+        base = f"http://127.0.0.1:{srv.server_port}/api/v1"
+        with pytest.raises(RkError, match="転送"):
+            Http(base, timeout=5, follow_redirects=False).request("GET", "/old", token="t")
+        assert log == [("/api/v1/old", "Bearer t")]
+        log.clear()
+        assert Http(base, timeout=5).request("GET", "/old", token="t") == {"ok": 1}  # pc・vps は同じ入口へは今までどおり
+        assert [p for p, _ in log] == ["/api/v1/old", "/api/v1/new"]
+    finally:
+        srv.shutdown()
+
+
+def test_open_api_web_disables_redirects(tmp_path, monkeypatch):
+    from rk import session
+    made = []
+
+    class FakeHttp:
+        def __init__(self, base_url, *a, **k):
+            made.append((base_url, k.get("follow_redirects", True)))
+    monkeypatch.setattr(session, "Http", FakeHttp)
+    with session.open_api(_web(tmp_path)):
+        pass
+    assert made == [(DEFAULT_BASE_URL, False)]

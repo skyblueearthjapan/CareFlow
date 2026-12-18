@@ -8,7 +8,9 @@
                      設計 docs/plans/agent-ui/phase3-implementation-design-2026-10-12.md §2-2）。
                      web = 事業所の管理者の PC から、本人のアカウントで画面と同じ入口（RK_BASE_URL）だけを使う
                      （SSH・サーバーの鍵なし。rk sql と pg_dump は使えない・設計 docs/plans/rk-web-mode-design-2026-12-18.md）
-  RK_BASE_URL        web のときの API の入口（既定 https://carelink.kaipoke-api.net/api/v1・https だけ）
+  RK_BASE_URL        web のときの API の入口（既定 https://carelink.kaipoke-api.net/api/v1・https だけ）。
+                     ホストは carelink.kaipoke-api.net だけ。ほかのホスト（試験の入口など）は ~/.rakusuke/web-hosts.json
+                     （{"hosts": ["stg.example.net"]}）に書いたときだけ通す。環境変数だけではホストを足せない
   RK_RELAY_URL       relay のときの内側口（http://host:port か unix:/path/to.sock）
   RK_RELAY_TOKEN     relay のときの会話ごとの合言葉（中継が CLI を起こすときに渡す）
   RK_WORK_DIR        relay のときの作業フォルダ（runs/・帳票の置き場所。箱の中で書ける所）
@@ -39,8 +41,11 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _SSH_RE = re.compile(r"^[A-Za-z0-9_.@:-]+$")
 _RELAY_URL_RE = re.compile(r"^(https?://[A-Za-z0-9_.-]+(:[0-9]+)?/?|unix:/[A-Za-z0-9_./-]+)$")
 # web の入口: https・ふつうのホスト名（IP・userinfo・ポート・クエリ・# は不可）・パスは英数字と / - _ . だけ
-_WEB_URL_RE = re.compile(r"https://([A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]*(/[A-Za-z0-9_./-]*)?")
+_WEB_URL_RE = re.compile(r"https://(([A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]*)(/[A-Za-z0-9_./-]*)?")
+_HOST_RE = re.compile(r"([a-z0-9-]+\.)+[a-z][a-z0-9-]*")
 DEFAULT_BASE_URL = "https://carelink.kaipoke-api.net/api/v1"
+DEFAULT_WEB_HOST = "carelink.kaipoke-api.net"
+WEB_HOSTS_FILE = "web-hosts.json"
 MODES = ("pc", "vps", "relay", "web")
 
 
@@ -138,7 +143,7 @@ def load_config() -> Config:
     if mode == "web":
         if env != "prod" and not os.environ.get("RK_BASE_URL"):  # 既定の入口は本番。staging の資格情報で本番へ行かない
             raise RkError("RK_MODE=web で RK_ENV=staging のときは RK_BASE_URL（試験の入口）が要ります")
-        cfg.base_url = check_web_url(_env("RK_BASE_URL", DEFAULT_BASE_URL))
+        cfg.base_url = check_web_url(_env("RK_BASE_URL", DEFAULT_BASE_URL), allowed_web_hosts(cfg.home))
     if os.environ.get("RK_RUNS_DIR"):
         cfg.runs_dir = Path(os.environ["RK_RUNS_DIR"])
     if os.environ.get("RK_SQL_DIR"):
@@ -155,11 +160,38 @@ def load_config() -> Config:
     return cfg
 
 
-def check_web_url(url: str) -> str:
-    """RK_BASE_URL を確かめる。https で、ふつうのホスト名だけ（http・user@・クエリ・#・空白は断る）。"""
-    if not _WEB_URL_RE.fullmatch(url or "") or ".." in url.split("/"):
+def allowed_web_hosts(home: Path) -> set[str]:
+    """web で話してよいホスト。既定の 1 つと、~/.rakusuke/web-hosts.json に本人が書いたものだけ（環境変数では足せない）。"""
+    hosts = {DEFAULT_WEB_HOST}
+    p = home / WEB_HOSTS_FILE
+    if not p.exists():
+        return hosts
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise RkError(f"{p} を読めません（{{\"hosts\": [\"ホスト名\"]}} の形で書いてください）") from e
+    listed = d.get("hosts") if isinstance(d, dict) else d
+    if not isinstance(listed, list):
+        raise RkError(f"{p} は {{\"hosts\": [\"ホスト名\"]}} の形で書いてください")
+    for h in listed:
+        h = str(h).strip().lower()
+        if not _HOST_RE.fullmatch(h):
+            raise RkError(f"{p} に、ふつうのホスト名でないものがあります: {h!r}（https:// やパスは付けません）")
+        hosts.add(h)
+    return hosts
+
+
+def check_web_url(url: str, allowed_hosts: set[str] | frozenset[str] = frozenset({DEFAULT_WEB_HOST})) -> str:
+    """RK_BASE_URL を確かめる。https で、許可したホストだけ（http・user@・クエリ・#・空白・ほかのホストは断る）。"""
+    m = _WEB_URL_RE.fullmatch(url or "")
+    if not m or ".." in url.split("/"):
         raise RkError("RK_BASE_URL は https:// から始まる、ふつうのホスト名の入口です"
                       f"（例 {DEFAULT_BASE_URL}。http・user@・?・#・空白・ポートは使えません）")
+    host = m.group(1).lower()
+    if host not in allowed_hosts:
+        raise RkError(f"RK_BASE_URL のホスト {host} は許可されていません（使えるのは {DEFAULT_WEB_HOST} だけです）。"
+                      f"試験の入口などを使うときは、~/.rakusuke/{WEB_HOSTS_FILE} に "
+                      '{"hosts": ["ホスト名"]} と書いてください')
     return url.rstrip("/")
 
 

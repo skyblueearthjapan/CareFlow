@@ -3,6 +3,8 @@
 順番: 期限内の access → refresh（30 日）→ それも無ければ 1 回だけログイン。
 ログインは 15 分 5 回の制限があるので、失敗しても繰り返さない。さらに 15 分に 3 回までに自分で抑える。
 トークン・パスワードは画面に出さない。
+token.json には入口（origin）を残し、今の入口と違うトークンは使わない（web の入口のトークンを別の入口へ送らない）。
+pc・vps の入口は "server"（サーバーの中の API）。origin の無い古い token.json は "server" として読む（web では使わない）。
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ REFRESH_FALLBACK_SEC = 30 * 24 * 3600
 MARGIN_SEC = 60
 LOGIN_WINDOW_SEC = 15 * 60
 LOGIN_MAX_IN_WINDOW = 3
+SERVER_ORIGIN = "server"  # pc・vps（サーバーの中の API。origin の無い古い token.json もこれ）
 
 
 def jwt_exp(token: str) -> float | None:
@@ -40,20 +43,29 @@ class TokenManager:
         self.now = now
 
     # --- キャッシュ ---
+    @property
+    def origin(self) -> str:
+        return f"web:{self.cfg.base_url}" if self.cfg.mode == "web" else SERVER_ORIGIN
+
     def load(self) -> dict | None:
+        """今の入口で取ったトークンだけを返す（入口の違うものは無いものとして扱う）。"""
         p = self.cfg.token_path
         if not p.exists():
             return None
         try:
-            return json.loads(p.read_text(encoding="utf-8"))
+            rec = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
+        if not isinstance(rec, dict) or rec.get("origin", SERVER_ORIGIN) != self.origin:
+            return None
+        return rec
 
     def save(self, tokens: dict) -> dict:
         now = self.now()
         access, refresh = tokens["access_token"], tokens.get("refresh_token")
         old = self.load() or {}
         rec = {
+            "origin": self.origin,
             "access_token": access,
             "access_expires_at": jwt_exp(access) or now + ACCESS_FALLBACK_SEC,
             "refresh_token": refresh or old.get("refresh_token"),

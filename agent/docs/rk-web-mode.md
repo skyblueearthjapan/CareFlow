@@ -24,8 +24,17 @@ SSH もサーバーの鍵も使いません。設計は `../../docs/plans/rk-web
 
    別の入口を使うときだけ `RK_BASE_URL` を設定します。`https://` で始まる、ふつうのホスト名だけを受け付けます。
    http・IP アドレス・`user@`・ポート・`?`・`#`・空白は断ります。
+   ホストは `carelink.kaipoke-api.net` だけを通します。似た名前（`carelink.kaipoke-api.net.attacker.example` など）も断ります。
+   試験の入口など別のホストを使うときは、`~/.rakusuke/web-hosts.json` にホスト名を書きます（環境変数だけでは足せません）。
+
+   ```json
+   {"hosts": ["stg.example.net"]}
+   ```
 
 ログインの決まりは pc と同じです。トークンは `~/.rakusuke/token.json` に保存し、使い回します。
+トークンには入口（`origin`）を書き、入口が違うトークンは使いません（ログインし直します）。
+pc・vps で取った古い `token.json`（`origin` が無いもの）は、web では使いません。
+入口が転送（HTTP 30x）を返したときは、転送先へは行かずに止めます（ログインの情報を外へ送らないため）。
 ログインは 15 分に 3 回までに抑えます（らく助は 15 分に 5 回で締め出すため）。
 パスワードとトークンは画面にも記録にも出しません。
 
@@ -39,7 +48,7 @@ SSH もサーバーの鍵も使いません。設計は `../../docs/plans/rk-web
 | `rk apply`・`rk verify`・`rk undo` | `rk courseplan`（`--from-raw` のときだけ動く） |
 | `rk week preview-clear`・`preview-generate` | `rk template new`・`commit`（マスターを SQL で読むため。`commit --no-master-check` は案が `ready:false` になる） |
 | `rk template draft-*`（画面の下書き）・`solve`・`whatif`・`move`・`compare`・`report`・`list` | `rk plan submit`（中継の中だけ。今までと同じ） |
-| `rk journal`・`rk progress` | `source.basis_hash` のある案の `rk apply`（作った後の変化を SQL で確かめるため。PO の了承のうえで `--no-basis-check`） |
+| `rk journal`・`rk progress` | `source.basis_hash` のある案の `rk apply`（作った後の変化を SQL で確かめるため。SQL が使える所（らく助の画面の右下のエージェント）で案を作り直すか、PO の了承のうえで `--no-basis-check`） |
 
 断るときの言葉は「この PC では集計の SQL は使えません。画面と同じ読み口（rk get）で答えるか、らく助の画面の右下のエージェントに頼んでください。」です。
 最新のカイポケは読めません。らく助にある最後の写しだけが読めます。カイポケから取り直すときは、画面の右下のエージェントに頼みます。
@@ -52,8 +61,13 @@ SSH もサーバーの鍵も使いません。設計は `../../docs/plans/rk-web
 - `rk apply`・`rk undo` は、`--approved "<誰が・いつ>"` と 30 分以内の web の印が無いと動きません。
 - web の印は pc・vps の反映では使えません。pc・vps で取った控えの記録も、web の反映では使えません。
 - `--backup` は web では使えません。
-- 反映の前に、案の週（月〜日）の訪問を画面と同じ読み口で読み、`runs/<実行>/before.json` に残します。読めなければ書きません。
+- web で書けるのは、らく助の管理者のアカウント（`/auth/me` の役割が admin）だけです。ほかの役割では `rk apply`・`rk undo` を断ります。
+- 反映の前に、案の操作が触れる日の週（ISO 週ごと・月〜日）の訪問を画面と同じ読み口で読み、`runs/<実行>/before.json` に残します。読めなければ書きません。
+  - 触れる日は、操作の日付・曜日＋週・`date_from`〜`date_to` から求めます。触れる週は 12 週までです。
+  - 日の分からない操作（マスターの変更など）があるときは、案の週を読み、「注意: 日の分からない操作が…」と画面に出し、`before.json` の `warnings` に残します。
+  - 1 ページ（500 件）に収まらない週は日ごとに読み直し、同じ訪問の重なりは除きます。件数が合わないときは `warnings` に残します。
 - 実行の記録（`meta.json`）に `mode: web` と、ログインした人（ID・名前・役割だけ）を残します。
 
 **サーバー側の控えはありません。** 戻すときは `rk undo <実行>`（了承が要る）か、らく助の画面で合わせます。
 画面から戻せない操作（週を型から作るなど）は、この PC からは戻す手段がありません。案の時点で必ず伝えます。
+元に戻す案（`undo.json`）にも「この PC からはサーバーの控えを取れないため、戻すのは画面の取り消しになります」と書きます。
