@@ -340,6 +340,7 @@ describe('TasksPage のやることを付ける日付の既定', () => {
   });
 
   function lastDefaultDate(): string {
+    expect(addTaskDialogProps).toHaveBeenCalled();
     const calls = addTaskDialogProps.mock.calls;
     return (calls[calls.length - 1]?.[0] as { defaultDate: string }).defaultDate;
   }
@@ -360,11 +361,18 @@ describe('TasksPage のやることを付ける日付の既定', () => {
     expect(lastDefaultDate()).toBe('2026-11-06');
   });
 
-  it('JST の 23:59 は UTC と同じ日付でも翌日、月末・年末をまたぐ', () => {
+  it('JST の 12/31 23:59 は翌日の 1/1 (月末・年末をまたぐ)', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     // UTC 2026-12-31 14:59 = JST 2026-12-31 23:59
     vi.setSystemTime(new Date('2026-12-31T14:59:00Z'));
     render(<TasksPage />);
     expect(lastDefaultDate()).toBe('2027-01-01');
+  });
+
+  it('UTC 12/31 15:30 (JST 1/1 00:30) は JST の翌日の 1/2', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-31T15:30:00Z'));
+    render(<TasksPage />);
+    expect(lastDefaultDate()).toBe('2027-01-02');
   });
 });

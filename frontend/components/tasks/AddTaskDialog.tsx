@@ -34,7 +34,7 @@ const YMD = /^\d{4}-\d{2}-\d{2}$/;
 interface AddTaskDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** 日付の既定 (YYYY-MM-DD)。やることのページは翌日 (JST)・訪問の詳細はその訪問の日。 */
+  /** 日付の既定 (YYYY-MM-DD)。やることのページは翌日 (JST) を渡す。 */
   defaultDate: string;
 }
 
