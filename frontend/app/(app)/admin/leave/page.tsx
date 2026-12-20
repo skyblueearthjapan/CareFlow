@@ -1,7 +1,9 @@
 'use client';
 
 /**
- * /admin/leave — 「休み・勤務表」(PC・管理者だけ)。
+ * /admin/leave — 「休み・勤務表」(PC)。管理者は操作する。一般は見るだけ
+ * (staff-view-all-design-2026-12-20: 承認・却下・マスの入力・事業所の休み・確定・
+ * カイポケとの差分・勤務表の作り直し・Google ドライブの設定を出さない／呼ばない)。
  *
  * 正典: docs/plans/leave-and-kinmu-sheet-design-2026-10-20.md §5・
  * モック docs/mockups/leave-admin-mock-2026-10-20.html「休み・勤務表（案A）」。
@@ -39,7 +41,7 @@ import { LeaveConfirmOutcome } from '@/components/leave/LeaveConfirmOutcome';
 import { LeavePendingPanel } from '@/components/leave/LeavePendingPanel';
 import { LeaveSheetGrid } from '@/components/leave/LeaveSheetGrid';
 import { cn } from '@/lib/utils';
-import { isAdminRole } from '@/lib/rbac';
+import { canViewAll, isAdminRole } from '@/lib/rbac';
 import {
   addMonths,
   cellKey,
@@ -126,6 +128,9 @@ function describeResult(r: LeaveDayResult): string {
 function LeaveSheetPage() {
   const { data: session, status: sessionStatus } = useSession();
   const isAdmin = isAdminRole(session?.user?.role);
+  // 一般は見るだけ (staff-view-all-design-2026-12-20)。
+  const viewAll = canViewAll(session?.user?.role);
+  const readOnly = !isAdmin;
   const params = useSearchParams();
   const linkStaff = params.get('staff');
   const linkDate = params.get('date');
@@ -134,7 +139,7 @@ function LeaveSheetPage() {
   const [month, setMonth] = useState<string>(
     () => parseMonthParam(linkMonth) ?? parseMonthParam(linkDate) ?? upcomingLeaveMonth(),
   );
-  const monthQuery = useLeaveMonth(month, isAdmin);
+  const monthQuery = useLeaveMonth(month, viewAll);
   const view = monthQuery.data;
 
   const [stamp, setStamp] = useState<Stamp>('pointer');
@@ -387,8 +392,8 @@ function LeaveSheetPage() {
   cellClickRef.current = (staffId, date, el) => {
     if (busyRef.current.has(cellKey(staffId, date))) return;
     const cell = cellByKey.get(cellKey(staffId, date));
-    // 押すと入るもの: 申請中のマスは上書きせず小窓を出す
-    if (stamp !== 'pointer' && !cell?.pending) {
+    // 押すと入るもの: 申請中のマスは上書きせず小窓を出す (見るだけの人はいつも小窓)
+    if (!readOnly && stamp !== 'pointer' && !cell?.pending) {
       const leave = cell?.leave_type ?? null;
       if (stamp === 'clear') {
         if (leave) doCancelLeave(staffId, date);
@@ -477,12 +482,16 @@ function LeaveSheetPage() {
       <RakusukeTitle
         pose="calendar"
         title="休み・勤務表"
-        subtitle="全員の月の休みを見て、申請を承認し、足りない人に休みを足して、月を確定します。"
+        subtitle={
+          readOnly
+            ? '全員の月の休みと申請中の休み、勤務表を見られます（見るだけ）。'
+            : '全員の月の休みを見て、申請を承認し、足りない人に休みを足して、月を確定します。'
+        }
       />
     </header>
   );
 
-  if (!isAdmin) {
+  if (!viewAll) {
     return (
       <section className="space-y-4">
         {header}
@@ -530,30 +539,32 @@ function LeaveSheetPage() {
             </Button>
             {view && <ConfirmBadge view={view} />}
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={!view}
-              onClick={() => setClosedOpen(true)}
-            >
-              事業所の休み
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={!view || view.pending.length === 0 || busyCells.size > 0}
-              onClick={() => setBulkOpen(true)}
-            >
-              申請をまとめて承認
-              <span className="rounded-full bg-brand-primary px-2 text-xs font-bold text-white tnum">
-                {view?.pending.length ?? 0}
-              </span>
-            </Button>
-            <Button type="button" disabled={!view} onClick={() => setConfirmOpen(true)}>
-              この月を確定して通知
-            </Button>
-          </div>
+          {readOnly ? null : (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!view}
+                onClick={() => setClosedOpen(true)}
+              >
+                事業所の休み
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!view || view.pending.length === 0 || busyCells.size > 0}
+                onClick={() => setBulkOpen(true)}
+              >
+                申請をまとめて承認
+                <span className="rounded-full bg-brand-primary px-2 text-xs font-bold text-white tnum">
+                  {view?.pending.length ?? 0}
+                </span>
+              </Button>
+              <Button type="button" disabled={!view} onClick={() => setConfirmOpen(true)}>
+                この月を確定して通知
+              </Button>
+            </div>
+          )}
         </div>
 
         {view && <StatusLine view={view} />}
@@ -565,48 +576,56 @@ function LeaveSheetPage() {
           />
         )}
 
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs text-text-muted">押すと入るもの</span>
-          <div
-            role="group"
-            aria-label="押すと入るもの"
-            className="flex flex-wrap gap-1 rounded-lg bg-bg-muted p-1"
-          >
-            {(['pointer', ...LEAVE_STAMP_TYPES, 'clear'] as Stamp[]).map((s) => (
-              <button
-                key={s}
-                type="button"
-                aria-pressed={stamp === s}
-                onClick={() => {
-                  setPop(null);
-                  setStamp(s);
-                }}
-                className={cn(
-                  'inline-flex min-h-[34px] items-center gap-1.5 rounded-md border px-2.5 text-sm',
-                  stamp === s
-                    ? 'border-border-strong bg-bg-base font-bold text-text-primary shadow-sm'
-                    : 'border-transparent text-text-secondary',
-                )}
+        {readOnly ? (
+          <p className="text-sm text-text-secondary" data-testid="stamp-hint">
+            見るだけです。申請は表の上の「申請中」に並びます。マスを押すと、その日の内容が出ます。
+          </p>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-text-muted">押すと入るもの</span>
+              <div
+                role="group"
+                aria-label="押すと入るもの"
+                className="flex flex-wrap gap-1 rounded-lg bg-bg-muted p-1"
               >
-                {s !== 'pointer' && (
-                  <i
-                    aria-hidden
+                {(['pointer', ...LEAVE_STAMP_TYPES, 'clear'] as Stamp[]).map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    aria-pressed={stamp === s}
+                    onClick={() => {
+                      setPop(null);
+                      setStamp(s);
+                    }}
                     className={cn(
-                      'h-3.5 w-4 rounded-sm border border-border-strong',
-                      STAMP_SWATCH[s],
+                      'inline-flex min-h-[34px] items-center gap-1.5 rounded-md border px-2.5 text-sm',
+                      stamp === s
+                        ? 'border-border-strong bg-bg-base font-bold text-text-primary shadow-sm'
+                        : 'border-transparent text-text-secondary',
                     )}
-                  />
-                )}
-                {s === 'pointer' ? '選んで操作' : s === 'clear' ? '取り消す' : LEAVE_LABEL[s]}
-              </button>
-            ))}
-          </div>
-        </div>
-        <p className="text-sm text-text-secondary" data-testid="stamp-hint">
-          {stamp === 'pointer'
-            ? '申請は表の上の「申請中」に並び、表の日付の上に「申N」と件数が出ます。マスを押すとその日の内容と操作が出ます。上の「押すと入るもの」を選ぶと、押したマスにそのまま入ります（続けて何マスでも）。'
-            : `「${stamp === 'clear' ? '取り消す' : LEAVE_LABEL[stamp]}」を選んでいます。押したマスにそのまま入ります。申請中のマスは上書きせず、承認・却下の小窓を出します。終わったら「選んで操作」に戻してください。`}
-        </p>
+                  >
+                    {s !== 'pointer' && (
+                      <i
+                        aria-hidden
+                        className={cn(
+                          'h-3.5 w-4 rounded-sm border border-border-strong',
+                          STAMP_SWATCH[s],
+                        )}
+                      />
+                    )}
+                    {s === 'pointer' ? '選んで操作' : s === 'clear' ? '取り消す' : LEAVE_LABEL[s]}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p className="text-sm text-text-secondary" data-testid="stamp-hint">
+              {stamp === 'pointer'
+                ? '申請は表の上の「申請中」に並び、表の日付の上に「申N」と件数が出ます。マスを押すとその日の内容と操作が出ます。上の「押すと入るもの」を選ぶと、押したマスにそのまま入ります（続けて何マスでも）。'
+                : `「${stamp === 'clear' ? '取り消す' : LEAVE_LABEL[stamp]}」を選んでいます。押したマスにそのまま入ります。申請中のマスは上書きせず、承認・却下の小窓を出します。終わったら「選んで操作」に戻してください。`}
+            </p>
+          </>
+        )}
       </Card>
 
       {monthQuery.isError ? (
@@ -620,14 +639,17 @@ function LeaveSheetPage() {
         <Skeleton className="h-96 w-full" />
       ) : (
         <>
-          <DayNotes view={view} onOpenClosedDays={() => setClosedOpen(true)} />
+          <DayNotes
+            view={view}
+            onOpenClosedDays={readOnly ? undefined : () => setClosedOpen(true)}
+          />
           <div className="min-w-0 space-y-2" data-testid="leave-band">
             <div
               className="flex flex-wrap items-center gap-2"
               role="group"
               aria-label="表の上の一覧"
             >
-              {(['pending', 'kaipoke'] as const).map((k) => {
+              {(readOnly ? (['pending'] as const) : (['pending', 'kaipoke'] as const)).map((k) => {
                 const open = bandTab === k;
                 const n = view.pending.length;
                 return (
@@ -690,6 +712,7 @@ function LeaveSheetPage() {
                     onApprove={(it) => doApprove(it)}
                     onApproveMany={(items) => doApproveMany(items.map((i) => i.id))}
                     onOpenCell={openCellFor}
+                    readOnly={readOnly}
                   />
                 ) : (
                   <LeaveComparePanel
@@ -716,7 +739,7 @@ function LeaveSheetPage() {
           <DriveCard
             month={month}
             recordedAt={view.record_actuals?.actual_recorded_at ?? null}
-            onRebuild={setRebuildKind}
+            onRebuild={readOnly ? undefined : setRebuildKind}
           />
         </>
       )}
@@ -750,10 +773,11 @@ function LeaveSheetPage() {
             doApprove(popPending, t);
           }}
           onReject={(reason) => popPending && doReject(popPending, reason)}
+          readOnly={readOnly}
         />
       )}
 
-      {view && (
+      {view && !readOnly && (
         <>
           <KinmuRebuildDialog
             kind={rebuildKind}
@@ -874,7 +898,8 @@ function DayNotes({
   onOpenClosedDays,
 }: {
   view: LeaveMonthView;
-  onOpenClosedDays: () => void;
+  /** 無ければ「全員に公休を入れる…」を出さない (見るだけ)。 */
+  onOpenClosedDays?: () => void;
 }) {
   if (view.holidays.length === 0 && view.closed_days.length === 0) return null;
   return (
@@ -888,15 +913,17 @@ function DayNotes({
       {view.closed_days.length > 0 && (
         <span className="text-text-secondary">
           事業所の休み：{view.closed_days.map((c) => `${fmtDayJp(c.date)} ${c.label}`).join('・')}
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="ml-1"
-            onClick={onOpenClosedDays}
-          >
-            全員に公休を入れる…
-          </Button>
+          {onOpenClosedDays && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="ml-1"
+              onClick={onOpenClosedDays}
+            >
+              全員に公休を入れる…
+            </Button>
+          )}
         </span>
       )}
     </div>
@@ -942,7 +969,8 @@ function DriveCard({
   month: string;
   /** 実績を記録した時刻 (確定版は記録した月だけ作れる)。 */
   recordedAt: string | null;
-  onRebuild: (kind: 'plan' | 'final') => void;
+  /** 無ければ見るだけ (作り直し・ドライブの設定を出さない)。 */
+  onRebuild?: (kind: 'plan' | 'final') => void;
 }) {
   const drive = useGoogleDriveStatus();
   const sheets = useKinmuSheets(month);
@@ -962,31 +990,35 @@ function DriveCard({
         <span className="text-text-secondary">
           勤務表（Google スプレッドシート）の置き場：<b className="text-text-primary">{text}</b>
         </span>
-        <Button asChild variant="outline" size="sm">
-          <Link href="/settings/google-drive">
-            Google ドライブの設定
-            <ExternalLink className="h-4 w-4" />
-          </Link>
-        </Button>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" size="sm" variant="outline" onClick={() => onRebuild('plan')}>
-          予定版を作る・作り直す…
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={!recordedAt}
-          title={recordedAt ? undefined : '実績を記録した月だけ作れます'}
-          onClick={() => onRebuild('final')}
-        >
-          確定版を作り直す…
-        </Button>
-        {!recordedAt && (
-          <span className="text-xs text-text-muted">確定版は実績を記録した月だけ作れます</span>
+        {onRebuild && (
+          <Button asChild variant="outline" size="sm">
+            <Link href="/settings/google-drive">
+              Google ドライブの設定
+              <ExternalLink className="h-4 w-4" />
+            </Link>
+          </Button>
         )}
       </div>
+      {onRebuild && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" size="sm" variant="outline" onClick={() => onRebuild('plan')}>
+            予定版を作る・作り直す…
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!recordedAt}
+            title={recordedAt ? undefined : '実績を記録した月だけ作れます'}
+            onClick={() => onRebuild('final')}
+          >
+            確定版を作り直す…
+          </Button>
+          {!recordedAt && (
+            <span className="text-xs text-text-muted">確定版は実績を記録した月だけ作れます</span>
+          )}
+        </div>
+      )}
       <div data-testid="kinmu-sheets">
         {sheets.isError ? (
           <p className="text-text-muted">勤務表の一覧を読み込めませんでした</p>

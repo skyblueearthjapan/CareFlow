@@ -11,7 +11,7 @@
  *   - 確定のダイアログ: 申請中の残り・足りない人・勤務すべき時間数 (前の月の値)
  *   - 事業所の休み: 入れる・消す・全員に公休を入れる
  *   - ?staff=&date= でそのマスの小窓を開く・?staff= だけならその人の行を光らせる
- *   - 管理者だけ・ページは横に広がらない (表の中だけスクロール)
+ *   - 一般は見るだけ (操作を出さない)・ページは横に広がらない (表の中だけスクロール)
  */
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -224,12 +224,92 @@ describe('材料', () => {
 });
 
 describe('権限', () => {
-  it('管理者でなければ表を出さず、月も読まない', () => {
-    role = 'staff';
+  it('全員分を見られない権限では表を出さず、月も読まない', () => {
+    role = 'guest';
     render(<AdminLeavePage />);
     expect(screen.getByText('このページは管理者だけが使えます。')).toBeInTheDocument();
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
     expect(monthCalls.every((c) => c[1] === false)).toBe(true);
+  });
+});
+
+// staff-view-all-design-2026-12-20: 一般は見るだけ。表・申請中・理由・勤務表のリンクは見せ、操作は出さない。
+describe('一般 (見るだけ)', () => {
+  beforeEach(() => {
+    role = 'staff';
+  });
+
+  it('表と月を読み、操作のボタン (事業所の休み・まとめて承認・確定・押すと入るもの) を出さない', () => {
+    render(<AdminLeavePage />);
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(monthCalls.at(-1)?.[1]).toBe(true);
+    expect(screen.getByTestId('confirm-badge')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '事業所の休み' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /申請をまとめて承認/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'この月を確定して通知' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: '押すと入るもの' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('stamp-hint')).toHaveTextContent('見るだけです。');
+  });
+
+  it('帯は「申請中」だけ (カイポケとの差分は出さない)・申請の理由は見え、承認のボタンは出さない', () => {
+    render(<AdminLeavePage />);
+    const band = within(screen.getByRole('group', { name: '表の上の一覧' }));
+    expect(band.queryByRole('button', { name: 'カイポケとの差分' })).not.toBeInTheDocument();
+    openPending();
+    const panel = screen.getByRole('complementary', { name: '申請中の休み' });
+    expect(panel).toHaveTextContent('用事');
+    expect(within(panel).queryByRole('button', { name: /を承認$/ })).not.toBeInTheDocument();
+    expect(within(panel).queryByRole('button', { name: /まとめて承認/ })).not.toBeInTheDocument();
+  });
+
+  it('マスの小窓は中身だけ (種類を変える・取り消す・承認・却下を出さない)', async () => {
+    render(<AdminLeavePage />);
+    fireEvent.click(cellEl(S1, '2026-11-11'));
+    let pop = await popover();
+    expect(within(pop).getByTestId('leave-cell-readonly')).toHaveTextContent('管理者が入れた休み');
+    expect(pop).toHaveTextContent('午前休（13:00 から勤務）');
+    expect(within(pop).queryByRole('button', { name: /^午前休/ })).not.toBeInTheDocument();
+    expect(within(pop).queryByRole('button', { name: '休みを取り消す' })).not.toBeInTheDocument();
+    fireEvent.click(within(pop).getByRole('button', { name: '閉じる' }));
+
+    fireEvent.click(cellEl(S1, '2026-11-12'));
+    pop = await popover();
+    expect(pop).toHaveTextContent('本人からの申請（申請中）');
+    expect(pop).toHaveTextContent('メモ：用事');
+    expect(within(pop).queryByRole('button', { name: '承認する' })).not.toBeInTheDocument();
+    expect(within(pop).queryByRole('button', { name: /却下/ })).not.toBeInTheDocument();
+    expect(m.setDay.mutateAsync).not.toHaveBeenCalled();
+    expect(m.approveOne.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('勤務表のリンクは見せ、作り直しと Google ドライブの設定は出さない', () => {
+    kinmuSheets = [
+      {
+        id: 'bbbbbbb1-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        month: '2026-11-01',
+        kind: 'plan',
+        version: 2,
+        drive_file_id: 'f',
+        url: 'https://docs.google.com/spreadsheets/d/x',
+        reason: null,
+        created_by: null,
+        created_at: '2026-10-20T01:00:00Z',
+      },
+    ];
+    render(<AdminLeavePage />);
+    const card = screen.getByTestId('drive-card');
+    expect(card).toHaveTextContent('接続済み');
+    expect(within(card).getByRole('link', { name: /開く/ })).toHaveAttribute(
+      'href',
+      'https://docs.google.com/spreadsheets/d/x',
+    );
+    expect(
+      within(card).queryByRole('link', { name: /Google ドライブの設定/ }),
+    ).not.toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: /予定版を作る/ })).not.toBeInTheDocument();
+    expect(
+      within(card).queryByRole('button', { name: /確定版を作り直す/ }),
+    ).not.toBeInTheDocument();
   });
 });
 

@@ -21,7 +21,7 @@ import {
   MessageSquareText,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { isAdminRole } from '@/lib/rbac';
+import { canViewAll, isAdminRole } from '@/lib/rbac';
 import { upcomingLeaveMonth } from '@/lib/leave-sheet';
 import { useLeaveMonthSummary } from '@/lib/queries/leave';
 import { useTasks } from '@/lib/queries/tasks';
@@ -45,23 +45,17 @@ const NAV_ITEMS = [
   { href: '/monitor', label: '訪問モニター', icon: MapPin },
   // 事務所からのやること (patient-tasks-design-2026-11-01 §2-6)。管理者だけ・未完了の件数のバッジ。
   { href: '/tasks', label: 'タスク管理', icon: ClipboardList, adminOnly: true, strictAdmin: true },
-  // 訪問記録 (打刻履歴 + 音声記録の 2 タブ)。全ロール同一表示 — staff は BE が
-  // 自分の分に固定するので自分の分だけが見える (visit-voice-record-design §11-2 /
-  // visit-history-design-2026-09-30 §3)。音声専用ではなくなったので書類のアイコン。
+  // 訪問記録 (打刻履歴 + 音声記録の 2 タブ)。全ロール同一表示 — 一般も全員の分を見る
+  // (staff-view-all-design-2026-12-20)。音声専用ではなくなったので書類のアイコン。
   { href: '/records', label: '訪問記録', icon: FileText },
   // 現場ボード (/m) は PC 盤(親機サイドバー)では不要のため非表示。
   // モバイル現場ビュー自体は /m に存在し、モバイル導線 (MobileShell) から開ける。
   { href: '/offices', label: '拠点', icon: Building2 },
   { href: '/staff', label: 'スタッフ', icon: UserCircle2 },
   { href: '/patients', label: '患者', icon: Users },
-  // 休み・勤務表 (leave-and-kinmu-sheet-design §5): 全員×日付の月の表。管理者だけ
-  {
-    href: '/admin/leave',
-    label: '休み・勤務表',
-    icon: CalendarHeart,
-    adminOnly: true,
-    strictAdmin: true,
-  },
+  // 休み・勤務表 (leave-and-kinmu-sheet-design §5): 全員×日付の月の表。
+  // 一般も見るだけで開く (staff-view-all-design-2026-12-20)。申請中の件数のバッジは管理者だけ。
+  { href: '/admin/leave', label: '休み・勤務表', icon: CalendarHeart, viewAll: true },
   // 申請履歴ページ右カラムに「休み・月確定」パネルを同居 (staff-shift-confirmation-design.md §3・
   // 2026-08-18 サブ配置へ移設。独立ページ /admin/staff-leave は廃止)
   { href: '/admin/pending-requests', label: '申請履歴', icon: Inbox, adminOnly: true },
@@ -122,6 +116,7 @@ export function Sidebar({ collapsed }: SidebarProps) {
 
   const items = NAV_ITEMS.filter((item) => {
     if ('smsOnly' in item && item.smsOnly && !smsEnabled) return false;
+    if ('viewAll' in item && item.viewAll) return canViewAll(role);
     // strictAdmin = 管理者のみ表示。ロール二軸(mig 0069)以降アカウント権限は
     // admin/staff の2値で、旧セッション JWT に残る 'manager' は admin の別名
     // (lib/rbac.ts) — 生比較だと旧トークン保持者からメニューが消えるため

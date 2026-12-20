@@ -5,6 +5,8 @@
  * under vitest+jsdom without dragging the Next.js server runtime in.
  */
 
+import { canViewAll } from './rbac';
+
 const PUBLIC_PATHS = ['/login'];
 const ADMIN_PREFIX = '/admin';
 const COMMON_PREFIXES = ['/dashboard', '/patients', '/staff', '/schedule', '/records'];
@@ -13,6 +15,8 @@ const COMMON_PREFIXES = ['/dashboard', '/patients', '/staff', '/schedule', '/rec
  * お知らせの記録・sms-notify-design §5-4)。
  */
 const ADMIN_ONLY_PATHS = ['/tasks', '/sms-notices'];
+/** /admin の中で、一般も見るだけで開けるページ (staff-view-all-design-2026-12-20)。 */
+const VIEW_ALL_ADMIN_PATHS = ['/admin/leave'];
 
 /**
  * Path of the forced-password-change screen. The middleware is the only
@@ -63,15 +67,15 @@ export function decideRoute({ pathname, session }: RouteContext): RouteDecision 
     return { kind: 'redirect', to: '/dashboard' };
   }
 
-  // 申請履歴はページ実装が admin+manager 想定 (サイドバーも両者に表示) のため例外。
-  // 旧: /admin 一括ガードで manager が弾かれる矛盾があった (RB 2026-07-08 修正)。
-  const isPendingRequests = pathname.startsWith('/admin/pending-requests');
+  // 休み・勤務表は一般も「見るだけ」で開く (staff-view-all-design-2026-12-20)。
+  // ほかの /admin は管理者だけ。二軸分離 (2026-08-09): 旧 'manager' は admin の別名として許容。
+  const isViewOnlyAdminPage = VIEW_ALL_ADMIN_PATHS.some(
+    (p) => pathname === p || pathname.startsWith(`${p}/`),
+  );
   if (
     pathname.startsWith(ADMIN_PREFIX) &&
-    // 二軸分離 (2026-08-09): 権限は 2 値。旧 'manager' は admin の別名として許容。
-    (isPendingRequests
-      ? !['admin', 'manager'].includes(role ?? '')
-      : !['admin', 'manager'].includes(role ?? ''))
+    !(isViewOnlyAdminPage && canViewAll(role)) &&
+    !['admin', 'manager'].includes(role ?? '')
   ) {
     return { kind: 'redirect', to: '/dashboard' };
   }

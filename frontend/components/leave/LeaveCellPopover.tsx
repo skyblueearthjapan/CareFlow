@@ -50,6 +50,8 @@ export interface LeaveCellPopoverProps {
   onCancelLeave: () => void;
   onApprove: (overrideType: LeaveTypeCode | null) => void;
   onReject: (reason: string) => void;
+  /** 見るだけ (一般・staff-view-all-design-2026-12-20)。中身だけを出し、操作を出さない。 */
+  readOnly?: boolean;
 }
 
 export function LeaveCellPopover(props: LeaveCellPopoverProps) {
@@ -98,6 +100,7 @@ function PopoverBody({
   onCancelLeave,
   onApprove,
   onReject,
+  readOnly = false,
 }: LeaveCellPopoverProps) {
   const leave = cell?.leave_type ?? null;
   const rest = staff.off_weekdays.includes(day.weekday);
@@ -124,6 +127,47 @@ function PopoverBody({
     : cell?.visit_count
       ? `この日の訪問 ${cell.visit_count} 件`
       : 'この日の訪問はありません';
+
+  if (readOnly) {
+    return (
+      <div className="flex flex-col gap-2" data-testid="leave-cell-readonly">
+        {title}
+        {pending ? (
+          <>
+            <p className="text-sm text-text-secondary">本人からの申請（申請中）</p>
+            <div className="rounded-md bg-bg-muted px-3 py-2">
+              <b>{LEAVE_LABEL[pending.override_type]}</b>（{LEAVE_DESC[pending.override_type]}）
+              {pending.note && <span className="block">メモ：{pending.note}</span>}
+            </div>
+          </>
+        ) : leave ? (
+          <>
+            <p className="text-sm text-text-secondary">
+              {SOURCE_TEXT[cell?.source ?? 'admin']}
+              {cell?.note ? ` ・ メモ：${cell.note}` : ''}
+            </p>
+            <div className="rounded-md bg-bg-muted px-3 py-2">
+              <b>{LEAVE_LABEL[leave]}</b>（{LEAVE_DESC[leave]}）
+            </div>
+          </>
+        ) : rest ? (
+          <p className="text-sm text-text-secondary">
+            もともと勤務しない曜日です（週の勤務の型）。休日に数えています。
+          </p>
+        ) : (
+          <p className="text-sm text-text-secondary">出勤の予定 ・ {visitLine}</p>
+        )}
+        {cell?.time_change_start && !leave && !pending && (
+          <p className="text-sm text-text-secondary">
+            時間変更 {fmtClock(cell.time_change_start)}–{fmtClock(cell.time_change_end)}
+          </p>
+        )}
+        <p className="text-xs text-text-muted">
+          見るだけです。休みの登録と承認は管理者が行います。
+        </p>
+      </div>
+    );
+  }
 
   if (pending) {
     return (

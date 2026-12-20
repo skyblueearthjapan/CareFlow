@@ -108,6 +108,30 @@ describe('decideRoute', () => {
     });
   });
 
+  // staff-view-all-design-2026-12-20: 休み・勤務表は一般も見るだけで開く。ほかの /admin は管理者だけ。
+  it('lets staff open /admin/leave but no other /admin page', () => {
+    expect(decideRoute({ pathname: '/admin/leave', session: staffSession })).toEqual({
+      kind: 'next',
+    });
+    expect(decideRoute({ pathname: '/admin/leave/2026-12', session: staffSession })).toEqual({
+      kind: 'next',
+    });
+    expect(decideRoute({ pathname: '/admin/leave', session: adminSession })).toEqual({
+      kind: 'next',
+    });
+    for (const pathname of [
+      '/admin/leavex',
+      '/admin/users',
+      '/admin/audit-logs',
+      '/admin/feature-flags',
+    ]) {
+      expect(decideRoute({ pathname, session: staffSession })).toEqual({
+        kind: 'redirect',
+        to: '/dashboard',
+      });
+    }
+  });
+
   it('still redirects staff away from /admin/pending-requests', () => {
     expect(decideRoute({ pathname: '/admin/pending-requests', session: staffSession })).toEqual({
       kind: 'redirect',

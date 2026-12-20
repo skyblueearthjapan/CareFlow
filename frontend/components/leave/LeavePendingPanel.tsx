@@ -34,6 +34,8 @@ export interface LeavePendingPanelProps {
   onApprove: (item: LeavePendingItem) => void;
   onApproveMany: (items: LeavePendingItem[]) => void;
   onOpenCell: (item: LeavePendingItem) => void;
+  /** 見るだけ (一般・staff-view-all-design-2026-12-20)。承認のボタンを出さない。 */
+  readOnly?: boolean;
 }
 
 export function LeavePendingPanel({
@@ -47,6 +49,7 @@ export function LeavePendingPanel({
   onApprove,
   onApproveMany,
   onOpenCell,
+  readOnly = false,
 }: LeavePendingPanelProps) {
   const groups = useMemo(() => groupPending(view.pending, mode), [view.pending, mode]);
   const dayByDate = useMemo(() => new Map(view.days.map((d) => [d.date, d])), [view.days]);
@@ -97,7 +100,9 @@ export function LeavePendingPanel({
 
       {groups.length === 0 ? (
         <p className="rounded-md border border-border-default bg-bg-base p-3 text-sm text-text-secondary">
-          申請中の休みはありません。「この月を確定して通知」へ進めます。
+          {readOnly
+            ? '申請中の休みはありません。'
+            : '申請中の休みはありません。「この月を確定して通知」へ進めます。'}
         </p>
       ) : (
         groups.map((g) => (
@@ -113,6 +118,7 @@ export function LeavePendingPanel({
             onApprove={onApprove}
             onApproveMany={onApproveMany}
             onOpenCell={onOpenCell}
+            readOnly={readOnly}
           />
         ))
       )}
@@ -156,6 +162,7 @@ interface GroupBoxProps {
   onApprove: LeavePendingPanelProps['onApprove'];
   onApproveMany: LeavePendingPanelProps['onApproveMany'];
   onOpenCell: LeavePendingPanelProps['onOpenCell'];
+  readOnly: boolean;
 }
 
 function GroupBox({
@@ -169,6 +176,7 @@ function GroupBox({
   onApprove,
   onApproveMany,
   onOpenCell,
+  readOnly,
 }: GroupBoxProps) {
   return (
     <section
@@ -187,7 +195,7 @@ function GroupBox({
             {headNote.note}
           </p>
         </div>
-        {group.items.length > 1 && (
+        {!readOnly && group.items.length > 1 && (
           <Button
             type="button"
             size="sm"
@@ -254,20 +262,26 @@ function GroupBox({
                   type="button"
                   size="sm"
                   variant="outline"
-                  aria-label={`${label} を表で開く（種類を変えて承認・却下）`}
+                  aria-label={
+                    readOnly
+                      ? `${label} を表で開く`
+                      : `${label} を表で開く（種類を変えて承認・却下）`
+                  }
                   onClick={() => onOpenCell(it)}
                 >
                   …
                 </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={busyCells.has(cellKey(it.staff_id, it.date))}
-                  aria-label={`${label} を承認`}
-                  onClick={() => onApprove(it)}
-                >
-                  承認
-                </Button>
+                {readOnly ? null : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busyCells.has(cellKey(it.staff_id, it.date))}
+                    aria-label={`${label} を承認`}
+                    onClick={() => onApprove(it)}
+                  >
+                    承認
+                  </Button>
+                )}
               </div>
             </li>
           );

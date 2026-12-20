@@ -13,10 +13,14 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { monthNumber, upcomingLeaveMonth } from '@/lib/leave-sheet';
 import { useLeaveMonthSummary } from '@/lib/queries/leave';
 
-export function LeaveDashboardCard() {
+/**
+ * showCounts=false (一般): 月の要約の API は一般には件数を返さない (本人の確定だけ) ので、
+ * 件数と「確定済み」を出さず、休み・勤務表への入口だけにする (staff-view-all-design-2026-12-20)。
+ */
+export function LeaveDashboardCard({ showCounts = true }: { showCounts?: boolean }) {
   const month = upcomingLeaveMonth();
   // 月の軽い情報 (管理者向けの件数つき) を 1 回だけ読む
-  const q = useLeaveMonthSummary(month);
+  const q = useLeaveMonthSummary(month, showCounts);
   const v = q.data;
   const pendingCount = v?.pending_count ?? 0;
   const shortCount = v?.short_staff_count ?? 0;
@@ -30,7 +34,9 @@ export function LeaveDashboardCard() {
       <div className="flex items-center gap-2 text-sm text-text-primary">
         <CalendarHeart className="h-4 w-4 text-brand-primary" />
         <b>{monthNumber(month)}月の休み：</b>
-        {q.isError ? (
+        {!showCounts ? (
+          <span className="text-text-secondary">全員の休みと勤務表を見られます</span>
+        ) : q.isError ? (
           <span className="text-text-muted">読み込めませんでした</span>
         ) : !v ? (
           <Skeleton className="h-4 w-48" />

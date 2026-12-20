@@ -136,10 +136,14 @@ describe('Sidebar — ロール別メニュー表示', () => {
     expect(screen.queryByText(/未処理の申請/)).not.toBeInTheDocument();
   });
 
-  it('5. staff には「休み・勤務表」を出さない', () => {
+  it('5. staff にも「休み・勤務表」を出す (見るだけ)・申請中の件数のバッジは出さない', () => {
     setRole('staff');
+    pendingTotal = 3;
     render(<Sidebar collapsed={false} />);
-    expect(screen.queryByRole('link', { name: '休み・勤務表' })).not.toBeInTheDocument();
+    const link = screen.getByRole('link', { name: /休み・勤務表/ });
+    expect(link).toHaveAttribute('href', '/admin/leave');
+    expect(link).not.toHaveTextContent('3');
+    expect(screen.queryByText(/未処理の申請/)).not.toBeInTheDocument();
     // 管理者でなければ件数を読まない
     expect(pendingCalls.every((c) => c[1] === false)).toBe(true);
   });
