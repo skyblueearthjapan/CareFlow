@@ -382,11 +382,15 @@ async def cancel_schedule(month: MonthPath, db: DbDep, _admin: AdminDep) -> dict
 
 @router.get(
     "/{month}/export.xlsx",
-    summary="月の実績: 月の一覧 (Excel 4 シート・全員が読める)",
+    summary="月の実績: 月の一覧 (Excel 4 シート・管理者だけ)",
     response_class=Response,
 )
-async def export_month(month: MonthPath, db: DbDep, _user: ViewAllUser) -> Response:
-    """DB を読むだけ (2026-12-20 PO: 一般も読める)。判定し直しはしない。"""
+async def export_month(month: MonthPath, db: DbDep, _admin: AdminDep) -> Response:
+    """DB を読むだけ。判定し直しはしない。
+
+    カイポケの実績との突き合わせ (要確認のシート) が入るので管理者だけ
+    (2026-12-20 PO: カイポケ照合は管理者だけ)。
+    """
     run = await svc.get_run(db, month)
     if run is None:
         raise HTTPException(status_code=404, detail="この月の作業がありません")

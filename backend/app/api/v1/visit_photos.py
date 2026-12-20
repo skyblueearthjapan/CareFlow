@@ -90,7 +90,7 @@ def _check_visit_access(user: User, visit: Visit) -> None:
     """Enforce same staff-visibility as ``visits.get_visit``."""
     if normalize_user_role(user.role) not in {"admin", "staff"}:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role")
-    if user.role == "staff":
+    if normalize_user_role(user.role) == "staff":
         if user.staff_id is None or user.staff_id not in {
             visit.primary_staff_id,
             visit.secondary_staff_id,

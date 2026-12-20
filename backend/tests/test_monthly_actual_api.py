@@ -248,7 +248,8 @@ ENDPOINTS = [
     ("get", f"{URL}/apply/status", None),
     ("post", f"{URL}/schedule", {}),
     ("delete", f"{URL}/schedule", None),
-    # export.xlsx は 2026-12-20 から一般も読める (test_staff_view_all_rbac で確かめる)。
+    # カイポケとの突き合わせが入るので管理者だけ (2026-12-20 PO)。
+    ("get", f"{URL}/export.xlsx", None),
     ("post", "/api/v1/monthly-actual/scheduled/run", None),
 ]
 

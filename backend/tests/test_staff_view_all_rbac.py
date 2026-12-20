@@ -281,9 +281,9 @@ async def test_staff_reads_view_only_endpoints(client, db) -> None:
         res = await client.get(path, headers=h)
         assert res.status_code == 200, (path, res.text)
 
-    # 月の一覧の Excel は関所を通る (作業の無い月なので 404・403 ではない)。
+    # 月の一覧の Excel はカイポケとの突き合わせが入るので管理者だけ (2026-12-20 PO)。
     res = await client.get("/api/v1/monthly-actual/2026-12/export.xlsx", headers=h)
-    assert res.status_code == 404, res.text
+    assert res.status_code == 403, res.text
 
 
 @pytest.mark.asyncio
