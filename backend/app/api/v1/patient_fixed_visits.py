@@ -28,7 +28,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentActiveUser, DbDep, can_view_all, require_role
+from app.core.deps import CurrentActiveUser, DbDep, ViewAllUser, can_view_all, require_role
 from app.models.course import Course
 from app.models.course_template import CourseTemplate
 from app.models.office import Office
@@ -609,12 +609,12 @@ async def validate_fixed_visits(
 @router.get(
     "/{patient_id}/fixed-visits/course-load",
     response_model=PfvCourseLoadResponse,
-    summary="コース負荷 (曜日×コースの他患者合計・空き表示用・admin/manager)",
+    summary="コース負荷 (曜日×コースの他患者合計・空き表示用・全員が読める)",
 )
 async def get_fixed_visits_course_load(
     patient_id: UUID,
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
     mode: PatientFixedVisitMode = Query(default="normal"),
 ) -> PfvCourseLoadResponse:
     """案Z: コースセレクトの空き情報 (○△×・残容量) の材料。

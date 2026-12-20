@@ -126,7 +126,7 @@ def _http_error(exc: GoogleDriveError) -> HTTPException:
 
 
 @router.get("/status", response_model=GoogleDriveStatusRead, summary="Google ドライブの接続の状態")
-async def get_status(db: DbDep, _actor: ViewAllUser) -> GoogleDriveStatusRead:
+async def get_status(db: DbDep, actor: ViewAllUser) -> GoogleDriveStatusRead:
     row = await load_connection(db)
     folder_name: str | None = None
     folder_missing = False
@@ -152,6 +152,13 @@ async def get_status(db: DbDep, _actor: ViewAllUser) -> GoogleDriveStatusRead:
     if account is not None:
         result.account_email = account.email
         result.account_name = account.name
+    if normalize_user_role(actor.role) != "admin":
+        # 一般も状態は読める (2026-12-20 PO) が、つないだ人とアカウント・失敗の中身は
+        # 管理者だけに出す (接続の操作も管理者だけ)。
+        result.account_email = None
+        result.account_name = None
+        result.connected_by_name = None
+        result.last_error = None
     return result
 
 

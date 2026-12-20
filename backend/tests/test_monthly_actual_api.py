@@ -248,7 +248,7 @@ ENDPOINTS = [
     ("get", f"{URL}/apply/status", None),
     ("post", f"{URL}/schedule", {}),
     ("delete", f"{URL}/schedule", None),
-    ("get", f"{URL}/export.xlsx", None),
+    # export.xlsx は 2026-12-20 から一般も読める (test_staff_view_all_rbac で確かめる)。
     ("post", "/api/v1/monthly-actual/scheduled/run", None),
 ]
 

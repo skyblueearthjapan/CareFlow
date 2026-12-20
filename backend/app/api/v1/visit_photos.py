@@ -9,7 +9,9 @@ router include path so the URL is ``/visits/{visit_id}/photos``):
   * ``GET    /visits/{visit_id}/photos/{photo_id}/download``  binary
 
 RBAC mirrors ``visits.py``:
-  * staff role can upload/list only on visits they are assigned to.
+  * staff role can upload only on visits they are assigned to.
+  * list / download follow ``can_view_all`` (2026-12-20 PO: staff reads the
+    same range as admin), so staff can view photos of any visit.
   * admin/manager can upload/list/delete anywhere.
 
 Storage layout (host bind-mount, see ``.env.example``):
@@ -36,7 +38,7 @@ from fastapi import (
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 
-from app.core.deps import CurrentActiveUser, DbDep, require_role
+from app.core.deps import CurrentActiveUser, DbDep, can_view_all, require_role
 from app.models.user import User, normalize_user_role
 from app.models.visit import Visit
 from app.models.visit_photo import VisitPhoto
@@ -98,6 +100,17 @@ def _check_visit_access(user: User, visit: Visit) -> None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
 
 
+def _check_visit_read_access(user: User, visit: Visit) -> None:
+    """読み取り (一覧・画像本体) の関所。
+
+    2026-12-20 PO: 一般も全員分を読める (``can_view_all``) ので、担当外の訪問の写真も
+    見られる。アップロード (POST) は ``_check_visit_access`` のまま担当だけ。
+    """
+    if can_view_all(user):
+        return
+    _check_visit_access(user, visit)
+
+
 @router.get(
     "/{visit_id}/photos",
     response_model=list[VisitPhotoRead],
@@ -109,7 +122,7 @@ async def list_visit_photos(
     user: CurrentActiveUser,
 ) -> list[dict]:
     visit = await _load_visit_or_404(db, visit_id)
-    _check_visit_access(user, visit)
+    _check_visit_read_access(user, visit)
 
     rows = (
         await db.scalars(
@@ -250,7 +263,7 @@ async def download_visit_photo(
     user: CurrentActiveUser,
 ) -> FileResponse:
     visit = await _load_visit_or_404(db, visit_id)
-    _check_visit_access(user, visit)
+    _check_visit_read_access(user, visit)
 
     row = await db.scalar(
         select(VisitPhoto).where(VisitPhoto.id == photo_id, VisitPhoto.visit_id == visit_id)

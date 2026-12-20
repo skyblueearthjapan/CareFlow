@@ -8,6 +8,9 @@
      キャンセル見込みの判定・他人の音声記録の PATCH・他人の勤務の申請の POST)
   3. 一般で保険証の住所・患者様の連絡先・他人のスタッフ連絡先・NG スタッフ・
      カイポケ照合・SMS は見えない
+  4. 「見るだけ開ける」(PO 2026-12-20): 訪問頻度・改善提案・コース負荷・訪問の写真・
+     月の実績の読み取りは一般も 200。書き込みと、読むと DB やカイポケに触れる GET
+     (status-impact・月の実績の一覧と反映の状態) は 403 のまま
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import pytest
 
 from app.core.security import create_access_token, hash_password
 from app.models import Patient, Staff, User, Visit
+from app.models.visit_photo import VisitPhoto
 from app.models.visit_recording import VisitRecording
 
 # ---------------------------------------------------------------------------
@@ -253,3 +257,107 @@ async def test_staff_cannot_read_admin_only_details(client, db) -> None:
     ):
         res = await client.get(path, headers=h)
         assert res.status_code == 403, (path, res.text)
+
+
+# ---------------------------------------------------------------------------
+# 4. 見るだけ開ける (PO 2026-12-20)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_staff_reads_view_only_endpoints(client, db) -> None:
+    _me, _other, user, patient, _visit = await _setup(db)
+    h = _bearer(user)
+
+    for path in (
+        "/api/v1/schedule/v2/visit-frequency-week?week_start=2026-12-14",
+        f"/api/v1/schedule/v2/improvement-suggestions?patient_id={patient.id}"
+        "&iso_year=2026&iso_week=51",
+        f"/api/v1/patients/{patient.id}/fixed-visits/course-load",
+        f"/api/v1/patients/{patient.id}/visit-frequency-preview",
+        "/api/v1/monthly-actual/2026-12/staff-summary",
+        "/api/v1/monthly-actual/2026-12/report",
+    ):
+        res = await client.get(path, headers=h)
+        assert res.status_code == 200, (path, res.text)
+
+    # 月の一覧の Excel は関所を通る (作業の無い月なので 404・403 ではない)。
+    res = await client.get("/api/v1/monthly-actual/2026-12/export.xlsx", headers=h)
+    assert res.status_code == 404, res.text
+
+
+@pytest.mark.asyncio
+async def test_staff_still_forbidden_on_reads_with_side_effects(client, db) -> None:
+    """読むと判定し直す・カイポケへ問い合わせる・試走で書く GET は開けない."""
+    _me, _other, user, patient, _visit = await _setup(db)
+    h = _bearer(user)
+
+    for path in (
+        f"/api/v1/patients/{patient.id}/status-impact?to=active",
+        "/api/v1/monthly-actual/2026-12",
+        "/api/v1/monthly-actual/2026-12/apply/status",
+    ):
+        res = await client.get(path, headers=h)
+        assert res.status_code == 403, (path, res.text)
+
+
+@pytest.mark.asyncio
+async def test_staff_view_only_writes_stay_forbidden(client, db) -> None:
+    _me, _other, user, patient, _visit = await _setup(db)
+    h = _bearer(user)
+
+    cases = [
+        ("PUT", f"/api/v1/patients/{patient.id}/fixed-visits", {}),
+        ("POST", f"/api/v1/patients/{patient.id}/status-change", {}),
+        ("POST", "/api/v1/schedule/v2/improvement-suggestions/dismiss", {}),
+        ("POST", "/api/v1/schedule/v2/improvement-suggestions/apply-swap", {}),
+        ("POST", "/api/v1/monthly-actual/2026-12/judge", None),
+        ("POST", "/api/v1/monthly-actual/2026-12/apply", {"dry_run": True}),
+    ]
+    for method, path, body in cases:
+        res = await client.request(method, path, headers=h, json=body)
+        assert res.status_code == 403, (method, path, res.status_code, res.text)
+
+
+@pytest.mark.asyncio
+async def test_staff_reads_photos_of_unrelated_visit_but_cannot_write(
+    client, db, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("VISIT_PHOTOS_DIR", str(tmp_path))
+    _me, _other, user, _patient, visit = await _setup(db)
+    photo_id = uuid4()
+    path = tmp_path / str(visit.id) / f"{photo_id}.jpg"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"\xff\xd8\xff-test")
+    db.add(
+        VisitPhoto(
+            id=photo_id,
+            visit_id=visit.id,
+            file_path=str(path),
+            mime_type="image/jpeg",
+            size_bytes=path.stat().st_size,
+            uploaded_at=datetime.now(UTC),
+        )
+    )
+    await db.commit()
+    h = _bearer(user)
+
+    res = await client.get(f"/api/v1/visits/{visit.id}/photos", headers=h)
+    assert res.status_code == 200, res.text
+    assert [p["id"] for p in res.json()] == [str(photo_id)]
+
+    res = await client.get(f"/api/v1/visits/{visit.id}/photos/{photo_id}/download", headers=h)
+    assert res.status_code == 200, res.text
+    assert res.content == b"\xff\xd8\xff-test"
+
+    # 担当外の訪問へのアップロードは今までどおり 404、削除は 403。
+    res = await client.post(
+        f"/api/v1/visits/{visit.id}/photos",
+        headers=h,
+        files={"file": ("a.jpg", b"\xff\xd8\xff", "image/jpeg")},
+    )
+    assert res.status_code == 404, res.text
+    res = await client.delete(f"/api/v1/visits/{visit.id}/photos/{photo_id}", headers=h)
+    assert res.status_code == 403, res.text
+    assert path.exists()
+    assert len(list((tmp_path / str(visit.id)).iterdir())) == 1

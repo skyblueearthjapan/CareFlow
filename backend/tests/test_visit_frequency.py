@@ -1114,7 +1114,8 @@ async def test_copy_week_copies_no_slot_frequency_patients_on_visit_weekdays(db)
 
 
 @pytest.mark.asyncio
-async def test_visit_frequency_preview_forbidden_for_staff(client, db) -> None:
+async def test_visit_frequency_preview_readable_by_staff(client, db) -> None:
+    """2026-12-20 PO: 一般も読める (保存はしない読み取り)。"""
     u = User(email="vf-staff@example.com", password_hash=hash_password("pw"), role="staff")
     db.add(u)
     p = await _patient(db, "VF-403", _biweekly(), [(1, "A")])
@@ -1125,7 +1126,7 @@ async def test_visit_frequency_preview_forbidden_for_staff(client, db) -> None:
         f"/api/v1/patients/{p.id}/visit-frequency-preview",
         headers={"Authorization": f"Bearer {token}"},
     )
-    assert resp.status_code == 403, resp.text
+    assert resp.status_code == 200, resp.text
 
 
 @pytest.mark.asyncio
@@ -1386,7 +1387,8 @@ async def test_visit_frequency_week_ab_tue_fri(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_visit_frequency_week_forbidden_for_staff(client, db) -> None:
+async def test_visit_frequency_week_readable_by_staff(client, db) -> None:
+    """2026-12-20 PO: 一般も読める (DB は変えない)。"""
     u = User(email="vf-staff-w@example.com", password_hash=hash_password("pw"), role="staff")
     db.add(u)
     await db.commit()
@@ -1397,7 +1399,7 @@ async def test_visit_frequency_week_forbidden_for_staff(client, db) -> None:
         params={"week_start": ANCHOR.isoformat()},
         headers={"Authorization": f"Bearer {token}"},
     )
-    assert resp.status_code == 403
+    assert resp.status_code == 200, resp.text
 
 
 @pytest.mark.asyncio

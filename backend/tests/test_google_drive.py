@@ -441,6 +441,42 @@ async def test_status_shows_needs_reconnect(client, db, configured) -> None:
     assert res.status_code == 409
 
 
+@pytest.mark.asyncio
+async def test_status_hides_account_and_error_from_staff(client, db, configured, google) -> None:
+    """一般も状態は読めるが、つないだ人・アカウント・失敗の中身は null (2026-12-20)。"""
+    admin = await _make_user(db, "gd-admin-va@example.com", "admin")
+    staff = await _make_user(db, "gd-staff-va@example.com", "staff")
+    await _connect_row(db, admin, folder_id=None)
+
+    res = await client.get("/api/v1/google-drive/status", headers=_bearer(admin))
+    body = res.json()
+    assert body["account_email"] == "office@example.com"
+    assert body["connected_by_name"] is not None
+
+    res = await client.get("/api/v1/google-drive/status", headers=_bearer(staff))
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["status"] == "connected"
+    assert body["configured"] is True
+    assert body["account_email"] is None
+    assert body["account_name"] is None
+    assert body["connected_by_name"] is None
+    assert body["last_error"] is None
+
+    row = await load_connection(db)
+    assert row is not None
+    row.status = "needs_reconnect"
+    row.last_error = "invalid_grant"
+    await db.commit()
+    res = await client.get("/api/v1/google-drive/status", headers=_bearer(admin))
+    assert res.json()["last_error"] == "invalid_grant"
+    res = await client.get("/api/v1/google-drive/status", headers=_bearer(staff))
+    body = res.json()
+    assert body["status"] == "needs_reconnect"
+    assert body["last_error"] is None
+    assert body["connected_by_name"] is None
+
+
 # ── フォルダ・Picker・切断 ──────────────────────────────────────────
 
 

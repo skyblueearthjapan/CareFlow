@@ -1781,7 +1781,10 @@ async def test_read_on_another_day_is_409(client, db) -> None:
 
 
 async def test_adjuster_without_a_staff_name_is_shown_as_admin_to_staff(client, db) -> None:
-    """L-11 → 2026-12-20: 一般も管理者と同じ範囲を読むので、調整した人の名前も同じに出す。"""
+    """L-11: スタッフ未紐付けの管理者が合わせた調整は、staff には「管理者」と出す。
+
+    2026-12-20 から一般も全員分を読めるが、メール・username は admin だけに出す (PO)。
+    """
     day = _yesterday()
     admin = await _user(db, "at-r14-admin@example.com", role="admin")
     _, user, visit = await _arrived_visit(db, "AT-R14")
@@ -1800,7 +1803,7 @@ async def test_adjuster_without_a_staff_name_is_shown_as_admin_to_staff(client, 
             monitor.json()["staff"][0]["visits"][0]["adjustments"][0]["by_name"],
         )
 
-    assert await by_names(user) == ("at-r14-admin@example.com", "at-r14-admin@example.com")
+    assert await by_names(user) == ("管理者", "管理者")
     # admin への応答も同じ (email)。
     assert await by_names(admin) == ("at-r14-admin@example.com", "at-r14-admin@example.com")
     # スタッフが合わせた調整は、誰が見てもスタッフ名。

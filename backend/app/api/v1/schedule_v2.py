@@ -3485,7 +3485,7 @@ def _pick_top_excluded_reason(excluded: list[ExcludedReasonSummary]) -> str | No
 )
 async def visit_frequency_week_endpoint(
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
     week_start: Annotated[date, Query(description="週の日付 (月曜以外はその週の月曜に寄せる)")],
 ) -> VisitFrequencyWeekResponse:
     """保留プールが最初の表示から「お休みの週」と希望回数を正しく数えるための軽い API.
@@ -4578,7 +4578,7 @@ def _improvement_to_schema(c: ImprovementCandidateData) -> ImprovementSuggestion
 )
 async def improvement_suggestions_endpoint(
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
     patient_id: Annotated[UUID, Query(description="対象患者 ID")],
     iso_year: Annotated[int, Query(ge=2020, le=2100)],
     iso_week: Annotated[int, Query(ge=1, le=53)],

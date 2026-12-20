@@ -1,4 +1,4 @@
-"""月の実績 (訪問記録の「月の実績」タブ・管理者のみ).
+"""月の実績 (訪問記録の「月の実績」タブ・管理者のみ。export.xlsx・staff-summary・report の読み取りは全員).
 
 正典: ``docs/plans/kaipoke-actual-write-design-2026-11-01.md`` §5-3。らく助の QR 実績 (正) と
 カイポケの実績を突き合わせ、選んだ行だけ RPA でカイポケの実績の時刻を書き換え、確かめ、
@@ -37,7 +37,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from app.core.deps import DbDep, require_role
+from app.core.deps import DbDep, ViewAllUser, require_role
 from app.models.business_profile import BusinessProfile
 from app.models.kaipoke_job import KaipokeJob
 from app.models.user import User
@@ -382,10 +382,11 @@ async def cancel_schedule(month: MonthPath, db: DbDep, _admin: AdminDep) -> dict
 
 @router.get(
     "/{month}/export.xlsx",
-    summary="月の実績: 月の一覧 (Excel 4 シート・admin)",
+    summary="月の実績: 月の一覧 (Excel 4 シート・全員が読める)",
     response_class=Response,
 )
-async def export_month(month: MonthPath, db: DbDep, _admin: AdminDep) -> Response:
+async def export_month(month: MonthPath, db: DbDep, _user: ViewAllUser) -> Response:
+    """DB を読むだけ (2026-12-20 PO: 一般も読める)。判定し直しはしない。"""
     run = await svc.get_run(db, month)
     if run is None:
         raise HTTPException(status_code=404, detail="この月の作業がありません")
@@ -410,8 +411,8 @@ async def export_month(month: MonthPath, db: DbDep, _admin: AdminDep) -> Respons
     )
 
 
-@router.get("/{month}/staff-summary", summary="月の実績: 看護師別の月の実績 (JSON・admin)")
-async def staff_summary(month: MonthPath, db: DbDep, _admin: AdminDep) -> Response:
+@router.get("/{month}/staff-summary", summary="月の実績: 看護師別の月の実績 (JSON・全員が読める)")
+async def staff_summary(month: MonthPath, db: DbDep, _user: ViewAllUser) -> Response:
     report = await build_month_staff_report(db, month)
     return JSONResponse(report.as_summary(), headers=_NO_STORE)
 
@@ -419,9 +420,9 @@ async def staff_summary(month: MonthPath, db: DbDep, _admin: AdminDep) -> Respon
 @router.get(
     "/{month}/report",
     response_class=HTMLResponse,
-    summary="月の実績: 看護師別の月の実績 (A4 縦の印刷 HTML・admin)",
+    summary="月の実績: 看護師別の月の実績 (A4 縦の印刷 HTML・全員が読める)",
 )
-async def staff_report(month: MonthPath, db: DbDep, _admin: AdminDep) -> HTMLResponse:
+async def staff_report(month: MonthPath, db: DbDep, _user: ViewAllUser) -> HTMLResponse:
     report = await build_month_staff_report(db, month)
     html_doc = render_month_staff_report_html(
         report, station_name=await _station_name(db), generated_at=datetime.now(UTC)

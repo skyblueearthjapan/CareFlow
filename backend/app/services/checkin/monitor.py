@@ -356,13 +356,14 @@ async def build_monitor(
     """指定日の訪問モニター集計を組み立てる (DB 読み取りのみ).
 
     ``viewer_is_admin`` = 見ているユーザーが admin か。効くのは書き込みの入口の出し分け
-    (``adjust_allowed`` / ``manual_arrival_allowed``) だけ。
+    (``adjust_allowed`` / ``manual_arrival_allowed``) と、調整した人の名前
+    (``adjustments[].by_name``) — スタッフ名の無い調整者は、真なら email / username、
+    偽なら「管理者」と出す (2026-12-20 PO: 全員分を読めても admin だけ)。
 
     ``viewer_can_view_all`` = 全員分を読めるか (``can_view_all``・既定は ``viewer_is_admin``
-    と同じ)。効くのは読み取りの 4 か所: 調整した人の名前 (``adjustments[].by_name``) —
-    スタッフ名の無い調整者は、真なら email / username、偽なら「管理者」と出す — と、
-    休み・時間変更の理由 (``day_override.reason``)、患者の住所 (``patient_address``)、
-    登録の位置のずれ (``location_drift``)。偽なら null / 空 (2026-12-20 から一般も真)。
+    と同じ)。効くのは読み取りの 3 か所: 休み・時間変更の理由 (``day_override.reason``)、
+    患者の住所 (``patient_address``)、登録の位置のずれ (``location_drift``)。偽なら
+    null / 空 (2026-12-20 から一般も真)。
 
     代行 / 実績スタッフの合成規則 (設計 ``qr-open-checkin-design.md`` §6):
 
@@ -445,8 +446,10 @@ async def build_monitor(
     # no_show は担当専用の記録なので集めない。並びは新しい順 = 先頭が新しい打刻者。
     actuals_by_visit = await load_actuals(db, visit_ids)
     no_actuals = VisitActuals()
+    # 調整した人の名前 (email / username) は admin だけに出す (全員分を読めても
+    # admin 以外には「管理者」・2026-12-20 PO)。
     adjuster_names = await load_adjuster_names(
-        db, actuals_by_visit.values(), for_admin=viewer_can_view_all
+        db, actuals_by_visit.values(), for_admin=viewer_is_admin
     )
 
     # 代行検出 (設計 §6): visit の担当集合 (assignments + 同行込み) を 1 クエリで

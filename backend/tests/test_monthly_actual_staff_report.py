@@ -227,14 +227,15 @@ async def test_empty_month(client, db) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("suffix", ["staff-summary", "report"])
-async def test_admin_only(client, db, suffix) -> None:
+async def test_staff_can_read(client, db, suffix) -> None:
+    """2026-12-20 PO: 一般も読める (DB を読むだけ)。ログインなしは 401 のまま。"""
     staff_user = await _user(db, "staff")
     res = await client.get(f"{URL}/{suffix}", headers=_bearer(staff_user))
-    assert res.status_code == 403, res.text
+    assert res.status_code == 200, res.text
     res = await client.get(f"{URL}/{suffix}")
     assert res.status_code == 401, res.text
     res = await client.get(f"/api/v1/monthly-actual/2026-13/{suffix}", headers=_bearer(staff_user))
-    assert res.status_code in (403, 422)
+    assert res.status_code == 422
 
 
 @pytest.mark.asyncio

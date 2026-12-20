@@ -120,7 +120,8 @@ async def _history_query(
 
     now = datetime.now(UTC)
     rows = filter_rows(
-        await load_history_rows(db, from_, to, now=now, viewer_is_admin=view_all),
+        # 調整した人の名前 (email / username) は admin だけに出す (それ以外は「管理者」)。
+        await load_history_rows(db, from_, to, now=now, viewer_is_admin=is_admin),
         scope_staff_id=scope_staff_id,
         patient_id=patient_id,
         office_id=office_id,

@@ -31,7 +31,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from app.core.deps import CurrentActiveUser, DbDep, can_view_all, require_role
+from app.core.deps import CurrentActiveUser, DbDep, ViewAllUser, can_view_all, require_role
 from app.models.patient import Patient
 from app.models.patient_fixed_visit import PatientFixedVisit
 from app.models.patient_ng_staff import PatientNgStaff
@@ -448,12 +448,12 @@ _WEEKDAY_CODES: tuple[str, ...] = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Su
 @router.get(
     "/{patient_id}/visit-frequency-preview",
     response_model=PatientVisitFrequencyPreview,
-    summary="訪問頻度の「次の訪問」の並び (admin・read-only)",
+    summary="訪問頻度の「次の訪問」の並び (全員が読める・read-only)",
 )
 async def get_visit_frequency_preview(
     patient_id: UUID,
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
     from_date: Annotated[
         date | None, Query(description="この日以降を並べる (JST・既定=今日)")
     ] = None,
