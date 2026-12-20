@@ -7,6 +7,9 @@
  * カード 1 面 = 氏名 + QR + お問い合わせ先 + ロゴ をパウチできる大きさに収めたもの。
  * 切り取り線は A4 物理中央 (top:50%) に固定し、内容量に依存しない。
  * @media print で A4・ツールバー非表示・page-break-after を効かせる。
+ *
+ * 用紙 A4 1 枚 (2026-12-20 お客様要望): 1 名 1 シート。切らず・折らず、A4 のクリアファイルに
+ * 入れてお渡しする。見た目は PO が了承した見本 (qr-print-A4-clearfile-draft.html の .a4) に合わせる。
  */
 
 .qrprint-root {
@@ -87,6 +90,20 @@
   padding: 6px 13px;
   border-radius: 8px;
   cursor: pointer;
+  color: var(--qrp-sub);
+}
+.qrprint-seg button small {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--qrp-muted);
+}
+.qrprint-seg button {
+  text-align: left;
+}
+.qrprint-label {
+  font-size: 12.5px;
+  font-weight: 700;
   color: var(--qrp-sub);
 }
 .qrprint-seg button.on {
@@ -376,6 +393,153 @@
   color: #b08968;
   letter-spacing: 0.04em;
   white-space: nowrap;
+}
+
+/* ---- A4 1 枚 (クリアファイル用・1 名 1 シート) ---- */
+.qrprint-a4 {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 16mm 18mm 12mm;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.qrprint-a4-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8mm;
+  padding-bottom: 5mm;
+  border-bottom: 2px solid var(--qrp-brand);
+}
+.qrprint-a4-logo {
+  width: 52mm;
+  height: auto;
+  display: block;
+}
+.qrprint-a4-station {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--qrp-ink);
+  text-align: right;
+}
+.qrprint-a4-title {
+  margin: 9mm 0 0;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--qrp-brand-hover);
+  letter-spacing: 0.08em;
+}
+.qrprint-a4-pname {
+  margin: 3mm 0 0;
+  text-align: center;
+  font-size: 40px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+.qrprint-a4-pcode {
+  text-align: center;
+  font-size: 13px;
+  color: var(--qrp-muted);
+  letter-spacing: 0.08em;
+  margin-top: 1mm;
+}
+.qrprint-a4-qrwrap {
+  display: flex;
+  justify-content: center;
+  margin-top: 7mm;
+}
+.qrprint-a4-qrbox {
+  padding: 5mm;
+  border: 1.5px solid var(--qrp-border);
+  border-radius: 14px;
+  background: #fff;
+}
+/* qrcode.react は size=300 の SVG を出す。実寸は CSS で 80mm 角に固定。 */
+.qrprint-a4-qrbox svg {
+  display: block;
+  width: 80mm;
+  height: 80mm;
+}
+.qrprint-a4-qrbox .qrprint-qr-placeholder {
+  width: 80mm;
+  height: 80mm;
+}
+.qrprint-a4-lead {
+  text-align: center;
+  font-size: 15px;
+  color: var(--qrp-ink);
+  line-height: 1.7;
+  margin-top: 5mm;
+}
+.qrprint-a4-about {
+  margin-top: 7mm;
+  border: 1px solid var(--qrp-border);
+  border-radius: 12px;
+  padding: 5mm 7mm;
+}
+.qrprint-a4-about h2 {
+  margin: 0 0 2mm;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--qrp-brand-hover);
+}
+.qrprint-a4-about ul {
+  margin: 0;
+  padding-left: 5mm;
+  list-style: disc;
+  font-size: 13px;
+  line-height: 1.85;
+  color: var(--qrp-sub);
+}
+/* お問い合わせ先: シートの下端に寄せる (margin-top:auto)。 */
+.qrprint-a4-contact {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 8mm;
+  background: var(--qrp-cream);
+  border: 1px solid var(--qrp-border);
+  border-radius: 12px;
+  padding: 5mm 7mm;
+}
+.qrprint-a4-contact-h {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--qrp-brand-hover);
+}
+.qrprint-a4-contact-tel {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+  color: var(--qrp-ink);
+}
+.qrprint-a4-contact-right {
+  margin-left: auto;
+  text-align: right;
+}
+.qrprint-a4-contact-row {
+  font-size: 13px;
+  color: var(--qrp-sub);
+  line-height: 1.7;
+}
+.qrprint-a4-contact-station {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--qrp-ink);
+}
+.qrprint-a4-foot {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--qrp-muted);
+  margin-top: 4mm;
+}
+/* お問い合わせ先が無いときも最下行は下端に置く。 */
+.qrprint-a4-about + .qrprint-a4-foot {
+  margin-top: auto;
 }
 
 /* ---- print ---- */

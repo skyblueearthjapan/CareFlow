@@ -17,6 +17,11 @@
  * お問い合わせ先とロゴは「事業所の情報」(/settings/business・GET /business-profile) から取る
  * (以前は lib/qr-print-contact.ts にお客様の値を直接書いていた)。未設定の項目は載せない。
  * admin / manager のみ (非該当は /dashboard リダイレクト)。
+ *
+ * 用紙 (2026-12-20 お客様要望・PO 了承): 上の A5 カードに加えて「A4 1 枚」を選べる。
+ *   - A4 1 枚: 1 名 1 シート。切らず・折らず、A4 のクリアファイルに入れてお渡しする。
+ *   - A5 カード: 今までどおり (A4 に 2 面・切ってパウチ)。既定。
+ * 最後に選んだ用紙は localStorage に覚える。URL の ?paper=a4|a5 があればそれを優先する。
  */
 
 import { Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -38,6 +43,27 @@ import './qr-print.css';
 import { isAdminRole } from '@/lib/rbac';
 
 type Mode = 'single' | 'bulk';
+type Paper = 'a4' | 'a5';
+
+/** 最後に選んだ用紙を覚える localStorage のキー。 */
+const PAPER_STORAGE_KEY = 'qrprint-paper';
+
+function isPaper(v: unknown): v is Paper {
+  return v === 'a4' || v === 'a5';
+}
+
+/** 開いたときの用紙: URL の ?paper → 覚えた値 → A5 の順。読めない・不正な値は A5。 */
+function initialPaper(urlPaper: string | null | undefined): Paper {
+  if (isPaper(urlPaper)) return urlPaper;
+  try {
+    const stored =
+      typeof window !== 'undefined' ? window.localStorage.getItem(PAPER_STORAGE_KEY) : null;
+    if (isPaper(stored)) return stored;
+  } catch {
+    // 読めないときは A5 のまま
+  }
+  return 'a5';
+}
 
 /**
  * 一括印刷の対象上限。これを超える選択は GET 殺到 (1 名 1 リクエスト) と
@@ -131,6 +157,15 @@ function QrPrintPageInner() {
     : 'active';
 
   const [mode, setMode] = useState<Mode>(initialMode);
+  const [paper, setPaper] = useState<Paper>(() => initialPaper(searchParams?.get('paper')));
+  const choosePaper = (next: Paper) => {
+    setPaper(next);
+    try {
+      window.localStorage.setItem(PAPER_STORAGE_KEY, next);
+    } catch {
+      // 覚えられなくても画面はそのまま使える
+    }
+  };
   const [office, setOffice] = useState<string>('all');
   const [statusTab, setStatusTab] = useState<QrStatusValue>(initialStatus);
   const [selectedPatientId, setSelectedPatientId] = useState<string>(urlPatientId);
@@ -249,9 +284,10 @@ function QrPrintPageInner() {
   const singlePatient = allPatients.find((p) => p.id === selectedPatientId) ?? null;
   const bulkSelectedPatients = shownPatients.filter((p) => selected.has(p.id));
   const bulkUnselectedPatients = shownPatients.filter((p) => !selected.has(p.id));
-  // 2 名 = A4 1 枚。端数は 1 枚に 1 面だけ載る (下半分は白紙)。
+  // A5: 2 名 = A4 1 枚。端数は 1 枚に 1 面だけ載る (下半分は白紙)。
   const bulkSheets = chunk(bulkSelectedPatients, CARDS_PER_SHEET);
-  const bulkSheetCount = bulkSheets.length;
+  // A4: 1 名 = 1 枚。
+  const bulkSheetCount = paper === 'a4' ? bulkSelectedPatients.length : bulkSheets.length;
   // 表示数が上限を超える = 全員ぶんは刷れない。絞り込みを促す。
   const overLimit = mode === 'bulk' && shownPatients.length > BULK_PRINT_LIMIT;
 
@@ -302,6 +338,29 @@ function QrPrintPageInner() {
               onClick={() => setMode('bulk')}
             >
               一括（一覧から全員）
+            </button>
+          </div>
+          <span className="qrprint-sep" />
+          {/* 用紙 (2026-12-20): A4 1 枚 (クリアファイル) / A5 カード (パウチ)。 */}
+          <span className="qrprint-label">用紙</span>
+          <div className="qrprint-seg" data-testid="qrprint-paper">
+            <button
+              type="button"
+              className={paper === 'a4' ? 'on' : ''}
+              aria-pressed={paper === 'a4'}
+              data-testid="qrprint-paper-a4"
+              onClick={() => choosePaper('a4')}
+            >
+              A4 1 枚<small>（クリアファイルに入れて渡す）</small>
+            </button>
+            <button
+              type="button"
+              className={paper === 'a5' ? 'on' : ''}
+              aria-pressed={paper === 'a5'}
+              data-testid="qrprint-paper-a5"
+              onClick={() => choosePaper('a5')}
+            >
+              A5 カード<small>（A4 を切ってパウチ）</small>
             </button>
           </div>
           <span className="qrprint-sep" />
@@ -409,10 +468,14 @@ function QrPrintPageInner() {
           </span>
         </div>
       </div>
-      <div className="qrprint-hint">
+      <div className="qrprint-hint" data-testid="qrprint-hint">
         {mode === 'single'
-          ? '💡 個別モード：選んだ患者 1 名分を A4 上半分の A5 カード 1 面に印刷します（切り取ってパウチ）。'
-          : '💡 一括モード：拠点・ステータスで絞り込み、チェックで対象を選びます。A4 1 枚に A5 カード 2 面（2 名分）をまとめて印刷します。'}
+          ? paper === 'a4'
+            ? '💡 個別モード：選んだ患者 1 名分を A4 1 枚に印刷します。切らずに、そのまま A4 のクリアファイルに入れてお渡しします。'
+            : '💡 個別モード：選んだ患者 1 名分を A4 上半分の A5 カード 1 面に印刷します（切り取ってパウチ）。'
+          : paper === 'a4'
+            ? '💡 一括モード：拠点・ステータスで絞り込み、チェックで対象を選びます。1 名につき A4 1 枚。切らずに、そのまま A4 のクリアファイルに入れてお渡しします。'
+            : '💡 一括モード：拠点・ステータスで絞り込み、チェックで対象を選びます。A4 1 枚に A5 カード 2 面（2 名分）をまとめて印刷します。'}
       </div>
 
       {/* 事業所の情報 (お問い合わせ先・ロゴ) を取れないまま刷ると、連絡先の無いカードが
@@ -447,9 +510,9 @@ function QrPrintPageInner() {
       <div id="qr-print-area" className="qrprint-pages" data-testid="qrprint-pages">
         {mode === 'single' ? (
           singlePatient ? (
-            // 個別: シート 1 枚・上半分にカード 1 面 (下半分は白紙・切り取り線は出す)。
-            <QrSheet>
-              <QrCard
+            paper === 'a4' ? (
+              // 個別・A4: 1 名 1 シート (切り取り線なし)。
+              <QrA4Sheet
                 key={singlePatient.id}
                 patient={singlePatient}
                 issued={issued}
@@ -457,7 +520,19 @@ function QrPrintPageInner() {
                 showCheckbox={false}
                 onToggle={() => {}}
               />
-            </QrSheet>
+            ) : (
+              // 個別: シート 1 枚・上半分にカード 1 面 (下半分は白紙・切り取り線は出す)。
+              <QrSheet>
+                <QrCard
+                  key={singlePatient.id}
+                  patient={singlePatient}
+                  issued={issued}
+                  profile={profile}
+                  showCheckbox={false}
+                  onToggle={() => {}}
+                />
+              </QrSheet>
+            )
           ) : (
             <p className="qrprint-empty">対象の患者がいません。</p>
           )
@@ -465,12 +540,11 @@ function QrPrintPageInner() {
           <p className="qrprint-empty">対象の患者がいません。</p>
         ) : (
           <>
-            {/* 一括: 選択済みを 2 名ずつ 1 シートに詰める (= GET も描画量も選択数に比例)。
-                チェックを外すと後ろのコンパクト行へ移り、残りが再ペアされる。 */}
-            {bulkSheets.map((pair) => (
-              <QrSheet key={pair.map((p) => p.id).join('+')}>
-                {pair.map((p) => (
-                  <QrCard
+            {/* 一括: A5 は選択済みを 2 名ずつ 1 シートに詰め、A4 は 1 名 1 シート
+                (= GET も描画量も選択数に比例)。チェックを外すと後ろのコンパクト行へ移る。 */}
+            {paper === 'a4'
+              ? bulkSelectedPatients.map((p) => (
+                  <QrA4Sheet
                     key={p.id}
                     patient={p}
                     issued={issued}
@@ -478,9 +552,21 @@ function QrPrintPageInner() {
                     showCheckbox
                     onToggle={(next) => toggleSelected(p.id, next)}
                   />
+                ))
+              : bulkSheets.map((pair) => (
+                  <QrSheet key={pair.map((p) => p.id).join('+')}>
+                    {pair.map((p) => (
+                      <QrCard
+                        key={p.id}
+                        patient={p}
+                        issued={issued}
+                        profile={profile}
+                        showCheckbox
+                        onToggle={(next) => toggleSelected(p.id, next)}
+                      />
+                    ))}
+                  </QrSheet>
                 ))}
-              </QrSheet>
-            ))}
             {/* 未選択は氏名＋チェックのみのコンパクト行。QR は取りに行かない。 */}
             {bulkUnselectedPatients.map((p) => (
               <QrSelectRow
@@ -505,7 +591,7 @@ function QrPrintPageInner() {
  */
 function QrSheet({ children }: { children: ReactNode }) {
   return (
-    <div className="qrprint-sheet" data-testid="qrprint-sheet">
+    <div className="qrprint-sheet" data-testid="qrprint-sheet" data-paper="a5">
       {children}
       <div className="qrprint-fold">
         <span>✂ ここで切り取り（A5・パウチ用）</span>
@@ -605,6 +691,131 @@ function QrCard({ patient, issued, profile, showCheckbox, onToggle }: QrCardProp
           発行日 {issued}　/　{patient.code}
           {qr ? `　/　QR v${qr.version}` : ''}
         </span>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 患者 1 名分の A4 1 枚 (210mm × 297mm・2026-12-20 お客様要望)。
+ * 切らず・折らず、A4 のクリアファイルに入れてお渡しする。中身は A5 カードと同じ
+ * (氏名・QR・お問い合わせ先・ロゴ) に「お願い」を足したもの。拠点名は載せない (A5 と同じ PO 判断)。
+ * QR の取り方は A5 と同じ (遅延発行 API・印刷対象のときしか描画しない)。
+ */
+function QrA4Sheet({ patient, issued, profile, showCheckbox, onToggle }: QrCardProps) {
+  const { data: qr, isLoading, isError } = usePatientQr(patient.id);
+  const showContact = profile && hasContact(profile);
+  const showContactRight =
+    profile && (profile.contact_hours || profile.contact_days || profile.station_name);
+
+  return (
+    <div
+      className="qrprint-sheet qrprint-sheet-a4"
+      data-testid="qrprint-sheet"
+      data-paper="a4"
+      data-patient-id={patient.id}
+    >
+      {showCheckbox ? (
+        <input
+          type="checkbox"
+          className="qrprint-chk"
+          checked
+          aria-label={`${patient.name} を印刷対象にする`}
+          onChange={(e) => onToggle(e.target.checked)}
+        />
+      ) : null}
+
+      <div className="qrprint-a4" data-testid="qrprint-a4">
+        {profile?.logo_url || profile?.station_name ? (
+          <div className="qrprint-a4-head">
+            {profile.logo_url ? (
+              // eslint-disable-next-line @next/next/no-img-element -- 設定したブランド画像 (印刷物なので next/image の最適化は不要)
+              <img
+                className="qrprint-a4-logo"
+                src={profile.logo_url}
+                alt=""
+                width={160}
+                height={45}
+              />
+            ) : (
+              <span />
+            )}
+            {profile.station_name ? (
+              <div className="qrprint-a4-station">{profile.station_name}</div>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div className="qrprint-a4-title">訪問の記録用 QR コード</div>
+        <div className="qrprint-a4-pname">{patient.name} 様</div>
+        <div className="qrprint-a4-pcode">{patient.code}</div>
+
+        <div className="qrprint-a4-qrwrap">
+          <div className="qrprint-a4-qrbox">
+            {qr ? (
+              <QRCodeSVG
+                value={qrUrl(qr.token)}
+                size={300}
+                level="M"
+                fgColor="#1c1917"
+                bgColor="#ffffff"
+                data-testid="qrprint-qr"
+              />
+            ) : isError ? (
+              <div className="qrprint-qr-placeholder">QR取得失敗</div>
+            ) : (
+              <div className="qrprint-qr-placeholder">{isLoading ? 'QR生成中…' : '—'}</div>
+            )}
+          </div>
+        </div>
+        <div className="qrprint-a4-lead">
+          訪問のたびに、スタッフがこの QR コードを読み取って
+          <br />
+          到着と退出の時刻を記録します
+        </div>
+
+        <div className="qrprint-a4-about">
+          <h2>お願い</h2>
+          <ul>
+            <li>このクリアファイルのまま、訪問のときに出しやすい場所に置いてください。</li>
+            <li>
+              汚れたり、なくしたりして読めないときは、下のお問い合わせ先へご連絡ください。新しいものをお渡しします。
+            </li>
+            <li>この QR コードに、お名前や住所などの個人情報は入っていません。</li>
+          </ul>
+        </div>
+
+        {showContact ? (
+          <div className="qrprint-a4-contact" data-testid="qrprint-a4-contact">
+            <div>
+              <div className="qrprint-a4-contact-h">お問い合わせ先</div>
+              {profile.contact_tel ? (
+                <div className="qrprint-a4-contact-tel">TEL {profile.contact_tel}</div>
+              ) : null}
+            </div>
+            {showContactRight ? (
+              <div className="qrprint-a4-contact-right">
+                {profile.contact_hours ? (
+                  <div className="qrprint-a4-contact-row">対応時間 {profile.contact_hours}</div>
+                ) : null}
+                {profile.contact_days ? (
+                  <div className="qrprint-a4-contact-row">対応日 {profile.contact_days}</div>
+                ) : null}
+                {profile.station_name ? (
+                  <div className="qrprint-a4-contact-station">{profile.station_name}</div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div className="qrprint-a4-foot">
+          <span>らく助 訪問チェックイン</span>
+          <span>
+            発行日 {issued}　/　{patient.code}
+            {qr ? `　/　QR v${qr.version}` : ''}
+          </span>
+        </div>
       </div>
     </div>
   );

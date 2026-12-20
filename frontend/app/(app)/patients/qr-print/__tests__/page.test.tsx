@@ -8,6 +8,7 @@
  * C. カードに お問い合わせ先 + ロゴが出る / 「訪問介護」表記が無い
  * P. カードに拠点名を載せない (PO 判断)
  * D. 一括で全解除すると「🖨 印刷」が disabled
+ * A. 用紙 A4 1 枚 (クリアファイル用・2026-12-20) と A5 の切り替え・覚えた用紙の復元
  */
 import * as React from 'react';
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
@@ -88,9 +89,11 @@ function setupCommon(
     mode?: 'single' | 'bulk';
     patientId?: string;
     patients?: unknown[];
-    profile?: typeof SEEDED_PROFILE | Record<string, null>;
+    profile?: typeof SEEDED_PROFILE | Record<string, string | null>;
     /** 事業所の情報の取得状態 (既定 = 読み込み済み)。 */
     profileState?: 'loaded' | 'loading' | 'error';
+    /** URL の ?paper。 */
+    paper?: string;
   } = {},
 ) {
   const profileState = opts.profileState ?? 'loaded';
@@ -108,6 +111,7 @@ function setupCommon(
   mockGet.mockImplementation((key: string) => {
     if (key === 'mode') return opts.mode ?? 'single';
     if (key === 'patient') return opts.patientId ?? '';
+    if (key === 'paper') return opts.paper ?? null;
     return null;
   });
 
@@ -132,6 +136,7 @@ function setupCommon(
 describe('QrPrintPage — Phase 5-1', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
   });
 
   it('1. staff は /dashboard へリダイレクト', () => {
@@ -403,5 +408,174 @@ describe('QrPrintPage — Phase 5-1', () => {
     expect(screen.getByText('表示 61名 / 印刷 60名（A4 30枚）')).toBeInTheDocument();
     // 上限警告 (拠点で絞り込みを促す)。
     expect(screen.getByRole('alert')).toHaveTextContent(/印刷上限/);
+  });
+  describe('A. 用紙 A4 1 枚 / A5 カード', () => {
+    const three = () => [
+      makePatient({ id: 'p1', code: 'P001', name: '山田 花子' }),
+      makePatient({ id: 'p2', code: 'P002', name: '佐藤 一郎' }),
+      makePatient({ id: 'p3', code: 'P003', name: '鈴木 二郎' }),
+    ];
+
+    it('A1. 既定は A5。切り替えで A4 シート / A5 シートを描き分ける', async () => {
+      setupCommon({ mode: 'single', patientId: 'patient-0001' });
+      render(<QrPrintPage />);
+
+      await screen.findByTestId('qrprint-card');
+      expect(screen.getByTestId('qrprint-paper-a5')).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByTestId('qrprint-sheet')).toHaveAttribute('data-paper', 'a5');
+      expect(screen.queryByTestId('qrprint-a4')).toBeNull();
+
+      fireEvent.click(screen.getByTestId('qrprint-paper-a4'));
+      const a4 = await screen.findByTestId('qrprint-a4');
+      expect(screen.getByTestId('qrprint-paper-a4')).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByTestId('qrprint-sheet')).toHaveAttribute('data-paper', 'a4');
+      expect(screen.queryByTestId('qrprint-card')).toBeNull();
+      // A4 は 1 名 1 シート・切り取り線なし。
+      expect(screen.getAllByTestId('qrprint-sheet')).toHaveLength(1);
+      expect(screen.queryByText(/ここで切り取り/)).toBeNull();
+      // 見本どおりの中身。
+      expect(a4).toHaveTextContent('訪問の記録用 QR コード');
+      expect(a4).toHaveTextContent('山田 花子 様');
+      expect(a4).toHaveTextContent('お願い');
+      expect(a4).toHaveTextContent('このクリアファイルのまま');
+      expect(a4).toHaveTextContent('らく助 訪問チェックイン');
+      expect(a4).toHaveTextContent('QR v1');
+      expect(screen.getByTestId('qrprint-qr').getAttribute('data-value')).toContain(
+        '/q/tok-abc123',
+      );
+      expect(screen.getByTestId('qrprint-hint')).toHaveTextContent('A4 のクリアファイル');
+      // 拠点名は載せない。
+      expect(a4.textContent).not.toContain('稲毛');
+
+      // A5 へ戻すと今までのカードと切り取り線。
+      fireEvent.click(screen.getByTestId('qrprint-paper-a5'));
+      await screen.findByTestId('qrprint-card');
+      expect(screen.getByText(/ここで切り取り/)).toBeInTheDocument();
+      expect(screen.getByTestId('qrprint-hint')).toHaveTextContent('パウチ');
+    });
+
+    it('A2. 一括で 3 名選ぶと A4 は 3 シート・A5 は 2 シート', async () => {
+      setupCommon({ mode: 'bulk', patients: three() });
+      render(<QrPrintPage />);
+
+      await waitFor(() => {
+        expect(screen.getAllByTestId('qrprint-sheet')).toHaveLength(2);
+      });
+      expect(screen.getByText('表示 3名 / 印刷 3名（A4 2枚）')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('qrprint-paper-a4'));
+      await waitFor(() => {
+        expect(screen.getAllByTestId('qrprint-sheet')).toHaveLength(3);
+      });
+      expect(screen.getAllByTestId('qrprint-a4')).toHaveLength(3);
+      expect(screen.queryByText(/ここで切り取り/)).toBeNull();
+      expect(screen.getByText('表示 3名 / 印刷 3名（A4 3枚）')).toBeInTheDocument();
+      expect(screen.getByTestId('qrprint-hint')).toHaveTextContent('1 名につき A4 1 枚');
+
+      // A4 でもチェックを外すとシートが減り、未選択の行へ移る。
+      fireEvent.click(screen.getByLabelText('佐藤 一郎 を印刷対象にする'));
+      await waitFor(() => {
+        expect(screen.getAllByTestId('qrprint-sheet')).toHaveLength(2);
+      });
+      expect(screen.getAllByTestId('qrprint-selrow')).toHaveLength(1);
+      expect(screen.getByText('表示 3名 / 印刷 2名（A4 2枚）')).toBeInTheDocument();
+
+      // 全解除で印刷できない (A5 と同じ)。
+      fireEvent.click(screen.getByRole('button', { name: '全解除' }));
+      await waitFor(() => {
+        expect(screen.getByTestId('qrprint-print')).toBeDisabled();
+      });
+    });
+
+    it('A3. 選んだ用紙を覚えて、次に開いたとき復元する', async () => {
+      setupCommon({ mode: 'bulk', patients: three() });
+      const { unmount } = render(<QrPrintPage />);
+      await screen.findAllByTestId('qrprint-card');
+      fireEvent.click(screen.getByTestId('qrprint-paper-a4'));
+      expect(window.localStorage.getItem('qrprint-paper')).toBe('a4');
+      unmount();
+
+      setupCommon({ mode: 'bulk', patients: three() });
+      render(<QrPrintPage />);
+      await waitFor(() => {
+        expect(screen.getAllByTestId('qrprint-a4')).toHaveLength(3);
+      });
+      expect(screen.getByTestId('qrprint-paper-a4')).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    it('A4. 覚えた値が不正なら A5', async () => {
+      window.localStorage.setItem('qrprint-paper', 'b5');
+      setupCommon({ mode: 'single', patientId: 'patient-0001' });
+      render(<QrPrintPage />);
+      await screen.findByTestId('qrprint-card');
+      expect(screen.getByTestId('qrprint-paper-a5')).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.queryByTestId('qrprint-a4')).toBeNull();
+    });
+
+    it('A5. URL の ?paper が覚えた値より優先される', async () => {
+      window.localStorage.setItem('qrprint-paper', 'a5');
+      setupCommon({ mode: 'single', patientId: 'patient-0001', paper: 'a4' });
+      render(<QrPrintPage />);
+      expect(await screen.findByTestId('qrprint-a4')).toBeInTheDocument();
+    });
+
+    it('A6. A4: 事業所の情報がそろっていればロゴ・事業所名・お問い合わせ先が全部出る', async () => {
+      window.localStorage.setItem('qrprint-paper', 'a4');
+      setupCommon({ mode: 'single', patientId: 'patient-0001' });
+      render(<QrPrintPage />);
+      const a4 = await screen.findByTestId('qrprint-a4');
+      expect(a4.querySelectorAll('img[src$="yoriyori-logo-h.svg"]')).toHaveLength(1);
+      const contact = screen.getByTestId('qrprint-a4-contact');
+      expect(contact).toHaveTextContent('お問い合わせ先');
+      expect(contact).toHaveTextContent('TEL 043-215-8991');
+      expect(contact).toHaveTextContent('対応時間 9:00〜18:00');
+      expect(contact).toHaveTextContent('対応日 日曜・年末年始休暇を除く');
+      expect(contact).toHaveTextContent('訪問看護ステーション よりより');
+      // 上の見出しと下の枠で事業所名は 2 回。
+      expect(screen.getAllByText('訪問看護ステーション よりより')).toHaveLength(2);
+    });
+
+    it('A7. A4: 欠けた項目は出さない (TEL だけ)', async () => {
+      window.localStorage.setItem('qrprint-paper', 'a4');
+      setupCommon({
+        mode: 'single',
+        patientId: 'patient-0001',
+        profile: {
+          station_name: null,
+          contact_tel: '000-0000-0000',
+          contact_hours: null,
+          contact_days: null,
+          logo_url: null,
+        },
+      });
+      render(<QrPrintPage />);
+      const a4 = await screen.findByTestId('qrprint-a4');
+      expect(a4.querySelector('img')).toBeNull();
+      const contact = screen.getByTestId('qrprint-a4-contact');
+      expect(contact).toHaveTextContent('TEL 000-0000-0000');
+      expect(contact.textContent).not.toContain('対応時間');
+      expect(contact.textContent).not.toContain('対応日');
+    });
+
+    it('A8. A4: 事業所の情報が未設定ならロゴもお問い合わせ先も出さない', async () => {
+      window.localStorage.setItem('qrprint-paper', 'a4');
+      setupCommon({
+        mode: 'single',
+        patientId: 'patient-0001',
+        profile: {
+          station_name: null,
+          contact_tel: null,
+          contact_hours: null,
+          contact_days: null,
+          logo_url: null,
+        },
+      });
+      render(<QrPrintPage />);
+      const a4 = await screen.findByTestId('qrprint-a4');
+      expect(a4.querySelector('img')).toBeNull();
+      expect(screen.queryByTestId('qrprint-a4-contact')).toBeNull();
+      expect(a4.textContent).not.toContain('TEL');
+      expect(screen.getByTestId('qrprint-profile-empty')).toBeInTheDocument();
+    });
   });
 });
