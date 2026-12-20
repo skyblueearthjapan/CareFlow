@@ -20,7 +20,7 @@ export interface FeasibilityCheckButtonProps {
   officeId?: string | null;
   /** 表示するか。読み取りのレポートなので、全員分を見られる人 (一般も) に出す
    * (staff-view-all-design-2026-12-20)。 */
-  canEdit: boolean;
+  visible: boolean;
 }
 
 function summarize(r: FeasibilityReport): string {
@@ -32,7 +32,7 @@ export function FeasibilityCheckButton({
   isoYear,
   isoWeek,
   officeId,
-  canEdit,
+  visible,
 }: FeasibilityCheckButtonProps) {
   const mut = useFeasibilityReport();
   const [last, setLast] = useState<FeasibilityReport | null>(null);
@@ -77,7 +77,7 @@ export function FeasibilityCheckButton({
     }
   }, [mut, isoYear, isoWeek, officeId]);
 
-  if (!canEdit) return null;
+  if (!visible) return null;
 
   return (
     <div className="flex items-center gap-1.5" data-testid="feasibility-check">

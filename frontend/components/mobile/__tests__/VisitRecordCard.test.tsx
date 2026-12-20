@@ -78,7 +78,7 @@ describe('VisitRecordCard', () => {
   // ── 要約の描き方は PC (`RecordDetailDialog`) と同じ 1 規則 (`summaryDisplayMode`) ──
   // 片方だけ規則を変えると「PC では直した要約・モバイルでは古い要約」になる。
 
-  it('手修正あり (summary_edited_at) は summary_text を平文で出し、JSON は出さない', () => {
+  it('手で変えた要約 (summary_edited_at) は summary_text を平文で出し、JSON は出さない', () => {
     render(
       <VisitRecordCard
         recording={makeRecording({
@@ -89,12 +89,12 @@ describe('VisitRecordCard', () => {
     );
 
     expect(screen.getByText('手で直した要約です。')).toBeInTheDocument();
-    expect(screen.getByTestId('visit-record-summary-edited')).toHaveTextContent('手修正あり');
+    expect(screen.getByTestId('visit-record-summary-edited')).toHaveTextContent('手で変えた要約');
     expect(screen.queryByText('主訴・様子')).not.toBeInTheDocument();
     expect(screen.queryByText('132/84 mmHg')).not.toBeInTheDocument();
   });
 
-  it('手修正なしなら summary_text があっても JSON の構造表示を出す', () => {
+  it('手で変えていないなら summary_text があっても JSON の構造表示を出す', () => {
     render(
       <VisitRecordCard
         recording={makeRecording({ summary_text: 'AI が書いた平文。', summary_edited_at: null })}

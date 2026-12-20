@@ -73,6 +73,7 @@ export default function DashboardPage() {
   const sessionLoading = status === 'loading';
   const kpi = useDashboardKpi();
   // トレンドは全員分を見られない画面だけで使う (全員分の画面では呼ばない)。
+  // いまは一般も全員分を見るので通らないが、将来 canViewAll を人ごとの旗にするときのために残す。
   const trend = useDashboardTrend(7, { enabled: !sessionLoading && !viewAll });
 
   const kpiLoading = kpi.isLoading;

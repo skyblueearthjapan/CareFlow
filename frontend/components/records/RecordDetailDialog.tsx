@@ -433,7 +433,7 @@ export function RecordDetailDialog({
               rec && (
                 <div className="space-y-3" data-testid="record-summary-view">
                   {/* 描き方の規則は `summaryDisplayMode` に 1 本化（モバイルの
-                      `VisitRecordCard` と同じ）。手修正済み = 本文、未編集 = JSON 構造。 */}
+                      `VisitRecordCard` と同じ）。手で変えた要約 = 本文、未編集 = JSON 構造。 */}
                   {summaryMode === 'v2' || summaryMode === 'v2-edited' ? (
                     <VoiceV2Summary
                       rec={rec}
@@ -457,7 +457,7 @@ export function RecordDetailDialog({
                   {/* 誰が直したかは UUID でしか来ないので出さない（レビュー L-1）。 */}
                   {rec.summary_edited_at && (
                     <p className="text-xs text-text-muted" data-testid="record-summary-edited">
-                      手修正あり（{formatRecordDateTime(rec.summary_edited_at)}）
+                      手で変えた要約（{formatRecordDateTime(rec.summary_edited_at)}）
                     </p>
                   )}
                 </div>

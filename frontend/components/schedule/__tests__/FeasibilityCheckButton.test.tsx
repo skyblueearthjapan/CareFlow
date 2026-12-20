@@ -53,23 +53,28 @@ describe('FeasibilityCheckButton', () => {
     win.close.mockReset();
     win.location.href = '';
     vi.spyOn(window, 'open').mockReturnValue(win as unknown as Window);
-    Object.defineProperty(URL, 'createObjectURL', { value: vi.fn(() => 'blob:report'), configurable: true });
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: vi.fn(() => 'blob:report'),
+      configurable: true,
+    });
     Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true });
   });
   afterEach(() => vi.restoreAllMocks());
 
   it('admin 以外には出さない', () => {
-    render(wrap(<FeasibilityCheckButton isoYear={2026} isoWeek={36} canEdit={false} />));
+    render(wrap(<FeasibilityCheckButton isoYear={2026} isoWeek={36} visible={false} />));
     expect(screen.queryByTestId('feasibility-check')).toBeNull();
   });
 
   it('押すと read-only API を呼び、レポートを新タブに書き出し、件数バッジを出す', async () => {
     fetcherMock.mockResolvedValueOnce(report);
-    render(wrap(<FeasibilityCheckButton isoYear={2026} isoWeek={36} officeId="off-1" canEdit />));
+    render(wrap(<FeasibilityCheckButton isoYear={2026} isoWeek={36} officeId="off-1" visible />));
     fireEvent.click(screen.getByRole('button', { name: /実現性チェック/ }));
     await waitFor(() => expect(fetcherMock).toHaveBeenCalledTimes(1));
     const [path, opts] = fetcherMock.mock.calls[0] as [string, { accessToken: string }];
-    expect(path).toBe('/api/v1/schedule/v2/feasibility-report?iso_year=2026&iso_week=36&office_id=off-1');
+    expect(path).toBe(
+      '/api/v1/schedule/v2/feasibility-report?iso_year=2026&iso_week=36&office_id=off-1',
+    );
     expect(opts.accessToken).toBe('at');
     await waitFor(() => expect(win.location.href).toBe('blob:report'));
     // 'noopener' を features に付けると window.open が null を返す (仕様) ので付けないこと。
@@ -84,7 +89,7 @@ describe('FeasibilityCheckButton', () => {
   it('ポップアップがブロックされたら案内トーストを出す（結果バッジは出す）', async () => {
     (window.open as unknown as ReturnType<typeof vi.fn>).mockReturnValue(null);
     fetcherMock.mockResolvedValueOnce({ ...report, hard_count: 0, soft_count: 0, summary: {} });
-    render(wrap(<FeasibilityCheckButton isoYear={2026} isoWeek={36} canEdit />));
+    render(wrap(<FeasibilityCheckButton isoYear={2026} isoWeek={36} visible />));
     fireEvent.click(screen.getByRole('button', { name: /実現性チェック/ }));
     expect(await screen.findByTestId('feasibility-check-badge')).toHaveTextContent('❗0');
     expect(toastMock.success).toHaveBeenCalledTimes(1);
@@ -94,7 +99,7 @@ describe('FeasibilityCheckButton', () => {
 
   it('失敗したら空タブを閉じてエラートースト', async () => {
     fetcherMock.mockRejectedValueOnce(new Error('boom'));
-    render(wrap(<FeasibilityCheckButton isoYear={2026} isoWeek={36} canEdit />));
+    render(wrap(<FeasibilityCheckButton isoYear={2026} isoWeek={36} visible />));
     fireEvent.click(screen.getByRole('button', { name: /実現性チェック/ }));
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledTimes(1));
     expect(win.close).toHaveBeenCalledTimes(1);

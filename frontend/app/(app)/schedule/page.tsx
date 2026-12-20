@@ -183,7 +183,7 @@ function SchedulePageInner() {
               isoYear={isoYear}
               isoWeek={isoWeek}
               officeId={officeId}
-              canEdit={viewAll}
+              visible={viewAll}
             />
             {/* らく助×カイポケ: 差分最新化 → 突合レポート (PO 要望の流れ) */}
             <ReconcileToolbar weekStart={weekStartYmd} canEdit={canEdit} />
@@ -250,7 +250,7 @@ function SchedulePageInner() {
                   isoYear={isoYear}
                   isoWeek={isoWeek}
                   officeId={officeId}
-                  canEdit={viewAll}
+                  visible={viewAll}
                 />
                 <ReconcileToolbar weekStart={weekStartYmd} canEdit={canEdit} />
               </>

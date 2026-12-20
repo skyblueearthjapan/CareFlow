@@ -189,7 +189,7 @@ export function VisitRecordCard({ recording }: VisitRecordCardProps) {
       )}
 
       {/* 描き方の規則は PC の詳細ダイアログと 1 本化（`summaryDisplayMode`）。
-          手修正済み（`summary_edited_at`）なら本文、未編集なら JSON の構造表示。
+          手で変えた要約（`summary_edited_at`）なら本文、未編集なら JSON の構造表示。
           片方だけ規則を変えると「PC では直した要約・モバイルでは古い要約」になる。 */}
       {summaryMode === 'v2' || summaryMode === 'v2-edited' ? (
         <div className="space-y-1">
@@ -201,7 +201,7 @@ export function VisitRecordCard({ recording }: VisitRecordCardProps) {
           />
           {recording.summary_edited_at && (
             <p className="text-xs text-text-muted" data-testid="visit-record-summary-edited">
-              手修正あり（{fmtDateTime(recording.summary_edited_at)}）
+              手で変えた要約（{fmtDateTime(recording.summary_edited_at)}）
             </p>
           )}
         </div>
@@ -210,7 +210,7 @@ export function VisitRecordCard({ recording }: VisitRecordCardProps) {
           <p className="whitespace-pre-wrap text-sm text-text-primary">{recording.summary_text}</p>
           {recording.summary_edited_at && (
             <p className="text-xs text-text-muted" data-testid="visit-record-summary-edited">
-              手修正あり（{fmtDateTime(recording.summary_edited_at)}）
+              手で変えた要約（{fmtDateTime(recording.summary_edited_at)}）
             </p>
           )}
         </div>

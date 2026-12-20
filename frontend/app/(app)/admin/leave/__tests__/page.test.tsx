@@ -298,7 +298,9 @@ describe('一般 (見るだけ)', () => {
     ];
     render(<AdminLeavePage />);
     const card = screen.getByTestId('drive-card');
-    expect(card).toHaveTextContent('接続済み');
+    // 一般には保存先の名前を出さない (Google へ問い合わせないため来ない)。
+    expect(card).toHaveTextContent('置き場：接続済み');
+    expect(card).not.toHaveTextContent('保存先');
     expect(within(card).getByRole('link', { name: /開く/ })).toHaveAttribute(
       'href',
       'https://docs.google.com/spreadsheets/d/x',

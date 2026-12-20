@@ -980,10 +980,17 @@ function DriveCard({
       ? '接続の状態を読み込めませんでした'
       : '接続の状態を確かめています'
     : st.status === 'connected'
-      ? `接続済み${st.folder_name ? `（保存先：${st.folder_name}）` : '（保存先のフォルダが未設定）'}`
+      ? // 一般には保存先の名前が来ない (Google へ問い合わせない) ので「接続済み」だけ。
+        !onRebuild
+        ? '接続済み'
+        : `接続済み${st.folder_name ? `（保存先：${st.folder_name}）` : '（保存先のフォルダが未設定）'}`
       : st.status === 'needs_reconnect'
-        ? 'もう一度接続してください'
-        : 'まだ接続していません';
+        ? onRebuild
+          ? 'もう一度接続してください'
+          : '接続が切れています（管理者が接続し直します）'
+        : onRebuild
+          ? 'まだ接続していません'
+          : 'まだ接続していません（管理者が接続します）';
   return (
     <Card className="space-y-2 p-3 text-sm" data-testid="drive-card">
       <div className="flex flex-wrap items-center justify-between gap-2">

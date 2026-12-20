@@ -2,7 +2,7 @@
  * RecordDetailDialog（訪問記録の詳細・モック ⑥）の vitest。
  *
  * 縛る挙動:
- *   1. 要約 JSON を見出し付きで整形し、`summary_edited_at` があれば手修正を出す
+ *   1. 要約 JSON を見出し付きで整形し、`summary_edited_at` があれば手で変えた印を出す
  *   2. 「編集」→ textarea → 保存で PATCH `summary_text` が飛ぶ
  *   3. 「確認済みにする」は PATCH `reviewed: true`。要約前は押せない
  *   4. admin 限定ボタン（再処理・削除）は staff では disabled（隠さない = PO 決定）
@@ -124,7 +124,7 @@ beforeEach(() => {
 describe('RecordDetailDialog', () => {
   // ── 要約の描き方はモバイル (`VisitRecordCard`) と同じ 1 規則 (`summaryDisplayMode`) ──
 
-  it('手修正あり (summary_edited_at) は summary_text を平文で出し、JSON は出さない', () => {
+  it('手で変えた要約 (summary_edited_at) は summary_text を平文で出し、JSON は出さない', () => {
     mockRecording({
       summary_text: '手で直した要約です。',
       summary_edited_at: '2026-09-18T01:00:00Z',
@@ -135,7 +135,7 @@ describe('RecordDetailDialog', () => {
     expect(screen.queryByText('132/84 mmHg')).not.toBeInTheDocument();
   });
 
-  it('手修正なしなら summary_text があっても JSON の構造表示を出す', () => {
+  it('手で変えていないなら summary_text があっても JSON の構造表示を出す', () => {
     mockRecording({ summary_text: 'AI が書いた平文。', summary_edited_at: null });
     renderDialog();
     expect(screen.getByText('主訴・様子')).toBeInTheDocument();
@@ -164,14 +164,14 @@ describe('RecordDetailDialog', () => {
     );
   });
 
-  it('summary_edited_at があれば手修正の痕跡を出し、編集者 UUID は出さない (L-1)', () => {
+  it('summary_edited_at があれば手で変えた印を出し、編集者 UUID は出さない (L-1)', () => {
     mockRecording({
       summary_edited_at: '2026-09-18T01:00:00Z',
       summary_edited_by: '44444444-4444-4444-4444-444444444444',
     });
     renderDialog();
     const line = screen.getByTestId('record-summary-edited');
-    expect(line).toHaveTextContent('手修正あり');
+    expect(line).toHaveTextContent('手で変えた要約');
     expect(line).toHaveTextContent('2026/09/18');
     expect(line.textContent ?? '').not.toContain('4444');
   });
