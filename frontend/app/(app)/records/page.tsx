@@ -43,7 +43,7 @@ import {
   summaryFirstLine,
 } from '@/components/records/recordFormat';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
-import { isAdminRole } from '@/lib/rbac';
+import { canViewAll, isAdminRole } from '@/lib/rbac';
 import { useDailySyncOffices } from '@/lib/queries/dailySync';
 import { useVisitRecordings } from '@/lib/queries/visit-recordings';
 
@@ -229,13 +229,14 @@ function RecordsPageInner() {
 function VoiceRecordsTab() {
   const searchParams = useSearchParams();
   const { data: session, status: sessionStatus } = useSession();
-  // staff は BE が `staff_id` を自分に固定する。UI は同一表示のまま、効かない
-  // セレクトだけ無効化して理由を出す（PO 決定 + レビュー L-2）。
+  // 全員分を見られない人は BE が `staff_id` を自分に固定する。UI は同一表示のまま、効かない
+  // セレクトだけ無効化して理由を出す（PO 決定 + レビュー L-2）。一般も全員分を見る
+  // (staff-view-all-design-2026-12-20)。
   //
-  // セッション取得中は role が未定 = `isAdminRole` が false になるため、判定を
+  // セッション取得中は role が未定 = `canViewAll` が false になるため、判定を
   // 保留する（レビュー N-3）。保留しないと管理者にも一瞬セレクトが無効化されて
   // 見え、開いた直後に触ると操作を取りこぼす。
-  const staffScoped = sessionStatus === 'loading' ? false : !isAdminRole(session?.user?.role);
+  const staffScoped = sessionStatus === 'loading' ? false : !canViewAll(session?.user?.role);
   // URL は人が書き換えられる。UUID でない値は「指定なし」として捨てる
   // （BE に 400 を撒かない・誤った絞り込みも起こさない・レビュー L-3）。
   const initialPatient = acceptUuid(searchParams.get('patient'));

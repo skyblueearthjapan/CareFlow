@@ -393,7 +393,7 @@ describe('MonitorDetailPanel', () => {
       );
     });
 
-    it('登録の位置のずれがあれば住所の下にお知らせを出す (BE が管理者にだけ入れる)', () => {
+    it('登録の位置のずれがあれば住所の下にお知らせを出す', () => {
       const v = makeVisit({
         patient_address: '千葉市稲毛区B町2-2',
         patient_lat: 35.6,
@@ -417,6 +417,34 @@ describe('MonitorDetailPanel', () => {
         'href',
         'https://www.google.com/maps/dir/?api=1&origin=35.6%2C140.1&destination=35.604%2C140.1&travelmode=driving&hl=ja',
       );
+    });
+
+    it('合わせられない人 (一般) にはお知らせだけ出し、「打刻の場所に合わせる」は出さない', () => {
+      // staff-view-all-design-2026-12-20: location_drift は一般にも入る。合わせるのは管理者だけ。
+      const drift = {
+        distance_m: 441,
+        suggested_lat: 35.604,
+        suggested_lng: 140.1,
+        scans: 6,
+        days: 3,
+      };
+      const v = makeVisit({ patient_address: '千葉市稲毛区B町2-2', location_drift: drift });
+      const { unmount } = render(
+        <MonitorDetailPanel visit={v} row={makeRow({ visits: [v] })} onSelectVisit={vi.fn()} />,
+      );
+      expect(screen.getByTestId('location-drift-notice')).toBeInTheDocument();
+      expect(screen.getByTestId('location-drift-compare')).toBeInTheDocument();
+      expect(screen.queryByTestId('location-drift-align')).toBeNull();
+      unmount();
+      render(
+        <MonitorDetailPanel
+          visit={v}
+          row={makeRow({ visits: [v] })}
+          onSelectVisit={vi.fn()}
+          canAdjust
+        />,
+      );
+      expect(screen.getByTestId('location-drift-align')).toBeInTheDocument();
     });
 
     it('ずれが無ければ (職員の画面も) お知らせを出さない', () => {

@@ -38,7 +38,7 @@ import { PatientCombobox } from '@/components/master/PatientCombobox';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { triggerBlobDownload } from '@/lib/api/patientsExcel';
 import { jstHm } from '@/lib/format/actualTime';
-import { isAdminRole } from '@/lib/rbac';
+import { canViewAll, isAdminRole } from '@/lib/rbac';
 import { cn } from '@/lib/utils';
 import { useOffices } from '@/lib/queries/offices';
 import { useStaffList } from '@/lib/queries/staff';
@@ -207,9 +207,12 @@ function Kpi({
 
 export function VisitHistoryTab() {
   const { data: session, status: sessionStatus } = useSession();
-  // staff は BE が自分の分に固定する。効かないセレクトは隠さず無効化して理由を出す。
+  // 全員分を見られない人は BE が自分の分に固定する。効かないセレクトは隠さず無効化して理由を出す。
+  // 一般も全員分を見る (staff-view-all-design-2026-12-20)。
   // セッション取得中は判定を保留する（音声記録タブの `staffScoped` と同じ）。
-  const staffScoped = sessionStatus === 'loading' ? false : !isAdminRole(session?.user?.role);
+  const staffScoped = sessionStatus === 'loading' ? false : !canViewAll(session?.user?.role);
+  // 合わせられない理由の文言を分けるのに使う (合わせられるかはサーバの adjust_allowed)。
+  const viewerIsAdmin = sessionStatus === 'loading' ? true : isAdminRole(session?.user?.role);
 
   const { offices } = useOffices({ limit: 100 });
   const staffQuery = useStaffList({ limit: 200 });
@@ -973,7 +976,7 @@ export function VisitHistoryTab() {
           setSelected(null);
           setAdjusted(null);
         }}
-        viewerIsAdmin={!staffScoped}
+        viewerIsAdmin={viewerIsAdmin}
         onAdjusted={(visitId) => setAdjusted({ visitId, data: query.data })}
       />
       {printOpen && (

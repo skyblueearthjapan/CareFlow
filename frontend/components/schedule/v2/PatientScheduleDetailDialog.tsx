@@ -27,6 +27,7 @@
  */
 import * as React from 'react';
 import { Loader2, Pencil } from 'lucide-react';
+import { useSession } from 'next-auth/react';
 import { toast } from 'sonner';
 
 import { addDays } from '@/components/schedule/WeekSelector';
@@ -45,6 +46,7 @@ import type { SyncWeekToFixedResponse } from '@/lib/schemas/patientSync';
 import { usePatient } from '@/lib/queries/patients';
 import { useFixedVisits } from '@/lib/queries/patient_fixed_visits';
 import { useNgStaffList } from '@/lib/queries/patient_ng_staff';
+import { isAdminRole } from '@/lib/rbac';
 import { formatNgStaffNames } from '@/lib/schemas/patient_ng_staff';
 import { normalizePatientStatus, STATUS_LABEL } from '@/lib/schemas/patient';
 import { classifyVisitDisplay } from '@/lib/schedule/visitVisibility';
@@ -328,6 +330,9 @@ export function PatientScheduleDetailDialog({
       : {},
   );
   // NGスタッフ (patient-ng-staff-design.md §8-2): 基本情報サマリに 1 行出す.
+  // 管理者だけ (一般には 403・staff-view-all-design-2026-12-20)。一般には行ごと出さない。
+  const { data: session } = useSession();
+  const showNgStaff = isAdminRole(session?.user?.role);
   const ngStaffQuery = useNgStaffList(open ? patientId : null);
 
   const fixedRows = (pfvQuery.data ?? []).filter((p) => p.mode === 'normal');
@@ -516,12 +521,14 @@ export function PatientScheduleDetailDialog({
                         : 'なし'}
                   </dd>
                 </div>
-                <div className="col-span-2 sm:col-span-1">
-                  <dt className="text-text-muted">NGスタッフ</dt>
-                  <dd className="font-medium" data-testid="patient-schedule-ng-staff">
-                    {formatNgStaffNames(ngStaffQuery.data ?? [])}
-                  </dd>
-                </div>
+                {showNgStaff ? (
+                  <div className="col-span-2 sm:col-span-1">
+                    <dt className="text-text-muted">NGスタッフ</dt>
+                    <dd className="font-medium" data-testid="patient-schedule-ng-staff">
+                      {formatNgStaffNames(ngStaffQuery.data ?? [])}
+                    </dd>
+                  </div>
+                ) : null}
                 <div className="col-span-2">
                   <dt className="text-text-muted">備考</dt>
                   <dd className="whitespace-pre-line font-medium">

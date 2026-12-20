@@ -309,16 +309,14 @@ describe('RecordsPage — 音声記録タブ', () => {
     expect(screen.queryByTestId('records-empty')).not.toBeInTheDocument();
   });
 
-  it('staff ロールはスタッフ / 拠点セレクトが disabled (L-2)', () => {
+  it('staff ロールも全員分を見る：スタッフ / 拠点セレクトが使える (staff-view-all-design-2026-12-20)', () => {
     mockRole.value = 'staff';
     render(<RecordsPage />);
-    expect(screen.getByLabelText('スタッフ')).toBeDisabled();
-    expect(screen.getByLabelText('拠点')).toBeDisabled();
-    expect(screen.getByLabelText('スタッフ')).toHaveAttribute(
-      'title',
-      '自分の記録のみ表示されます',
-    );
-    // 患者・状態・検索は staff でも使える。
+    expect(screen.getByLabelText('スタッフ')).not.toBeDisabled();
+    expect(screen.getByLabelText('拠点')).not.toBeDisabled();
+    expect(screen.getByLabelText('スタッフ')).not.toHaveAttribute('title');
+    fireEvent.change(screen.getByLabelText('スタッフ'), { target: { value: 'st-1' } });
+    expect(lastParams().staffId).toBe('st-1');
     expect(screen.getByLabelText('状態')).not.toBeDisabled();
   });
 

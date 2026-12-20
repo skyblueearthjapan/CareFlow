@@ -2,7 +2,7 @@
  * TanStack Query hooks for NG スタッフ (患者 × スタッフ割当禁止) API.
  *
  * Endpoints (設計書 `docs/plans/patient-ng-staff-design.md` §4-1):
- *   GET    /api/v1/patients/{patient_id}/ng-staff              (全ロール閲覧可)
+ *   GET    /api/v1/patients/{patient_id}/ng-staff              (admin だけ・staff-view-all-design-2026-12-20)
  *   PUT    /api/v1/patients/{patient_id}/ng-staff/{staff_id}   body {note} (admin)
  *   DELETE /api/v1/patients/{patient_id}/ng-staff/{staff_id}   (admin)
  *
@@ -22,6 +22,7 @@ import {
 import { useSession } from 'next-auth/react';
 
 import { fetcher } from '@/lib/api/fetcher';
+import { isAdminRole } from '@/lib/rbac';
 import { IMPROVEMENT_SUGGESTIONS_KEY } from '@/lib/queries/improvementSuggestions';
 import {
   patientNgStaffListSchema,
@@ -90,7 +91,8 @@ export function useNgStaffList(
 
   return useQuery<PatientNgStaffRead[], Error>({
     queryKey: NG_STAFF_KEY(patientId ?? ''),
-    enabled: status === 'authenticated' && !!patientId,
+    // NG スタッフは管理者だけが読める (一般には 403)。一般では呼ばない。
+    enabled: status === 'authenticated' && !!patientId && isAdminRole(session?.user?.role),
     queryFn: async () => {
       const raw = await fetcher<unknown>(`/api/v1/patients/${patientId}/ng-staff`, {
         accessToken,
@@ -104,8 +106,9 @@ export function useNgStaffList(
 // ─── GET /api/v1/staff/{staff_id}/ng-patients (逆引き) ───────────────────────
 
 /**
- * 「このスタッフを NG 指定している患者」一覧 (閲覧専用・全ロール可)。
+ * 「このスタッフを NG 指定している患者」一覧 (閲覧専用・管理者だけ)。
  * スタッフ詳細のサマリカードで使う (設計書 §8-2 Phase 2)。
+ * 一般には 403 なので呼ばない (staff-view-all-design-2026-12-20)。
  */
 export function useStaffNgPatients(
   staffId: string | null | undefined,
@@ -115,7 +118,7 @@ export function useStaffNgPatients(
 
   return useQuery<StaffNgPatientRead[], Error>({
     queryKey: STAFF_NG_PATIENTS_KEY(staffId ?? ''),
-    enabled: status === 'authenticated' && !!staffId,
+    enabled: status === 'authenticated' && !!staffId && isAdminRole(session?.user?.role),
     queryFn: async () => {
       const raw = await fetcher<unknown>(`/api/v1/staff/${staffId}/ng-patients`, {
         accessToken,

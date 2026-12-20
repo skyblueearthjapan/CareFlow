@@ -24,6 +24,7 @@ import { VoiceV2Summary } from '@/components/records/VoiceV2Summary';
 import type { AudioSeekRequest } from '@/components/records/AuthedAudioPlayer';
 import { formatElapsed } from '@/lib/voice/recorder';
 import { useUpdateRecording, type VisitRecordingRead } from '@/lib/queries/visit-recordings';
+import { isAdminRole } from '@/lib/rbac';
 
 /** 状態 → バッジの見た目と文言（未知の状態は「受付済み」に落とす）。 */
 function statusMeta(status: string): {
@@ -134,6 +135,12 @@ export function VisitRecordCard({ recording }: VisitRecordCardProps) {
   const summaryEntries = recording.summary ? Object.entries(recording.summary) : [];
   const summaryMode = summaryDisplayMode(recording);
   const reviewed = !!recording.reviewed_at;
+  // 確認できるのは管理者と録音した本人だけ。一般も同じ訪問のほかの人の録音を見るので
+  // (staff-view-all-design-2026-12-20)、ほかの人の録音には「確認済みにする」を出さない
+  // (送ると 404 になる)。
+  const myStaffId = session?.user?.staffId ?? null;
+  const canReview =
+    isAdminRole(session?.user?.role) || (!!myStaffId && recording.staff_id === myStaffId);
 
   async function markReviewed() {
     try {
@@ -270,7 +277,8 @@ export function VisitRecordCard({ recording }: VisitRecordCardProps) {
       ) : (
         // 「確認済み」= 要約の内容に責任を持つ署名（レビュー L-1）。文字起こし中 /
         // 失敗 / 要紐付けでは確認する中身がまだ無いので、押させない。
-        recording.status === 'summarized' && (
+        recording.status === 'summarized' &&
+        canReview && (
           <Button
             type="button"
             className="w-full"

@@ -21,7 +21,7 @@ import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { useSession } from 'next-auth/react';
 
 import { fetcher } from '@/lib/api/fetcher';
-import { isAdminRole } from '@/lib/rbac';
+import { canViewAll } from '@/lib/rbac';
 
 const PFV_COURSE_PRESENCE_PATH = '/api/v1/schedule/v2/pfv-course-presence';
 
@@ -59,13 +59,12 @@ export function usePfvCoursePresence(): UseQueryResult<PfvCoursePresenceResponse
   const { data: session, status } = useSession();
   const { accessToken, refreshToken } = authPair(session);
 
-  // BE は admin/manager 限定。staff は RBAC統一でページ自体は閲覧できるため、
-  // 役割ゲートで 403 の無駄撃ち(+retry)を防ぐ (レビューMED)。staff は
-  // pfvCountFor=0 のフォールバック + 「visit実在」条件で列が見える。
+  // 一般も管理者と同じ範囲を読む (staff-view-all-design-2026-12-20)。全員分を見られない
+  // ロールでは 403 の無駄撃ち(+retry)を防ぐため呼ばない (pfvCountFor=0 のフォールバック)。
   const role = session?.user?.role;
   return useQuery<PfvCoursePresenceResponse, Error>({
     queryKey: ['pfv-course-presence'],
-    enabled: status === 'authenticated' && isAdminRole(role),
+    enabled: status === 'authenticated' && canViewAll(role),
     // PFV は編集頻度が低いのでフォーカス毎の refetch を抑える (レビューLOW)。
     staleTime: 5 * 60 * 1000,
     queryFn: () =>

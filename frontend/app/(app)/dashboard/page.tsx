@@ -13,7 +13,7 @@ import { TrendChart } from '@/components/dashboard/TrendChart';
 import { StaffPerformanceSection } from '@/components/dashboard/performance/StaffPerformanceSection';
 import { LeaveDashboardCard } from '@/components/leave/LeaveDashboardCard';
 import { useDashboardKpi, useDashboardTrend, type DashboardKpi } from '@/lib/queries/dashboard';
-import { isAdminRole } from '@/lib/rbac';
+import { canViewAll, isAdminRole } from '@/lib/rbac';
 
 function formatPercent(rate: number): string {
   return `${Math.round(rate * 1000) / 10}%`;
@@ -68,10 +68,12 @@ function OpsSummary({ kpi, isLoading }: { kpi: DashboardKpi | undefined; isLoadi
 export default function DashboardPage() {
   const { data: session, status } = useSession();
   const isAdmin = isAdminRole(session?.user?.role);
+  // 一般も管理者と同じ表示 (staff-view-all-design-2026-12-20)。書き込みは isAdmin のときだけ。
+  const viewAll = canViewAll(session?.user?.role);
   const sessionLoading = status === 'loading';
   const kpi = useDashboardKpi();
-  // トレンドは staff の画面だけで使う (管理者の画面では呼ばない)。
-  const trend = useDashboardTrend(7, { enabled: !sessionLoading && !isAdmin });
+  // トレンドは全員分を見られない画面だけで使う (全員分の画面では呼ばない)。
+  const trend = useDashboardTrend(7, { enabled: !sessionLoading && !viewAll });
 
   const kpiLoading = kpi.isLoading;
   const trendItems = trend.data?.items ?? [];
@@ -99,7 +101,7 @@ export default function DashboardPage() {
     );
   }
 
-  if (isAdmin) {
+  if (viewAll) {
     return (
       <section className="space-y-5">
         <header className="flex flex-wrap items-center justify-between gap-3">
@@ -108,10 +110,10 @@ export default function DashboardPage() {
             title="ダッシュボード"
             subtitle="スタッフごとの訪問の実績を、件数・時間・移動で見ます。"
           />
-          <CancelCandidatesButton />
+          <CancelCandidatesButton readOnly={!isAdmin} />
         </header>
         {kpiError}
-        <LeaveDashboardCard />
+        <LeaveDashboardCard showCounts={isAdmin} />
         <StaffPerformanceSection
           opsSummary={<OpsSummary kpi={kpi.data} isLoading={kpiLoading} />}
         />

@@ -1,6 +1,7 @@
 /**
- * ダッシュボード (管理者だけ) の見出しの横に置く「キャンセル見込み ＋N」のボタン。
- * 押すと窓が開き、月を選んでキャンセル見込みを 1 件ずつ選ぶ。staff ロールの画面には置かない。
+ * ダッシュボードの見出しの横に置く「キャンセル見込み ＋N」のボタン。
+ * 押すと窓が開き、月を選んでキャンセル見込みを 1 件ずつ選ぶ。
+ * 一般 (readOnly) は窓の中を見るだけ (staff-view-all-design-2026-12-20・判定の PUT は管理者だけ)。
  *
  * ＋N = 今月と前の月の未判定の件数の合計 (月の終わりの週は、次の月に入ってから選ぶことが多いため)。
  * 窓を開いたときの月は今月。今月に未判定がなく前の月にだけあるときは、前の月で開く。
@@ -26,7 +27,7 @@ import { useCancelCandidates } from '@/lib/queries/cancelRate';
 
 import { CancelCandidateList } from './CancelCandidateList';
 
-export function CancelCandidatesButton() {
+export function CancelCandidatesButton({ readOnly = false }: { readOnly?: boolean }) {
   // 今月は、窓を開いたときと画面に戻ったときに読み直す (開いたまま月が替わっても今月を合わせる)。
   const [thisMonth, setThisMonth] = React.useState(() => todayJst().slice(0, 7));
   React.useEffect(() => {
@@ -97,11 +98,14 @@ export function CancelCandidatesButton() {
           <DialogHeader>
             <DialogTitle className="font-serif text-xl">キャンセル見込み</DialogTitle>
             <DialogDescription className="text-sm">
-              選んだ結果は、職員のカードに出るキャンセルの件数と率に入ります。
+              {readOnly
+                ? '管理者が選んだ結果は、職員のカードに出るキャンセルの件数と率に入ります。'
+                : '選んだ結果は、職員のカードに出るキャンセルの件数と率に入ります。'}
             </DialogDescription>
           </DialogHeader>
           <CancelCandidateList
             month={month}
+            readOnly={readOnly}
             toolbar={
               <div className="flex items-center gap-2">
                 <Button

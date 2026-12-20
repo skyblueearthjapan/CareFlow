@@ -434,9 +434,11 @@ function VisitDetail({
         </div>
       )}
 
-      {/* 登録の位置のずれ (location-drift-align-2026-10-17・BE が管理者にだけ入れる)。 */}
+      {/* 登録の位置のずれ (location-drift-align-2026-10-17)。一般にも入るが、合わせるのは
+          管理者だけ (staff-view-all-design-2026-12-20)。 */}
       <LocationDriftNotice
         className="mb-3"
+        readOnly={!canAdjust}
         patientId={visit.patient_id}
         drift={visit.location_drift}
         registered={

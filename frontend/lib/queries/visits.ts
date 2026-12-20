@@ -25,6 +25,7 @@ import {
 import { useSession } from 'next-auth/react';
 
 import { fetcher } from '@/lib/api/fetcher';
+import { canViewAll } from '@/lib/rbac';
 import {
   visitCreateSchema,
   visitUpdateSchema,
@@ -91,10 +92,10 @@ export function useVisits(params: UseVisitsParams = {}): UseQueryResult<UseVisit
 
   const sessionStaffId = session?.user?.staffId ?? null;
   const role = session?.user?.role ?? 'staff';
-  // Staff role users only ever see their own visits — backend already
-  // enforces this, but mirroring it client-side keeps the cache key honest.
-  const effectiveStaffId =
-    role === 'staff' ? (sessionStaffId ?? '__none__') : (params.staff_id ?? null);
+  // 全員分を見られる人 (一般も・staff-view-all-design-2026-12-20) は params.staff_id のとおり
+  // (付ければ絞る・付けなければ全件)。見られない人は本人の分だけ (BE と同じ)。
+  const ownOnly = !canViewAll(role);
+  const effectiveStaffId = ownOnly ? (sessionStaffId ?? '__none__') : (params.staff_id ?? null);
 
   const { week_start, week_end, patient_id } = params;
 
@@ -106,14 +107,13 @@ export function useVisits(params: UseVisitsParams = {}): UseQueryResult<UseVisit
     ],
     enabled: status === 'authenticated',
     queryFn: async () => {
-      // Staff with no staffId would 403 in the engine; short-circuit.
-      if (role === 'staff' && !sessionStaffId) {
+      // 本人の分だけの人で staffId が無いときは 403 になるので空で返す。
+      if (ownOnly && !sessionStaffId) {
         return { items: [], truncated: false };
       }
-      // Staff role: the backend already narrows to the caller; we pass the
-      // explicit staff_id only for admin/manager. The "__none__" sentinel is
-      // never sent over the wire.
-      const wireStaffId = role === 'staff' ? null : (effectiveStaffId ?? null);
+      // 本人の分だけの人は BE が本人に絞るので staff_id を送らない。
+      // "__none__" は送らない。
+      const wireStaffId = ownOnly ? null : (effectiveStaffId ?? null);
       // Wave Next 1 H3: patient_id をクライアント側 filter ではなく BE 側で
       // 絞り込む. これにより 500 件 hard cap に達するケースでも当該患者の
       // visit を取りこぼさない. 既存呼び出し (patient_id 未指定) は全件取得の
@@ -157,8 +157,8 @@ export function useUnassignedVisits(
     queryKey: [...VISITS_KEY, 'unassigned', { week_start, week_end, role, sessionStaffId }],
     enabled: status === 'authenticated',
     queryFn: async () => {
-      // Staff w/o staffId would 403; mirror the safe empty state.
-      if (role === 'staff' && !sessionStaffId) {
+      // 本人の分だけの人で staffId が無いときは 403 になるので空で返す。
+      if (!canViewAll(role) && !sessionStaffId) {
         return { items: [], truncated: false };
       }
       const all = await fetcher<VisitRead[]>(buildListUrl({ week_start, week_end }), {

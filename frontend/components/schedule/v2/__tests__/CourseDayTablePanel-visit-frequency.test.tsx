@@ -59,8 +59,14 @@ vi.mock('@dnd-kit/utilities', () => ({
 
 vi.mock('sonner', () => ({ toast: mockToast }));
 
+// 読み取りの範囲は役割で決まる (canViewAll・staff-view-all-design-2026-12-20)。
+// ほかの取得は動かさないよう status は unauthenticated のまま、役割だけを渡す。
+let sessionRole: string | null = 'admin';
 vi.mock('next-auth/react', () => ({
-  useSession: () => ({ data: null, status: 'unauthenticated' }),
+  useSession: () => ({
+    data: sessionRole ? { user: { role: sessionRole } } : null,
+    status: 'unauthenticated',
+  }),
 }));
 
 // CourseDayTablePanel と間接 import の icon を網羅 (Proxy はワーカークラッシュするため明示列挙).
@@ -452,14 +458,14 @@ const COMMON_COURSE = {
 };
 
 /** 全テスト共通: QueryClientProvider 配下で panel を描画する. */
-function renderPanel() {
+function renderPanel(canEdit = true) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
       <CourseDayTablePanel
         weekStart={monday(2026, 5, 25)}
         officeId="office-honten"
-        canEdit={true}
+        canEdit={canEdit}
       />
     </QueryClientProvider>,
   );
@@ -540,6 +546,14 @@ function setupWeek(frequencyItems: Array<Record<string, unknown>> | null) {
 describe('CourseDayTablePanel — 訪問頻度と保留プール (visit-frequency-week)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    sessionRole = 'admin';
+  });
+
+  it('一般 (編集できない) も週ごとの判定を読む (見るだけ・staff-view-all-design-2026-12-20)', () => {
+    sessionRole = 'staff';
+    setupWeek([{ patient_id: OFF_PID, off_week: true, desired_count: 0 }]);
+    renderPanel(false);
+    expect(mockFrequencyWeek).toHaveBeenCalledWith('2026-05-25', { enabled: true });
   });
 
   it('最初の表示から: A/B の方は希望 1 で満ち、お休みの週の方は数えず、毎週の方は今までどおり', () => {

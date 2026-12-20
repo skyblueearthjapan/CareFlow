@@ -1,4 +1,5 @@
-/** /dashboard: 管理者 = スタッフ別の実績 (B カード → C 1 人) + 今日の運用 / staff = 今までの数字だけ。
+/** /dashboard: スタッフ別の実績 (B カード → C 1 人) + 今日の運用。一般も同じ表示を見るだけ
+ * (staff-view-all-design-2026-12-20)。
  *
  * 設計: docs/plans/dashboard-staff-performance-design-2026-09-30.md §4〜§6。
  */
@@ -19,7 +20,7 @@ vi.mock('@/lib/queries/dashboard', () => ({
   useStaffPerformance: (...a: unknown[]) => useStaffPerformance(...a),
 }));
 
-// キャンセル見込み・キャンセル率 (管理者だけ)
+// キャンセル見込み・キャンセル率 (読みは一般も・判定は管理者だけ)
 const useCancelCandidates = vi.fn();
 const useCancelRates = vi.fn();
 const useCancelRateDetail = vi.fn();
@@ -28,6 +29,7 @@ vi.mock('@/lib/queries/cancelRate', () => ({
   useCancelRates: (...a: unknown[]) => useCancelRates(...a),
   useCancelRateDetail: (...a: unknown[]) => useCancelRateDetail(...a),
   useDecideCancelCandidate: () => ({ mutate: vi.fn(), isPending: false, isError: false }),
+  mountedCancelRows: new Set<string>(),
 }));
 
 // 「M月の休み」のカード (休み・勤務表の月の API)
@@ -538,25 +540,66 @@ describe('権限が分かる前', () => {
   });
 });
 
-describe('staff ロール', () => {
-  it('今までの数字だけを出し、スタッフ別の実績は呼ばない・出さない', () => {
+describe('staff ロール (一般も管理者と同じ範囲を見るだけ・staff-view-all-design-2026-12-20)', () => {
+  it('管理者と同じ全員分の表示を出し、7 日のトレンドは呼ばない', () => {
     asRole('staff');
     render(<DashboardPage />);
-    expect(screen.getByText('本日の概要と直近 7 日間の訪問トレンド')).toBeInTheDocument();
-    expect(screen.getByText('今週完了率')).toBeInTheDocument();
-    expect(screen.getByText('訪問トレンド (直近 7 日)')).toBeInTheDocument();
-    expect(useStaffPerformance).not.toHaveBeenCalled();
-    expect(useDashboardTrend).toHaveBeenLastCalledWith(7, { enabled: true });
-    expect(screen.queryByTestId('perf-staff-card')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('perf-caveats')).not.toBeInTheDocument();
-    expect(screen.queryByText('QR で時間が取れた訪問')).not.toBeInTheDocument();
-    // キャンセル見込み・率は管理者だけ (呼ばない・出さない)。
-    expect(useCancelCandidates).not.toHaveBeenCalled();
-    expect(useCancelRates).not.toHaveBeenCalled();
-    expect(useCancelRateDetail).not.toHaveBeenCalled();
-    expect(screen.queryByTestId('cancel-candidates-button')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('perf-cancel-line')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('cancel-candidates')).not.toBeInTheDocument();
-    expect(screen.queryByText('キャンセル見込み')).not.toBeInTheDocument();
+    expect(
+      screen.getByText('スタッフごとの訪問の実績を、件数・時間・移動で見ます。'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('本日の概要と直近 7 日間の訪問トレンド')).not.toBeInTheDocument();
+    expect(useDashboardTrend).toHaveBeenLastCalledWith(7, { enabled: false });
+    expect(screen.getAllByTestId('perf-staff-card').length).toBeGreaterThan(0);
+    expect(screen.getByTestId('ops-summary')).toBeInTheDocument();
+    // 休みのカードは入口だけ (月の要約は一般には件数を返さないので出さない)。
+    const leaveCard = screen.getByTestId('leave-dashboard-card');
+    expect(leaveCard).not.toHaveTextContent('申請中');
+    expect(within(leaveCard).getByRole('link', { name: /休み・勤務表で開く/ })).toBeInTheDocument();
+    expect(useLeaveMonthSummary.mock.calls.at(-1)?.[1]).toBe(false);
+    expect(screen.getAllByTestId('perf-cancel-line').length).toBeGreaterThan(0);
+    const params = useStaffPerformance.mock.calls.at(-1)?.[0] as { enabled: boolean };
+    expect(params.enabled).toBe(true);
+    expect(useCancelRates).toHaveBeenCalled();
+  });
+
+  it('キャンセル見込みは見るだけ (判定・数える職員・メモを出さない)', () => {
+    asRole('staff');
+    useCancelCandidates.mockReturnValue({
+      data: {
+        month: '2026-12',
+        undecided_count: 1,
+        items: [
+          {
+            id: 'c-1',
+            week_start: '2026-11-30',
+            visit_date: '2026-12-03',
+            start_time: '10:00:00',
+            end_time: '11:00:00',
+            patient: { id: 'p-1', name: '山田 一郎' },
+            staff: [{ staff_id: S1, name: '佐藤 花子', counted: true }],
+            state: 'provisional',
+            flags: [],
+            decision: 'patient',
+            note: '入院',
+            decided_at: '2026-12-04T01:00:00Z',
+            decided_by_name: '管理 太郎',
+          },
+        ],
+      },
+      isError: false,
+    });
+    render(<DashboardPage />);
+    fireEvent.click(screen.getByTestId('cancel-candidates-button'));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByTestId('cancel-candidate-row')).toHaveTextContent('山田 一郎 様');
+    expect(within(dialog).getByTestId('cancel-readonly-decision')).toHaveTextContent(
+      '判定：キャンセル（患者様の都合）',
+    );
+    expect(within(dialog).getByTestId('cancel-readonly-decision')).toHaveTextContent('メモ：入院');
+    expect(within(dialog).queryByRole('group', { name: '判定' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('textbox', { name: 'メモ' })).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('button', { name: 'キャンセル（事業所の都合）' }),
+    ).not.toBeInTheDocument();
   });
 });

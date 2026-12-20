@@ -53,7 +53,7 @@ import {
   type TranscriptSegment,
 } from '@/components/records/recordFormat';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
-import { isAdminRole } from '@/lib/rbac';
+import { canViewAll, isAdminRole } from '@/lib/rbac';
 import {
   useDeleteRecording,
   useRetryRecording,
@@ -213,9 +213,9 @@ export function RecordDetailDialog({
 
   const isOwner = !!rec?.staff_id && !!myStaffId && rec.staff_id === myStaffId;
   const canEditSummary = isAdmin || isOwner;
-  // A4 出力の可否は「今は編集と同じ条件」だが、書き換え（編集）と持ち出し（印刷）は
-  // 別の権限なので判定も分けておく（片方だけ動かしたくなったときに巻き添えにしない）。
-  const canExportReport = isAdmin || isOwner;
+  // A4 出力は読み取りなので、全員分を見られる人 (一般も) に出す (staff-view-all-design-2026-12-20)。
+  // 書き換え（編集・確認済み）は今までどおり管理者と本人だけ。
+  const canExportReport = isAdmin || isOwner || canViewAll(session?.user?.role);
   const reviewed = !!rec?.reviewed_at;
 
   const summaryEntries = useMemo(
@@ -357,7 +357,7 @@ export function RecordDetailDialog({
                   size="sm"
                   disabled={!rec || !canEditSummary}
                   title={
-                    canEditSummary ? undefined : '要約を直せるのは管理者と録音した本人だけです'
+                    canEditSummary ? undefined : '要約を変えられるのは管理者と録音した本人だけです'
                   }
                   data-testid="record-summary-edit"
                   onClick={() => {
@@ -654,7 +654,7 @@ export function RecordDetailDialog({
               <Trash2 className="h-4 w-4" />
               削除
             </Button>
-            {/* A4 出力（設計 §11-3）。管理者と本人のみ。 */}
+            {/* A4 出力（設計 §11-3）。全員分を見られる人。 */}
             <RecordReportButton
               recordingId={recordingId ?? ''}
               disabled={!rec || !canExportReport}
@@ -667,7 +667,14 @@ export function RecordDetailDialog({
             variant={reviewed ? 'outline' : 'default'}
             // 「確認済み」= 要約の内容に責任を持つ署名（モバイル VisitRecordCard と同じ規則）。
             // 要約がまだ無い状態では確認する中身が無いので押させない。
-            disabled={!rec || update.isPending || (!reviewed && rec?.status !== 'summarized')}
+            // 確認は管理者と録音した本人だけ (ほかの人の録音は送ると 404 になる)。
+            disabled={
+              !rec ||
+              !canEditSummary ||
+              update.isPending ||
+              (!reviewed && rec?.status !== 'summarized')
+            }
+            title={canEditSummary ? undefined : '確認できるのは管理者と録音した本人だけです'}
             data-testid="record-reviewed"
             onClick={() => void toggleReviewed()}
           >

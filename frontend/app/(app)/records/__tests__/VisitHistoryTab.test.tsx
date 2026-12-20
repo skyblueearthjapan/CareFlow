@@ -5,7 +5,7 @@
  *   1. 既定は今月。期間の切り替え・‹ ›・期間指定で BE への from / to が変わる
  *   2. 絞り込み・並び・検索・ページは BE パラメータに乗り、条件を変えると 1 ページ目へ戻る
  *   3. 看護師別・患者別は見出し行（件数・打刻あり件数）を挟む
- *   4. staff ロールはスタッフ・拠点のセレクトが無効（理由を title に出す）
+ *   4. staff ロールも全員分を見る（スタッフ・拠点のセレクトが使える・staff-view-all-design-2026-12-20）
  *   5. 空状態・読み込み失敗・期間が長すぎるとき
  *   6. 時刻は JST で出す
  *   7. 行クリックで詳細、Excel / A4 はいまの絞り込みで出す
@@ -417,17 +417,18 @@ describe('VisitHistoryTab — 絞り込み・並び・ページ', () => {
     });
   });
 
-  it('staff ロールはスタッフ / 拠点のセレクトが無効で、理由を title に出す', () => {
+  it('staff ロールも全員分を見る：スタッフ / 拠点のセレクトが使え、選ぶと BE パラメータに乗る', () => {
+    // staff-view-all-design-2026-12-20: 一般も管理者と同じ範囲を見る。
     mockRole.value = 'staff';
     render(<VisitHistoryTab />);
-    expect(screen.getByLabelText('スタッフ')).toBeDisabled();
-    expect(screen.getByLabelText('拠点')).toBeDisabled();
-    expect(screen.getByLabelText('スタッフ')).toHaveAttribute(
-      'title',
-      '自分の記録のみ表示されます',
-    );
-    expect(screen.getByLabelText('拠点')).toHaveAttribute('title', '自分の記録のみ表示されます');
-    // 打刻・検索は staff でも使える。
+    expect(screen.getByLabelText('スタッフ')).not.toBeDisabled();
+    expect(screen.getByLabelText('拠点')).not.toBeDisabled();
+    expect(screen.getByLabelText('スタッフ')).not.toHaveAttribute('title');
+    expect(lastParams().staffId ?? null).toBeNull();
+    fireEvent.change(screen.getByLabelText('スタッフ'), { target: { value: 'st-1' } });
+    expect(lastParams().staffId).toBe('st-1');
+    fireEvent.change(screen.getByLabelText('拠点'), { target: { value: 'of-1' } });
+    expect(lastParams().officeId).toBe('of-1');
     expect(screen.getByLabelText('打刻')).not.toBeDisabled();
     expect(screen.getByLabelText('打刻履歴を検索')).not.toBeDisabled();
   });
@@ -1283,6 +1284,15 @@ describe('VisitHistoryTab — 絞り込みのチップ・まとめて退出を�
     expect(lastParams().state).toBe('nodep');
     fireEvent.click(chip('すべて'));
     expect(lastParams().state).toBeNull();
+  });
+
+  it('staff ロールは「退出なし」で絞ってもチェックを出さない（まとめて退出は管理者だけ）', () => {
+    mockRole.value = 'staff';
+    setData([nodepRow('a'), nodepRow('b')]);
+    render(<VisitHistoryTab />);
+    fireEvent.click(chip('退出なし'));
+    expect(screen.queryByTestId('history-check-a')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('history-bulk-bar')).not.toBeInTheDocument();
   });
 
   it('「退出なし」で絞るとチェックが出て、選ぶと「N 件を選択中 ・ まとめて退出を入れる」', () => {

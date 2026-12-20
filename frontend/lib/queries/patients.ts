@@ -26,6 +26,7 @@ import {
 import { useSession } from 'next-auth/react';
 
 import { fetcher } from '@/lib/api/fetcher';
+import { isAdminRole } from '@/lib/rbac';
 import { invalidateScheduleAll } from '@/lib/queries/invalidateSchedule';
 import { matchesSearchText, normalizeForSearch } from '@/lib/search-normalize';
 import {
@@ -528,7 +529,14 @@ export function usePatientStatusImpact(
 
   return useQuery<StatusImpact, Error>({
     queryKey: patientStatusImpactKey(id, to, fromDate, specialPeriodAction),
-    enabled: status === 'authenticated' && !!id && !!to && !!fromDate && gate,
+    // status-impact は管理者だけ (一般には 403・staff-view-all-design-2026-12-20)。
+    enabled:
+      status === 'authenticated' &&
+      isAdminRole(session?.user?.role) &&
+      !!id &&
+      !!to &&
+      !!fromDate &&
+      gate,
     queryFn: async () => {
       const qs = new URLSearchParams({
         to: to ?? '',

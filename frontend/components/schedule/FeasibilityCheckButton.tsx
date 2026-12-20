@@ -18,7 +18,8 @@ export interface FeasibilityCheckButtonProps {
   isoYear: number;
   isoWeek: number;
   officeId?: string | null;
-  /** admin のみ表示 (RBAC)。 */
+  /** 表示するか。読み取りのレポートなので、全員分を見られる人 (一般も) に出す
+   * (staff-view-all-design-2026-12-20)。 */
   canEdit: boolean;
 }
 
@@ -27,7 +28,12 @@ function summarize(r: FeasibilityReport): string {
   return parts.length ? parts.join(' / ') : '指摘なし';
 }
 
-export function FeasibilityCheckButton({ isoYear, isoWeek, officeId, canEdit }: FeasibilityCheckButtonProps) {
+export function FeasibilityCheckButton({
+  isoYear,
+  isoWeek,
+  officeId,
+  canEdit,
+}: FeasibilityCheckButtonProps) {
   const mut = useFeasibilityReport();
   const [last, setLast] = useState<FeasibilityReport | null>(null);
 
@@ -65,7 +71,9 @@ export function FeasibilityCheckButton({ isoYear, isoWeek, officeId, canEdit }: 
       }
     } catch (err) {
       win?.close();
-      toast.error(`実現性チェックに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
+      toast.error(
+        `実現性チェックに失敗しました: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }, [mut, isoYear, isoWeek, officeId]);
 
@@ -90,9 +98,13 @@ export function FeasibilityCheckButton({ isoYear, isoWeek, officeId, canEdit }: 
           data-testid="feasibility-check-badge"
           title={summarize(last)}
         >
-          <span className={last.hard_count > 0 ? 'font-semibold text-red-600' : ''}>❗{last.hard_count}</span>
+          <span className={last.hard_count > 0 ? 'font-semibold text-red-600' : ''}>
+            ❗{last.hard_count}
+          </span>
           <span className="mx-1 text-text-muted">/</span>
-          <span className={last.soft_count > 0 ? 'font-semibold text-amber-700' : ''}>△{last.soft_count}</span>
+          <span className={last.soft_count > 0 ? 'font-semibold text-amber-700' : ''}>
+            △{last.soft_count}
+          </span>
         </span>
       ) : null}
     </div>

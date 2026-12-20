@@ -58,6 +58,8 @@ vi.mock('@/lib/queries/patients', () => ({
   usePatients: vi.fn(),
   useUpdatePatient: vi.fn(),
   useCreatePatient: vi.fn(),
+  // カルテの「次の訪問」(KarteNextVisits)。中身は出さない (データ無し)。
+  useVisitFrequencyPreview: () => ({ data: undefined, isError: false }),
   // ステータス変更ゲート (usePatientStatusGate → PatientStatusChangeDialog) が
   // カルテ編集シートに常駐する。open=false でも hook は呼ばれるので実体が要る。
   usePatientStatusImpact: () => ({

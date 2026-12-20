@@ -112,6 +112,7 @@ import {
   type ConstraintWarning,
 } from '@/lib/schemas/patient_ng_staff';
 import { useStaffNgPatients } from '@/lib/queries/patient_ng_staff';
+import { canViewAll } from '@/lib/rbac';
 import { useCourses, useUpdateCourse, type CourseV2Read } from '@/lib/queries/courses';
 import { useGenerateWeekOnly } from '@/lib/queries/generate_week';
 import { useGenerateWeekPreview } from '@/lib/queries/week_clear';
@@ -793,6 +794,9 @@ export function CourseDayTablePanel({
   const { data: session, status: sessionStatus } = useSession();
   const accessToken = session?.accessToken ?? null;
   const refreshToken = session?.refreshToken ?? null;
+  // 読み取りの範囲 (一般も管理者と同じ範囲を見る・staff-view-all-design-2026-12-20)。
+  // 操作の可否は canEdit のまま。
+  const viewAll = canViewAll(session?.user?.role);
 
   // 各拠点のテンプレートを並列 fetch.
   const templatesQueries = useQueries({
@@ -1787,7 +1791,7 @@ export function CourseDayTablePanel({
   // 「足りない」から外し、プールの上に「お休みの週 N名」と薄く出す (消えたように見せない)。
   // 訪問する週の希望回数は、その週に当たる枠の曜日数を上限にする
   // (例: 隔週・火=A・金=B・週 2 回 → どの週も希望 1)。毎週の方は返らない (今までどおり)。
-  const frequencyWeekQuery = useVisitFrequencyWeek(weekStartStr, { enabled: canEdit });
+  const frequencyWeekQuery = useVisitFrequencyWeek(weekStartStr, { enabled: viewAll });
   const frequencyWeekById = useMemo(() => {
     const m = new Map<string, VisitFrequencyWeekItem>();
     // 週を切り替えた直後の前の週の結果は使わない。
@@ -4120,8 +4124,8 @@ export function CourseDayTablePanel({
   const [suggestApplying, setSuggestApplying] = useState(false);
   const fetchAssignCandidates = useAssignCandidatesFetcher();
 
-  // 当該週の全スタッフ休み/時間変更 (admin のみ取得可・セル網掛け + 貼り付け警告)。
-  const weekOverridesQuery = useWeekStaffOverrides(isoYear, isoWeek, canEdit);
+  // 当該週の全スタッフ休み/時間変更 (全員分を見られる人・セル網掛け + 貼り付け警告)。
+  const weekOverridesQuery = useWeekStaffOverrides(isoYear, isoWeek, viewAll);
   const offByStaffWeekday = useMemo(() => {
     // 1 セル 1 件前提: DB は UNIQUE(staff, iso_year, iso_week, weekday) で
     // 同日複数 override を許さない (models/staff.py)。この制約を緩める場合は

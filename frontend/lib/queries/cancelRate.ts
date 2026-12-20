@@ -1,5 +1,6 @@
 /**
- * キャンセル見込みと職員ごとのキャンセル率 (管理者だけ) の TanStack Query hooks。
+ * キャンセル見込みと職員ごとのキャンセル率の TanStack Query hooks。
+ * 読みは一般も (staff-view-all-design-2026-12-20)・判定の保存 (PUT) は管理者だけ。
  *
  * 設計: docs/plans/staff-cancel-rate-design-2026-12-10.md §4・§5。
  * 過去の集計なのでポーリングしない。判定を保存したら、見込みと率をまとめて読み直す。
@@ -17,6 +18,7 @@ import { useSession } from 'next-auth/react';
 import { toast } from 'sonner';
 
 import { fetcher } from '@/lib/api/fetcher';
+import { canViewAll } from '@/lib/rbac';
 import {
   cancelCandidateSchema,
   cancelCandidatesResponseSchema,
@@ -35,8 +37,8 @@ const CANCEL_KEY = ['dashboard', 'cancel'] as const;
 function useAuth() {
   const { data: session, status } = useSession();
   return {
-    // 管理者だけが読める API なので、ほかのロールでは呼ばない。
-    isAdmin: status === 'authenticated' && session?.user?.role === 'admin',
+    // 読みは全員分を見られる人 (一般も・staff-view-all-design-2026-12-20)。判定の PUT は管理者だけ。
+    canRead: status === 'authenticated' && canViewAll(session?.user?.role),
     accessToken: session?.accessToken ?? null,
     refreshToken: session?.refreshToken ?? null,
   };
@@ -49,10 +51,10 @@ export function useCancelCandidates(
   options: { enabled?: boolean } = {},
 ): UseQueryResult<CancelCandidatesResponse, Error> {
   const { enabled = true } = options;
-  const { isAdmin, accessToken, refreshToken } = useAuth();
+  const { canRead, accessToken, refreshToken } = useAuth();
   return useQuery<CancelCandidatesResponse, Error>({
     queryKey: [...CANCEL_KEY, 'candidates', { month, onlyUndecided }],
-    enabled: enabled && isAdmin && Boolean(month),
+    enabled: enabled && canRead && Boolean(month),
     queryFn: async () => {
       const qs = new URLSearchParams({ month, only_undecided: String(onlyUndecided) });
       const raw = await fetcher<unknown>(`${BASE}/cancel-candidates?${qs.toString()}`, {
@@ -114,10 +116,10 @@ export function useCancelRates(
   options: { enabled?: boolean } = {},
 ): UseQueryResult<CancelRatesResponse, Error> {
   const { enabled = true } = options;
-  const { isAdmin, accessToken, refreshToken } = useAuth();
+  const { canRead, accessToken, refreshToken } = useAuth();
   return useQuery<CancelRatesResponse, Error>({
     queryKey: [...CANCEL_KEY, 'rates', month],
-    enabled: enabled && isAdmin && Boolean(month),
+    enabled: enabled && canRead && Boolean(month),
     queryFn: async () => {
       const raw = await fetcher<unknown>(
         `${BASE}/cancel-rates?${new URLSearchParams({ month }).toString()}`,
@@ -133,10 +135,10 @@ export function useCancelRateDetail(
   staffId: string | null,
   month: string,
 ): UseQueryResult<CancelRateDetail, Error> {
-  const { isAdmin, accessToken, refreshToken } = useAuth();
+  const { canRead, accessToken, refreshToken } = useAuth();
   return useQuery<CancelRateDetail, Error>({
     queryKey: [...CANCEL_KEY, 'rate-detail', staffId, month],
-    enabled: isAdmin && Boolean(staffId && month),
+    enabled: canRead && Boolean(staffId && month),
     queryFn: async () => {
       const raw = await fetcher<unknown>(
         `${BASE}/cancel-rates/${encodeURIComponent(staffId ?? '')}?${new URLSearchParams({ month }).toString()}`,

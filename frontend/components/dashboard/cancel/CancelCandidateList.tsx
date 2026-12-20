@@ -1,6 +1,7 @@
 /**
- * キャンセル見込みの一覧 (管理者だけ)。1 行ずつ、人が「患者様の都合／事業所の都合／
+ * キャンセル見込みの一覧。1 行ずつ、管理者が「患者様の都合／事業所の都合／
  * キャンセルではない」を選ぶ。2 名訪問は数える職員を選べる (初めは 2 人とも)。
+ * 一般は見るだけ (readOnly・staff-view-all-design-2026-12-20)。判定もメモも送らない。
  *
  * 設計: docs/plans/staff-cancel-rate-design-2026-12-10.md §4。
  */
@@ -56,7 +57,7 @@ function keepFocus(e: React.MouseEvent<HTMLElement>) {
   if (row && row.contains(document.activeElement)) e.preventDefault();
 }
 
-function CandidateRow({ item }: { item: CancelCandidate }) {
+function CandidateRow({ item, readOnly }: { item: CancelCandidate; readOnly: boolean }) {
   // 同じ行の保存は順に送る (窓を閉じたときの保存が、送り中の保存を追い越さないため)。
   const decide = useDecideCancelCandidate(`cancel-candidate-${item.id}`);
   const isTwoStaff = item.flags.includes('two_staff');
@@ -190,6 +191,48 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
 
   const flags = item.flags.filter((f) => CANCEL_FLAG_LABEL[f]);
 
+  if (readOnly) {
+    const decisionLabel = DECISION_CHOICES.find((c) => c.key !== null && c.key === item.decision);
+    return (
+      <li
+        className="space-y-1.5 border-b border-border-default px-4 py-3 last:border-b-0"
+        data-testid="cancel-candidate-row"
+      >
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-text-primary">
+          <span className="font-bold tnum">{fmtDayJp(item.visit_date)}</span>
+          <span className="tnum text-text-secondary">
+            {fmtClock(item.start_time)}〜{fmtClock(item.end_time)}
+          </span>
+          <span className="font-bold">{item.patient.name} 様</span>
+          <span className="text-text-secondary">
+            元の予定：
+            {item.staff
+              .map((s) => (isTwoStaff && !s.counted ? `${s.name}（数えない）` : s.name))
+              .join('・') || '担当なし'}
+          </span>
+          {flags.map((f) => (
+            <Badge key={f} variant="warning">
+              {CANCEL_FLAG_LABEL[f]}
+            </Badge>
+          ))}
+          <Badge variant={item.state === 'confirmed' ? 'info' : 'secondary'}>
+            {CANCEL_STATE_LABEL[item.state]}
+          </Badge>
+        </div>
+        <p className="text-sm text-text-primary" data-testid="cancel-readonly-decision">
+          判定：{decisionLabel ? decisionLabel.label : '未判定'}
+          {item.note ? <span className="ml-3 text-text-secondary">メモ：{item.note}</span> : null}
+        </p>
+        {item.decision != null && item.decided_at && (
+          <p className="text-xs text-text-muted">
+            {item.decided_by_name ?? '（名前なし）'}さんが {fmtDateTimeShort(item.decided_at)}{' '}
+            に選びました。
+          </p>
+        )}
+      </li>
+    );
+  }
+
   return (
     <li
       className="space-y-2 border-b border-border-default px-4 py-3 last:border-b-0"
@@ -313,9 +356,12 @@ function CandidateRow({ item }: { item: CancelCandidate }) {
 export function CancelCandidateList({
   month,
   toolbar,
+  readOnly = false,
 }: {
   month: string;
   toolbar?: React.ReactNode;
+  /** 一般の画面では見るだけ (判定・数える職員・メモを出さない)。 */
+  readOnly?: boolean;
 }) {
   const [onlyUndecided, setOnlyUndecided] = React.useState(false);
   const query = useCancelCandidates(month, onlyUndecided);
@@ -349,7 +395,9 @@ export function CancelCandidateList({
       </div>
       <p className="text-xs text-text-muted">
         元の予定（週のお知らせを最初に送ったときの予定）にあって、行った記録が見つからない訪問です。
-        どれに当たるかを選んでください。いつでも選び直せます。
+        {readOnly
+          ? '見るだけです。どれに当たるかは管理者が選びます。'
+          : 'どれに当たるかを選んでください。いつでも選び直せます。'}
       </p>
 
       {query.isError ? (
@@ -373,7 +421,7 @@ export function CancelCandidateList({
       ) : (
         <ul className="rounded-md border border-border-default">
           {data.items.map((it) => (
-            <CandidateRow key={it.id} item={it} />
+            <CandidateRow key={it.id} item={it} readOnly={readOnly} />
           ))}
         </ul>
       )}

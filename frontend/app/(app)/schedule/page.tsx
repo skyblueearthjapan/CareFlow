@@ -40,7 +40,7 @@ import { Card } from '@/components/ui/card';
 import { useOffices } from '@/lib/queries/offices';
 import { isoWeekFromLocalDate } from '@/lib/format/isoWeek';
 import { useSession } from 'next-auth/react';
-import { isAdminRole } from '@/lib/rbac';
+import { canViewAll, isAdminRole } from '@/lib/rbac';
 import { useUIStore } from '@/lib/stores/ui';
 import {
   parseScheduleViewParams,
@@ -106,6 +106,8 @@ function SchedulePageInner() {
   const { data: session } = useSession();
   const role = session?.user?.role ?? 'staff';
   const canEdit = isAdminRole(role);
+  // 読み取りの範囲 (一般も管理者と同じデータを見る・staff-view-all-design-2026-12-20)。
+  const viewAll = canViewAll(role);
 
   // 週 state.
   // ドラッグ中のエッジ自動スクロール (全 DnD 面共通・PO 報告 2026-09-02)。
@@ -181,7 +183,7 @@ function SchedulePageInner() {
               isoYear={isoYear}
               isoWeek={isoWeek}
               officeId={officeId}
-              canEdit={canEdit}
+              canEdit={viewAll}
             />
             {/* らく助×カイポケ: 差分最新化 → 突合レポート (PO 要望の流れ) */}
             <ReconcileToolbar weekStart={weekStartYmd} canEdit={canEdit} />
@@ -210,14 +212,14 @@ function SchedulePageInner() {
           Phase G-41: 主要 4 ボタン + 曜日タブ + テーブル/リスト + 二次操作を 1 つの Card にまとめる.
           2026-08-23: 上部を畳んだときは週切替 / 拠点フィルタも Panel のコンパクト行が担うため
           onWeekChange / onOfficeChange を渡す.
-          実現性の印と帯 (設計 schedule-feasibility-alerts-design-2026-11-01・管理者だけ):
+          実現性の印と帯 (設計 schedule-feasibility-alerts-design-2026-11-01・一般も見るだけで出す):
           週の印を 1 回で取り、帯は週の上、印は盤面のカード (職員の時間軸・週・コースの時間軸) に出す.
           帯の行を押すと、盤面が職員・その日のタイムラインへ切り替えて、そのカードへ移る. */}
       <FeasibilityMarksProvider
         dateFrom={weekStartYmd}
         dateTo={weekEndYmd}
         officeId={officeId}
-        enabled={canEdit}
+        enabled={viewAll}
       >
         <FeasibilityBand
           scopeLabel="この週"
@@ -248,7 +250,7 @@ function SchedulePageInner() {
                   isoYear={isoYear}
                   isoWeek={isoWeek}
                   officeId={officeId}
-                  canEdit={canEdit}
+                  canEdit={viewAll}
                 />
                 <ReconcileToolbar weekStart={weekStartYmd} canEdit={canEdit} />
               </>

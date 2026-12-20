@@ -249,7 +249,7 @@ describe('RecordDetailDialog', () => {
     expect(screen.getByTestId('record-delete')).toBeDisabled();
   });
 
-  it('staff（他人の記録）は要約編集・紐付け変更も disabled', () => {
+  it('staff（他人の記録）は要約編集・紐付け変更・確認済みも disabled、A4 出力は見るだけなので押せる', () => {
     mockSession.value = {
       data: { user: { role: 'staff', staffId: 'st-other' }, accessToken: 'tok' },
       status: 'authenticated',
@@ -257,6 +257,13 @@ describe('RecordDetailDialog', () => {
     renderDialog();
     expect(screen.getByTestId('record-summary-edit')).toBeDisabled();
     expect(screen.getByTestId('record-relink')).toBeDisabled();
+    // 確認は本人だけ (他人の録音へ送ると 404・staff-view-all-design-2026-12-20)。
+    expect(screen.getByTestId('record-reviewed')).toBeDisabled();
+    expect(screen.getByTestId('record-reviewed')).toHaveAttribute(
+      'title',
+      '確認できるのは管理者と録音した本人だけです',
+    );
+    expect(screen.getByTestId('record-report-button')).not.toBeDisabled();
   });
 
   it('「紐付けを変更」で患者コンボボックス行が出る（未選択では確定できない）', () => {

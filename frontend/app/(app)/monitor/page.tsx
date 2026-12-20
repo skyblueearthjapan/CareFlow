@@ -52,7 +52,7 @@ import { usePatients } from '@/lib/queries/patients';
 import { useStaffList } from '@/lib/queries/staff';
 import { buildStaffEventsMap, useWeekStaffEvents } from '@/lib/queries/staff-events';
 import { genderPalette } from '@/lib/scheduling/timeline';
-import { isAdminRole } from '@/lib/rbac';
+import { canViewAll, isAdminRole } from '@/lib/rbac';
 import { FeasibilityBand } from '@/components/schedule/feasibility/FeasibilityBand';
 import { FeasibilityMarksProvider } from '@/components/schedule/feasibility/FeasibilityMark';
 import { useVisitTaskCounts } from '@/lib/queries/tasks';
@@ -94,6 +94,8 @@ export default function MonitorPage() {
   // RB (PO決定 2026-07-08): 閲覧は全ロール (BE GET も staff 許可済み)。
   // 確認済みトグル等の書込み操作だけ admin/manager (canReview)。
   const canReview = isAdminRole(role);
+  // 読み取りの範囲 (一般も管理者と同じ範囲を見る・staff-view-all-design-2026-12-20)。
+  const viewAll = canViewAll(role);
 
   const [date, setDate] = useState<string>(todayJst);
   // らく助エージェントへの画面の文脈(見ている日)
@@ -477,14 +479,14 @@ export default function MonitorPage() {
           <span className="text-text-muted">→1.2km 次までの距離</span>
         </div>
 
-        {/* この日に確かめたい予定 (実現性の帯・管理者だけ・無ければ出ない。設計
+        {/* この日に確かめたい予定 (実現性の帯・一般も見るだけ・無ければ出ない。設計
             schedule-feasibility-alerts-design-2026-11-01)。印の Provider は帯とタイムラインで
             同じ query キーを使うので、取得は 1 回にまとまる。 */}
         <FeasibilityMarksProvider
           dateFrom={date}
           dateTo={date}
           officeId={officeId}
-          enabled={canReview}
+          enabled={viewAll}
         >
           <FeasibilityBand
             scopeLabel="この日"
@@ -519,7 +521,7 @@ export default function MonitorPage() {
                 dateFrom={date}
                 dateTo={date}
                 officeId={officeId}
-                enabled={canReview}
+                enabled={viewAll}
               >
                 <MonitorTimeline
                   rows={filteredRows}

@@ -11,9 +11,10 @@ import * as React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 
+const sessionUser = vi.hoisted(() => ({ value: { staffId: 'staff-1', role: 'staff' } }));
 vi.mock('next-auth/react', () => ({
   useSession: () => ({
-    data: { user: { staffId: 'staff-1' }, accessToken: 'token' },
+    data: { user: sessionUser.value, accessToken: 'token' },
     status: 'authenticated',
   }),
 }));
@@ -57,6 +58,7 @@ function makeRecording(over: Partial<VisitRecordingRead> = {}): VisitRecordingRe
 
 beforeEach(() => {
   vi.clearAllMocks();
+  sessionUser.value = { staffId: 'staff-1', role: 'staff' };
   asMock(useUpdateRecording).mockImplementation(() => ({ mutateAsync, isPending: false }));
 });
 
@@ -257,6 +259,20 @@ describe('VisitRecordCard', () => {
   it('要約済みの記録にだけ「確認済みにする」を出す (L-1)', () => {
     render(<VisitRecordCard recording={makeRecording({ status: 'summarized' })} />);
 
+    expect(screen.getByText('確認済みにする')).toBeInTheDocument();
+  });
+
+  // staff-view-all-design-2026-12-20: 一般も同じ訪問のほかの人の録音を見る。
+  // 確認は本人だけ (ほかの人の録音へ送ると 404) なので、ボタンを出さない。
+  it('一般: ほかの人の録音には「確認済みにする」を出さない', () => {
+    render(<VisitRecordCard recording={makeRecording({ staff_id: 'staff-2' })} />);
+    expect(screen.getByText('要約済み')).toBeInTheDocument();
+    expect(screen.queryByText('確認済みにする')).not.toBeInTheDocument();
+  });
+
+  it('管理者: ほかの人の録音にも「確認済みにする」を出す', () => {
+    sessionUser.value = { staffId: 'staff-9', role: 'admin' };
+    render(<VisitRecordCard recording={makeRecording({ staff_id: 'staff-2' })} />);
     expect(screen.getByText('確認済みにする')).toBeInTheDocument();
   });
 

@@ -48,6 +48,8 @@ interface LocationDriftNoticeProps {
   /** 今の登録座標 (経路の出発地)。無ければ提案の位置だけを地図で開く。 */
   registered: { lat: number; lng: number } | null;
   className?: string;
+  /** 見るだけ (一般・staff-view-all-design-2026-12-20)。「打刻の場所に合わせる」を出さない。 */
+  readOnly?: boolean;
 }
 
 export function LocationDriftNotice({ drift, ...rest }: LocationDriftNoticeProps) {
@@ -61,6 +63,7 @@ function LocationDriftNoticeBody({
   drift,
   registered,
   className,
+  readOnly = false,
 }: LocationDriftNoticeProps & { drift: LocationDrift }) {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const align = useAlignPatientLocation(patientId);
@@ -113,14 +116,16 @@ function LocationDriftNoticeBody({
         <span>{message}</span>
       </p>
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          onClick={() => setConfirmOpen(true)}
-          disabled={align.isPending}
-          data-testid="location-drift-align"
-        >
-          打刻の場所に合わせる
-        </Button>
+        {readOnly ? null : (
+          <Button
+            size="sm"
+            onClick={() => setConfirmOpen(true)}
+            disabled={align.isPending}
+            data-testid="location-drift-align"
+          >
+            打刻の場所に合わせる
+          </Button>
+        )}
         <a
           href={compareUrl}
           target="_blank"

@@ -36,6 +36,7 @@ import {
   Users,
   ChevronLeft,
 } from 'lucide-react';
+import { useSession } from 'next-auth/react';
 
 import {
   SERVICE_MINUTES_OPTIONS,
@@ -91,6 +92,7 @@ import { PatientStatusChangeDialog } from '@/components/patients/PatientStatusCh
 import { usePatientStatusGate } from '@/lib/hooks/usePatientStatusGate';
 import { useGuardedMutation } from '@/components/schedule/v2/patientNotActiveGateContext';
 import { useNgStaffList } from '@/lib/queries/patient_ng_staff';
+import { isAdminRole } from '@/lib/rbac';
 import { formatNgStaffNames } from '@/lib/schemas/patient_ng_staff';
 import { useCreatePendingRequest } from '@/lib/queries/pending_requests';
 import { useGeocode } from '@/lib/queries/geocoding';
@@ -173,6 +175,9 @@ export function KarteSheet({
 
   // NG スタッフ (docs/plans/patient-ng-staff-design.md §8-2 Phase 2)。
   // モバイルは **表示のみ** (編集は PC の患者マスタ限定)。正典は専用 API。
+  // 管理者だけ (一般には 403・staff-view-all-design-2026-12-20)。一般には行ごと出さない。
+  const { data: session } = useSession();
+  const showNgStaff = isAdminRole(session?.user?.role);
   const ngStaffQuery = useNgStaffList(visit.patient_id);
   const ngStaffLabel = ngStaffQuery.isLoading
     ? '読み込み中…'
@@ -354,7 +359,7 @@ export function KarteSheet({
           <KV k="性別制限" v={sexRestriction ? SEX_RESTRICTION_LABEL[sexRestriction] : 'なし'} />
           <KV k="複数スタッフ必須" v={requiresMultiple ? 'はい' : 'いいえ'} />
           {/* NG スタッフ (閲覧のみ・§8-2 Phase 2)。設定変更は PC の患者マスタから。 */}
-          <KV k="NGスタッフ" v={ngStaffLabel} />
+          {showNgStaff && <KV k="NGスタッフ" v={ngStaffLabel} />}
           {mates.length > 0 && (
             <div style={{ marginTop: 10 }}>
               <div style={{ fontSize: 12.5, color: _INK2, marginBottom: 6 }}>同住所ペア</div>

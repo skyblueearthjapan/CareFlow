@@ -13,7 +13,7 @@
  */
 import * as React from 'react';
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
@@ -639,6 +639,18 @@ describe('PatientDetailPage — W37 Phase 3-D', () => {
       expect(card).toHaveTextContent(`実際の訪問先${VISIT}`);
       expect(screen.queryByTestId('badge-visit-separate')).not.toBeInTheDocument();
       expect(screen.queryByTestId('badge-insurance-missing')).not.toBeInTheDocument();
+      // 訪問先の地図のリンクは一般にも出す (staff-view-all-design-2026-12-20)。
+      expect(within(card).getByRole('link', { name: '地図で見る' })).toHaveAttribute(
+        'href',
+        expect.stringContaining('google.com/maps'),
+      );
+    });
+
+    it('職員: 訪問条件に NG スタッフの行を出さない (管理者だけ)', () => {
+      setupMocks({ role: 'staff' });
+      renderPage();
+      expect(screen.queryByText('NGスタッフ')).not.toBeInTheDocument();
+      expect(screen.getByText('同住所紐付け')).toBeInTheDocument();
     });
   });
 

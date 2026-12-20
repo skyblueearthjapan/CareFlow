@@ -58,7 +58,7 @@ import { LocationDriftNotice } from '@/components/patients/LocationDriftNotice';
 import { PatientContactsView } from '@/components/patients/PatientContactsView';
 import { SmsRecentCard } from '@/components/sms/SmsRecentCard';
 import { usePatientLocationDrift } from '@/lib/queries/patientLocation';
-import { isAdminRole } from '@/lib/rbac';
+import { canViewAll, isAdminRole } from '@/lib/rbac';
 import { googleMapsPlaceUrl } from '@/lib/maps';
 
 export default function PatientDetailPage() {
@@ -147,9 +147,10 @@ export default function PatientDetailPage() {
   }
 
   // 住所 2 つ (設計 2026-10-22)。職員への応答は insurance_address が null なので、
-  // 保険証の住所の行と札は管理者だけに出す。
+  // 保険証の住所の行と札は管理者だけに出す。訪問先の住所と地図のリンクは一般にも出す
+  // (staff-view-all-design-2026-12-20)。
   const addressView = patientAddressView(data);
-  const visitMapUrl = canEdit ? googleMapsPlaceUrl(addressView.visitAddress) : null;
+  const visitMapUrl = canViewAll(role) ? googleMapsPlaceUrl(addressView.visitAddress) : null;
   const visitSameAsInsurance =
     canEdit && addressView.insuranceAddress !== null && !addressView.visitIsSeparate;
 
@@ -362,7 +363,8 @@ export default function PatientDetailPage() {
             return [
               ['性別制限', sexResNorm ? SEX_RESTRICTION_LABEL[sexResNorm] : 'なし'],
               // NGスタッフ (patient-ng-staff-design.md §8-2): 性別制限の隣に列挙.
-              ['NGスタッフ', formatNgStaffNames(ngStaff)],
+              // 管理者だけ (一般には 403・staff-view-all-design-2026-12-20)。
+              ...(canEdit ? ([['NGスタッフ', formatNgStaffNames(ngStaff)]] as const) : []),
               // 同住所紐付け (Phase G-21): 明示設定済みの相手のみ「氏名（モード）」で列挙.
               ['同住所紐付け', formatSameAddressLinkNames(sameAddressCandidates)],
               ['特別週パターン', data.special_weekly_pattern ? '有効' : '--'],

@@ -232,8 +232,9 @@ export default function StaffDetailPage() {
       {/* 同行サマリ — 新人 or 同行リンク/既定が 1 件でもあれば表示 (§4 一般化) */}
       <AccompanimentCard staffId={data.id} isTrainee={data.is_trainee === true} canEdit={canEdit} />
 
-      {/* NG 指定されている患者 (逆引き・閲覧専用)。0 件ならカードごと非表示。 */}
-      <StaffNgPatientsSummary staffId={data.id} />
+      {/* NG 指定されている患者 (逆引き・閲覧専用)。0 件ならカードごと非表示。
+          NG スタッフは管理者だけ (一般には 403・staff-view-all-design-2026-12-20)。 */}
+      {isPrivileged ? <StaffNgPatientsSummary staffId={data.id} /> : null}
 
       <DeleteConfirmModal
         open={confirmOpen}
