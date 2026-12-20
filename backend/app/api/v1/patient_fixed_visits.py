@@ -28,13 +28,13 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentActiveUser, DbDep, require_role
+from app.core.deps import CurrentActiveUser, DbDep, can_view_all, require_role
 from app.models.course import Course
 from app.models.course_template import CourseTemplate
 from app.models.office import Office
 from app.models.patient import Patient
 from app.models.patient_fixed_visit import PatientFixedVisit
-from app.models.user import User, normalize_user_role
+from app.models.user import User
 from app.models.visit import Visit
 from app.models.visit_staff_assignment import VisitStaffAssignment
 from app.schemas.v2.patient_fixed_visit import (
@@ -134,8 +134,8 @@ async def _staff_owns_patient(db: AsyncSession, *, staff_id: UUID, patient_id: U
 
 
 async def _check_read_access(db: AsyncSession, user: User, patient_id: UUID) -> None:
-    """admin/manager は全患者可; staff は担当患者のみ可 (範囲外は 403)."""
-    if normalize_user_role(user.role) == "admin":
+    """全員分を読める人 (can_view_all・2026-12-20 から一般も) は全患者可; それ以外の staff は担当患者のみ可 (範囲外は 403)."""
+    if can_view_all(user):
         return
     if user.role == "staff":
         if user.staff_id is None or not await _staff_owns_patient(

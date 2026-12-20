@@ -359,13 +359,13 @@ async def test_rbac_admin_can_put(client, db) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 11. RBAC: staff 担当外 patient → GET 403
+# 11. RBAC: staff 担当外 patient → GET 200 (2026-12-20)
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_rbac_staff_non_assigned_patient_403(client, db) -> None:
-    """担当外の患者は 403."""
+async def test_rbac_staff_non_assigned_patient_200(client, db) -> None:
+    """担当外の患者も一般が読める (2026-12-20 PO: 管理者と同じ範囲を読む)."""
     staff = await _make_staff(db, "担当外スタッフ")
     staff_user = await _make_user(db, "pfv-rbac-staff1@example.com", "staff", staff_id=staff.id)
     patient = await _make_patient(db, "PFV-011")
@@ -374,7 +374,7 @@ async def test_rbac_staff_non_assigned_patient_403(client, db) -> None:
         f"/api/v1/patients/{patient.id}/fixed-visits",
         headers=_bearer(staff_user),
     )
-    assert res.status_code == 403
+    assert res.status_code == 200, res.text
 
 
 # ---------------------------------------------------------------------------

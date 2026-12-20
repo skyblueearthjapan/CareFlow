@@ -214,9 +214,10 @@ async def test_status_unconfigured(client, db, unconfigured) -> None:
 
 @pytest.mark.asyncio
 async def test_non_admin_forbidden(client, db, configured) -> None:
+    """状態は一般も読める (2026-12-20 PO)。つなぐ・変える・切るは admin だけ."""
     staff = await _make_user(db, "gd-staff@example.com", "staff")
     h = _bearer(staff)
-    assert (await client.get("/api/v1/google-drive/status", headers=h)).status_code == 403
+    assert (await client.get("/api/v1/google-drive/status", headers=h)).status_code == 200
     assert (await client.post("/api/v1/google-drive/connect", headers=h)).status_code == 403
     assert (
         await client.put("/api/v1/google-drive/folder", headers=h, json={"folder_id": "abc"})

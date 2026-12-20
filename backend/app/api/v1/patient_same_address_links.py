@@ -30,7 +30,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_, select
 
-from app.core.deps import CurrentActiveUser, DbDep, require_role
+from app.core.deps import CurrentActiveUser, DbDep, can_view_all, require_role
 from app.models.audit_log import AuditLog
 from app.models.patient_same_address_link import PatientSameAddressLink
 from app.models.user import User, normalize_user_role
@@ -265,8 +265,8 @@ async def list_links(
             )
         )
 
-    # staff は担当患者を片側に含む link のみ.
-    if user.role == "staff":
+    # 全員分を読めない staff は担当患者を片側に含む link のみ.
+    if not can_view_all(user):
         if user.staff_id is None:
             return []
         scoped_ids = _staff_patient_ids_subquery(user.staff_id)

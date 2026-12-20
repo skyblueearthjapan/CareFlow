@@ -206,13 +206,14 @@ async def test_null_course_template_excluded(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_rejects_staff_role(client, db) -> None:
+async def test_staff_role_can_read(client, db) -> None:
+    """一般も読める (2026-12-20 PO: 管理者と同じ範囲を読む)."""
     staff_user = await _make_user(db, email="pcp-staff@example.com", role="staff")
     res = await client.get(
         "/api/v1/schedule/v2/pfv-course-presence",
         headers=_bearer(staff_user),
     )
-    assert res.status_code == 403
+    assert res.status_code == 200, res.text
 
 
 @pytest.mark.asyncio

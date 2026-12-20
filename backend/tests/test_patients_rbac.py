@@ -3,9 +3,9 @@
 検証観点:
   1. admin は全件参照可 (list / detail)
   2. manager は全件参照可 (list / detail)
-  3. staff (assignment 有り) は担当患者のみ list で見える
-  4. staff (assignment 無し) は list 0 件 / 担当外 detail で 404
-  5. staff: 担当外 detail は 404 (情報漏洩防止: 403 ではない)
+  3. staff は担当に関わらず全患者を list で見る (2026-12-20 PO: 一般も管理者と同じ範囲を読む)
+  4. staff (assignment 無し・staff_id 無し) も list / detail で全患者を見る
+  5. staff: 担当外 detail も 200 (保険証の住所は伏せたまま)
   6. staff: POST / PATCH / DELETE は 403
 
 担当判定ロジック (`_staff_patient_ids_subquery`):
@@ -136,7 +136,7 @@ async def test_list_patients_manager_sees_all(client, db) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. staff with assignment: 担当患者のみ取得 (primary_staff_id 経由)
+# 3. staff with assignment: 担当外も含め全件 (2026-12-20)
 # ---------------------------------------------------------------------------
 
 
@@ -154,7 +154,7 @@ async def test_list_patients_staff_via_primary_staff(client, db) -> None:
     res = await client.get("/api/v1/patients", headers=_bearer(staff_user))
     assert res.status_code == 200, res.text
     codes = {item["code"] for item in res.json()}
-    assert codes == {"P-RBAC-MINE"}, f"staff should only see assigned patient, got {codes}"
+    assert {"P-RBAC-MINE", "P-RBAC-OTHER"} <= codes, f"staff should see all patients, got {codes}"
 
 
 # ---------------------------------------------------------------------------
@@ -178,7 +178,7 @@ async def test_list_patients_staff_via_assignments_table(client, db) -> None:
     res = await client.get("/api/v1/patients", headers=_bearer(staff_user))
     assert res.status_code == 200, res.text
     codes = {item["code"] for item in res.json()}
-    assert codes == {"P-RBAC-VSA-MINE"}
+    assert {"P-RBAC-VSA-MINE", "P-RBAC-VSA-OTHER"} <= codes
 
 
 # ---------------------------------------------------------------------------
@@ -204,27 +204,27 @@ async def test_list_patients_staff_via_secondary_or_mentor(client, db) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 6. staff without staff_id: 0 件
+# 6. staff without staff_id: 全件 (2026-12-20)
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_list_patients_staff_without_staff_id_returns_empty(client, db) -> None:
+async def test_list_patients_staff_without_staff_id_sees_all(client, db) -> None:
     staff_user = await _make_user(db, "rbac-l-nostaff@example.com", "staff", staff_id=None)
     await _make_patient(db, "P-RBAC-NOSTAFF")
 
     res = await client.get("/api/v1/patients", headers=_bearer(staff_user))
     assert res.status_code == 200, res.text
-    assert res.json() == []
+    assert "P-RBAC-NOSTAFF" in {item["code"] for item in res.json()}
 
 
 # ---------------------------------------------------------------------------
-# 7. staff with staff_id but 0 assignments: 0 件
+# 7. staff with staff_id but 0 assignments: 全件 (2026-12-20)
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_list_patients_staff_no_assignment_returns_empty(client, db) -> None:
+async def test_list_patients_staff_no_assignment_sees_all(client, db) -> None:
     s = await _make_staff(db, name="未担当")
     staff_user = await _make_user(db, "rbac-l-noasn@example.com", "staff", staff_id=s.id)
 
@@ -234,16 +234,16 @@ async def test_list_patients_staff_no_assignment_returns_empty(client, db) -> No
 
     res = await client.get("/api/v1/patients", headers=_bearer(staff_user))
     assert res.status_code == 200, res.text
-    assert res.json() == []
+    assert {"P-RBAC-LONELY-1", "P-RBAC-LONELY-2"} <= {item["code"] for item in res.json()}
 
 
 # ---------------------------------------------------------------------------
-# 8. staff: deleted な visit 経由では「担当」扱いされない
+# 8. staff: deleted な visit しか無い患者も見える (担当で絞らない・2026-12-20)
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_list_patients_staff_excludes_deleted_visits(client, db) -> None:
+async def test_list_patients_staff_sees_patient_with_only_deleted_visits(client, db) -> None:
     s = await _make_staff(db, name="ソフト削除")
     staff_user = await _make_user(db, "rbac-l-deleted@example.com", "staff", staff_id=s.id)
 
@@ -253,7 +253,7 @@ async def test_list_patients_staff_excludes_deleted_visits(client, db) -> None:
 
     res = await client.get("/api/v1/patients", headers=_bearer(staff_user))
     assert res.status_code == 200, res.text
-    assert res.json() == []
+    assert "P-RBAC-DEL-VISIT" in {item["code"] for item in res.json()}
 
 
 # ---------------------------------------------------------------------------
@@ -297,28 +297,29 @@ async def test_get_patient_staff_assigned_returns_200(client, db) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 11. detail: staff の担当外は 404 (not 403)
+# 11. detail: staff の担当外も 200 (2026-12-20)。存在しない id は 404
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_get_patient_staff_out_of_scope_returns_404(client, db) -> None:
+async def test_get_patient_staff_out_of_scope_returns_200(client, db) -> None:
     s = await _make_staff(db, name="権限外")
     staff_user = await _make_user(db, "rbac-g-s2@example.com", "staff", staff_id=s.id)
     other = await _make_patient(db, "P-RBAC-G-OTHER")
     # other に対する visit / assignment は存在しない
 
     res = await client.get(f"/api/v1/patients/{other.id}", headers=_bearer(staff_user))
-    assert res.status_code == 404, res.text
+    assert res.status_code == 200, res.text
+    assert res.json()["insurance_address"] is None
 
 
 @pytest.mark.asyncio
-async def test_get_patient_staff_no_staff_id_returns_404(client, db) -> None:
+async def test_get_patient_staff_no_staff_id_returns_200(client, db) -> None:
     staff_user = await _make_user(db, "rbac-g-nost@example.com", "staff", staff_id=None)
     p = await _make_patient(db, "P-RBAC-G-NOST")
 
     res = await client.get(f"/api/v1/patients/{p.id}", headers=_bearer(staff_user))
-    assert res.status_code == 404, res.text
+    assert res.status_code == 200, res.text
 
 
 @pytest.mark.asyncio

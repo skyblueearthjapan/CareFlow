@@ -10,7 +10,9 @@
 
 ここで縛るのは 2 つ:
   1. 「主担当 NULL かつコース担当 = 自分」の訪問が一覧 / 詳細 / 打刻で通ること
-  2. **他人の訪問が見える方向には一切緩まない** こと (コース担当が他人なら 404)
+  2. 「自分の訪問」(``staff_id`` を付けた一覧 = スマホの今日/今週) が他人の訪問を
+     引き寄せないこと。2026-12-20 から一般も全員分を読める (PO) ので、詳細は 200 になるが、
+     打刻 (書き込み) は他人の訪問には 404 のまま
 """
 
 from __future__ import annotations
@@ -192,7 +194,7 @@ async def test_checkin_allows_course_assigned_staff(client, db) -> None:
 
 @pytest.mark.asyncio
 async def test_other_staffs_course_visit_stays_invisible(client, db) -> None:
-    """コース担当が他人なら 一覧に出ない / 詳細 404 / 打刻 404 (可視性は緩まない)."""
+    """コース担当が他人なら 自分の一覧に出ない / 打刻 404。詳細は全員分を読めるので 200."""
     _owner, _owner_user = await _make_staff_user(db, "cf-owner@example.com", "看護オーナー")
     _other, other_user = await _make_staff_user(db, "cf-other@example.com", "看護他人")
     office = await _make_office(db, "事業所CF5")
@@ -201,12 +203,13 @@ async def test_other_staffs_course_visit_stays_invisible(client, db) -> None:
     today = datetime.now(JST).date()
     visit = await _make_visit(db, patient=patient, course=course, visit_date=today)
 
-    lst = await client.get("/api/v1/visits", headers=_bearer(other_user))
+    lst = await client.get(f"/api/v1/visits?staff_id={_other.id}", headers=_bearer(other_user))
     assert lst.status_code == 200, lst.text
     assert lst.json() == []
 
     got = await client.get(f"/api/v1/visits/{visit.id}", headers=_bearer(other_user))
-    assert got.status_code == 404, got.text
+    assert got.status_code == 200, got.text
+    assert got.json()["actual_adjust_allowed"] is False
 
     ci = await client.post(
         f"/api/v1/visits/{visit.id}/checkin", headers=_bearer(other_user), json={}
@@ -238,11 +241,13 @@ async def test_course_fallback_does_not_apply_when_primary_is_set(client, db) ->
     await db.commit()
     await db.refresh(visit)
 
-    lst = await client.get("/api/v1/visits", headers=_bearer(course_user))
+    lst = await client.get(
+        f"/api/v1/visits?staff_id={course_staff.id}", headers=_bearer(course_user)
+    )
     assert lst.status_code == 200, lst.text
     assert lst.json() == []
     got = await client.get(f"/api/v1/visits/{visit.id}", headers=_bearer(course_user))
-    assert got.status_code == 404, got.text
+    assert got.status_code == 200, got.text
 
 
 @pytest.mark.asyncio
@@ -268,12 +273,12 @@ async def test_manual_staff_override_visit_is_not_falled_back(client, db) -> Non
     visit.manual_staff_override = True
     await db.commit()
 
-    # 本人の一覧に出ない / 詳細 404
-    lst = await client.get("/api/v1/visits", headers=_bearer(user))
+    # 本人の一覧 (staff_id 付き) に出ない。詳細は全員分を読めるので 200
+    lst = await client.get(f"/api/v1/visits?staff_id={staff.id}", headers=_bearer(user))
     assert lst.status_code == 200, lst.text
     assert lst.json() == []
     got = await client.get(f"/api/v1/visits/{visit.id}", headers=_bearer(user))
-    assert got.status_code == 404, got.text
+    assert got.status_code == 200, got.text
 
     # admin から見ても staff_name は補われない
     as_admin = await client.get(f"/api/v1/visits/{visit.id}", headers=_bearer(admin))
@@ -304,11 +309,11 @@ async def test_retired_course_staff_does_not_grant_visibility(client, db) -> Non
     staff.status = "retired"
     await db.commit()
 
-    lst = await client.get("/api/v1/visits", headers=_bearer(user))
+    lst = await client.get(f"/api/v1/visits?staff_id={staff.id}", headers=_bearer(user))
     assert lst.status_code == 200, lst.text
     assert lst.json() == []
     got = await client.get(f"/api/v1/visits/{visit.id}", headers=_bearer(user))
-    assert got.status_code == 404, got.text
+    assert got.status_code == 200, got.text
 
     as_admin = await client.get(f"/api/v1/visits/{visit.id}", headers=_bearer(admin))
     assert as_admin.status_code == 200, as_admin.text
@@ -348,8 +353,8 @@ async def test_deleted_course_does_not_grant_visibility(client, db) -> None:
     await db.commit()
     visit = await _make_visit(db, patient=patient, course=course)
 
-    lst = await client.get("/api/v1/visits", headers=_bearer(user))
+    lst = await client.get(f"/api/v1/visits?staff_id={staff.id}", headers=_bearer(user))
     assert lst.status_code == 200, lst.text
     assert lst.json() == []
     got = await client.get(f"/api/v1/visits/{visit.id}", headers=_bearer(user))
-    assert got.status_code == 404, got.text
+    assert got.status_code == 200, got.text

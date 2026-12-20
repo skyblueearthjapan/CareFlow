@@ -582,8 +582,8 @@ async def test_t2_13_candidates_nfkc_normalizes_address(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_t2_14_staff_list_filtered_to_assigned_patients(client, db) -> None:
-    """M5: staff は visit / assignment で担当する患者を含む link のみ見える."""
+async def test_t2_14_staff_list_sees_all_links(client, db) -> None:
+    """一般も担当に関わらず全部の link を見る (2026-12-20 PO: 管理者と同じ範囲)."""
     from datetime import date, time
 
     from app.models.staff import Staff
@@ -651,18 +651,18 @@ async def test_t2_14_staff_list_filtered_to_assigned_patients(client, db) -> Non
     )
     assert res.status_code == 200, res.text
 
-    # staff の GET は担当 link 1 件のみ
+    # staff の GET も 2 件 (担当で絞らない)
     res = await client.get(
         "/api/v1/patient-same-address-links",
         headers=_bearer(staff_user),
     )
     assert res.status_code == 200, res.text
     rows = res.json()
-    assert len(rows) == 1
-    returned = {UUID(rows[0]["patient_a_id"]), UUID(rows[0]["patient_b_id"])}
-    assert p_assigned.id in returned
+    assert len(rows) == 2
+    returned = {UUID(r["patient_a_id"]) for r in rows} | {UUID(r["patient_b_id"]) for r in rows}
+    assert {p_assigned.id, p_other.id} <= returned
 
-    # admin は 2 件見える (= staff 以外には絞り込みかからない)
+    # admin も 2 件
     res = await client.get(
         "/api/v1/patient-same-address-links",
         headers=_bearer(admin),

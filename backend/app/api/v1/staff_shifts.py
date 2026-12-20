@@ -14,7 +14,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import delete, select
 
-from app.core.deps import CurrentActiveUser, DbDep, require_role
+from app.core.deps import CurrentActiveUser, DbDep, can_view_all, require_role
 from app.models.staff import Staff, StaffShift
 from app.models.user import User, normalize_user_role
 from app.schemas.staff_shifts import (
@@ -30,7 +30,7 @@ def _check_read_access(user: User, staff_id: UUID) -> None:
     """Mirror the `staff.py` IDOR pattern — staff role sees only its own row."""
     if normalize_user_role(user.role) not in {"admin", "staff"}:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role")
-    if user.role == "staff" and user.staff_id != staff_id:
+    if not can_view_all(user) and user.staff_id != staff_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
 
 

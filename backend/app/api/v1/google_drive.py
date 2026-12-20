@@ -21,7 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 
 from app.core.config import get_settings
-from app.core.deps import DbDep, require_role
+from app.core.deps import DbDep, ViewAllUser, require_role
 from app.models.audit_log import AuditLog
 from app.models.leave import GoogleDriveConnection
 from app.models.user import User, normalize_user_role
@@ -126,7 +126,7 @@ def _http_error(exc: GoogleDriveError) -> HTTPException:
 
 
 @router.get("/status", response_model=GoogleDriveStatusRead, summary="Google ドライブの接続の状態")
-async def get_status(db: DbDep, _actor: AdminUser) -> GoogleDriveStatusRead:
+async def get_status(db: DbDep, _actor: ViewAllUser) -> GoogleDriveStatusRead:
     row = await load_connection(db)
     folder_name: str | None = None
     folder_missing = False

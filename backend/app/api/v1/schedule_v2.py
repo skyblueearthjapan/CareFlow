@@ -40,7 +40,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.deps import DbDep, require_role
+from app.core.deps import DbDep, ViewAllUser, require_role
 from app.core.leave import visit_hits_leave
 from app.models.audit_log import AuditLog
 from app.models.course import Course
@@ -2791,7 +2791,7 @@ async def unassign_all_staff_endpoint(
 )
 async def weekday_staff_capacity_endpoint(
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
     iso_year: int = Query(..., ge=2020, le=2100),
     iso_week: int = Query(..., ge=1, le=53),
     office_id: UUID | None = Query(
@@ -2868,7 +2868,7 @@ async def weekday_staff_capacity_endpoint(
 )
 async def pfv_course_presence_endpoint(
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
 ) -> PfvCoursePresenceResponse:
     """PO 決定 (2026-07-09): 固定訪問スケジュール (PFV) に含まれるコースを「正」とし、
     スタッフ数連動の開講判定と和集合で週/日ビューの列を出すための read-only 集計.
@@ -2928,7 +2928,7 @@ async def pfv_course_presence_endpoint(
 )
 async def schedule_health_endpoint(
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
     iso_year: int = Query(..., ge=2020, le=2100),
     iso_week: int = Query(..., ge=1, le=53),
     office_id: UUID | None = Query(
@@ -2965,7 +2965,7 @@ async def schedule_health_endpoint(
 )
 async def schedule_health_trend_endpoint(
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
     iso_year: int = Query(..., ge=2020, le=2100),
     iso_week: int = Query(..., ge=1, le=53),
     weeks: int = Query(default=8, ge=1, le=12, description="遡る週数 (上限12)."),
@@ -3004,7 +3004,7 @@ async def schedule_health_trend_endpoint(
 )
 async def schedule_health_course_detail_endpoint(
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
     iso_year: int = Query(..., ge=2020, le=2100),
     iso_week: int = Query(..., ge=1, le=53),
     office_id: UUID = Query(..., description="対象拠点"),

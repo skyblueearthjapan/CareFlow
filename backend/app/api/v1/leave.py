@@ -45,7 +45,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.pending_requests import _claim_pending_for_approve
-from app.core.deps import CurrentActiveUser, DbDep, require_role
+from app.core.deps import CurrentActiveUser, DbDep, ViewAllUser, require_role
 from app.core.leave import LEAVE_TYPES, visit_hits_leave
 from app.models.course import Course
 from app.models.leave import (
@@ -388,7 +388,7 @@ def _after(a: datetime | None, b: datetime | None) -> bool:
 
 
 @router.get("/month/{month}", response_model=LeaveMonthView)
-async def get_leave_month(month: MonthParam, db: DbDep, _user: AdminUser) -> LeaveMonthView:
+async def get_leave_month(month: MonthParam, db: DbDep, _user: ViewAllUser) -> LeaveMonthView:
     """「休み・勤務表」の月を 1 回で返す (職員×日の表・集計・申請中・確定・照合・検知)."""
     data = await _load_month(db, month, with_requests=True)
     days = data.days
@@ -684,7 +684,9 @@ async def get_leave_month_summary(
 
 
 @router.get("/month/{month}/kinmu-sheets", response_model=list[KinmuSheetRead])
-async def list_kinmu_sheets(month: MonthParam, db: DbDep, _user: AdminUser) -> list[KinmuSheetRead]:
+async def list_kinmu_sheets(
+    month: MonthParam, db: DbDep, _user: ViewAllUser
+) -> list[KinmuSheetRead]:
     """その月に作った勤務表 (予定版・確定版の全部の版)。予定版→確定版、版の新しい順."""
     rows = (
         await db.scalars(
@@ -1074,7 +1076,7 @@ async def reject_leave_request(
 
 @router.get("/closed-days", response_model=list[OfficeClosedDayRead])
 async def list_closed_days(
-    db: DbDep, _user: AdminUser, month: Annotated[MonthParam, Query()]
+    db: DbDep, _user: ViewAllUser, month: Annotated[MonthParam, Query()]
 ) -> list[OfficeClosedDayRead]:
     days = month_days(month)
     rows = (

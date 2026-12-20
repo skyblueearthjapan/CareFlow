@@ -1278,8 +1278,8 @@ async def test_monitor_api_returns_visit(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_monitor_api_day_override_reason_admin_only(client, db) -> None:
-    """休みの理由は admin への応答にだけ入る (staff には種別だけ)."""
+async def test_monitor_api_day_override_reason_for_everyone(client, db) -> None:
+    """休みの理由は一般への応答にも入る (2026-12-20 PO: 管理者と同じ範囲を読む)."""
     from app.models.staff import StaffWeeklyOverride
 
     off_staff = await _make_staff(db, "S-off-reason")
@@ -1311,7 +1311,7 @@ async def test_monitor_api_day_override_reason_admin_only(client, db) -> None:
     assert res_staff.status_code == 200, res_staff.text
     staff_override = _override(res_staff.json())
     assert staff_override["kind"] == "off"
-    assert staff_override["reason"] is None
+    assert staff_override["reason"] == "通院"
 
 
 @pytest.mark.asyncio

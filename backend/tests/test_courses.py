@@ -450,9 +450,12 @@ async def test_courses_create_staff_returns_403(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_courses_list_staff_returns_403(client, db) -> None:
+async def test_courses_list_staff_returns_200(client, db) -> None:
+    """一般もコースの一覧を読める (2026-12-20 PO)。作る・消すは admin のまま."""
     staff = await _make_user(db, "c-list-staff@example.com", "staff")
     res = await client.get("/api/v1/courses", headers=_bearer(staff))
+    assert res.status_code == 200, res.text
+    res = await client.post("/api/v1/courses", headers=_bearer(staff), json={})
     assert res.status_code == 403, res.text
 
 

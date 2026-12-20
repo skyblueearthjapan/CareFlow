@@ -295,8 +295,8 @@ async def test_upload_multipart_audit_row_has_marker(client, db, audio_dir, staf
 
 
 @pytest.mark.asyncio
-async def test_list_forces_own_staff_id_for_staff(client, db, audio_dir, staff_user) -> None:
-    """staff は staff_id を指定しても自分の録音しか見えない (total も自分の分だけ)."""
+async def test_list_staff_id_filter_works_for_staff(client, db, audio_dir, staff_user) -> None:
+    """一般も全員分を読める (2026-12-20 PO)。staff_id の指定は管理者と同じに効く."""
     staff, user = staff_user
     other_staff = Staff(name="他人 太郎")
     db.add(other_staff)
@@ -324,9 +324,13 @@ async def test_list_forces_own_staff_id_for_staff(client, db, audio_dir, staff_u
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["total"] == 1
-    assert [i["staff_id"] for i in body["items"]] == [str(staff.id)]
+    assert [i["staff_id"] for i in body["items"]] == [str(other_staff.id)]
     # 一覧では全文を返さない。
     assert body["items"][0]["transcript"] is None
+
+    # 指定なしなら自分の分と他人の分の両方。
+    res = await client.get("/api/v1/visit-recordings", headers=_bearer(user))
+    assert {i["staff_id"] for i in res.json()["items"]} == {str(staff.id), str(other_staff.id)}
     await db.rollback()
 
 
@@ -367,7 +371,10 @@ async def test_audio_after_purge_returns_410(client, db, audio_dir, staff_user) 
 
 
 @pytest.mark.asyncio
-async def test_detail_of_other_staff_recording_is_404(client, db, audio_dir, staff_user) -> None:
+async def test_detail_of_other_staff_recording_is_readable(
+    client, db, audio_dir, staff_user
+) -> None:
+    """他人の録音の詳細も一般が読める (2026-12-20 PO)。書き込みは本人だけのまま."""
     _staff, user = staff_user
     other_staff = Staff(name="他人 太郎")
     db.add(other_staff)
@@ -385,6 +392,10 @@ async def test_detail_of_other_staff_recording_is_404(client, db, audio_dir, sta
     await db.refresh(row)
 
     res = await client.get(f"/api/v1/visit-recordings/{row.id}", headers=_bearer(user))
+    assert res.status_code == 200, res.text
+    res = await client.patch(
+        f"/api/v1/visit-recordings/{row.id}", headers=_bearer(user), json={"reviewed": True}
+    )
     assert res.status_code == 404, res.text
     await db.rollback()
 
@@ -1132,10 +1143,10 @@ async def test_patch_link_after_grace_is_403_for_staff(client, db, audio_dir, st
 
 
 @pytest.mark.asyncio
-async def test_patch_and_audio_of_other_staff_recording_are_404(
+async def test_patch_of_other_staff_recording_is_404_but_audio_is_readable(
     client, db, audio_dir, staff_user
 ) -> None:
-    """他人の録音は PATCH も音声も 404 (存在ごと秘匿)."""
+    """他人の録音の PATCH は 404 のまま。音声は全員分を読める (2026-12-20 PO)."""
     _staff, user = staff_user
     other_staff = Staff(name="他人 太郎")
     db.add(other_staff)
@@ -1151,6 +1162,8 @@ async def test_patch_and_audio_of_other_staff_recording_are_404(
         audio_path=str(audio_dir / "other.webm"),
         audio_mime="audio/webm",
     )
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    (audio_dir / "other.webm").write_bytes(b"other-audio")
     db.add(row)
     await db.commit()
     await db.refresh(row)
@@ -1161,9 +1174,11 @@ async def test_patch_and_audio_of_other_staff_recording_are_404(
         json={"patient_id": str(patient.id)},
     )
     assert res.status_code == 404, res.text
+    await db.refresh(row)
+    assert row.patient_id is None
 
     res = await client.get(f"/api/v1/visit-recordings/{row.id}/audio", headers=_bearer(user))
-    assert res.status_code == 404, res.text
+    assert res.status_code == 200, res.text
     await db.rollback()
 
 
@@ -1281,19 +1296,18 @@ async def test_list_q_matches_staff_summary_and_transcript_not_patient(
     assert await _ids(admin_user, "褥瘡") == [unlinked["id"]]
     assert await _ids(admin_user, "包交") == [unlinked["id"]]
 
-    # staff は q を使っても自分の分だけ (他人の一致行は出ない)。
+    # 一般も全員分を読める (2026-12-20 PO) ので、q の結果は管理者と同じ。
     other_staff = Staff(name="他人 太郎")
     db.add(other_staff)
     await db.commit()
     await db.refresh(other_staff)
     await _seed_recording(db, other_staff.id, summary_text="褥瘡の処置を実施")
-    assert await _ids(user, "褥瘡") == [unlinked["id"]]
+    assert len(await _ids(user, "褥瘡")) == 2
     assert len(await _ids(admin_user, "褥瘡")) == 2
 
-    # staff が他人の名前で引いても 0 件 (q はスタッフ名にも当たるが強制絞り込みが先)。
-    assert await _ids(user, "他人 太郎") == []
-    assert await _ids(user, "太郎") == []
-    assert len(await _ids(admin_user, "太郎")) == 1
+    # 他人の名前で引いても管理者と同じ結果。
+    assert await _ids(user, "太郎") == await _ids(admin_user, "太郎")
+    assert len(await _ids(user, "太郎")) == 1
     await db.rollback()
 
 
@@ -1372,10 +1386,10 @@ async def test_list_q_requires_two_characters(client, db, audio_dir, staff_user)
 
 
 @pytest.mark.asyncio
-async def test_list_office_id_still_scoped_to_own_recordings_for_staff(
+async def test_list_office_id_includes_colleagues_for_staff(
     client, db, audio_dir, staff_user
 ) -> None:
-    """staff は office_id を指定しても自分の録音だけ (拠点の同僚の分は出ない)."""
+    """一般も office_id で拠点の同僚の録音まで見る (2026-12-20 PO: 全員分を読む)."""
     staff, user = staff_user
     office = Office(name="稲毛")
     db.add(office)
@@ -1388,7 +1402,7 @@ async def test_list_office_id_still_scoped_to_own_recordings_for_staff(
     await db.commit()
     await db.refresh(colleague)
     # 同じ拠点の同僚の録音 (office_id でも当たる行)。
-    await _seed_recording(db, colleague.id, office_id=office.id)
+    theirs = await _seed_recording(db, colleague.id, office_id=office.id)
     mine = (await _post_recording(client, user)).json()
 
     res = await client.get(
@@ -1398,9 +1412,8 @@ async def test_list_office_id_still_scoped_to_own_recordings_for_staff(
     )
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body["total"] == 1
-    assert [i["id"] for i in body["items"]] == [mine["id"]]
-    assert body["items"][0]["office_name"] == "稲毛"
+    assert body["total"] == 2
+    assert {i["id"] for i in body["items"]} == {mine["id"], str(theirs.id)}
     await db.rollback()
 
 
@@ -1839,8 +1852,10 @@ async def test_report_writes_audit_row(client, db, audio_dir, staff_user) -> Non
 
 
 @pytest.mark.asyncio
-async def test_report_of_foreign_recording_returns_404(client, db, audio_dir, staff_user) -> None:
-    """他人の録音は詳細と同じく 404 (存在ごと秘匿)."""
+async def test_report_of_foreign_recording_is_readable_and_audited(
+    client, db, audio_dir, staff_user
+) -> None:
+    """他人の録音の報告書も読める (2026-12-20 PO)。読んだことは監査に残る."""
     _staff, user = staff_user
     other = Staff(name="他人 太郎")
     db.add(other)
@@ -1849,9 +1864,10 @@ async def test_report_of_foreign_recording_returns_404(client, db, audio_dir, st
     row = await _seed_recording(db, other.id, status="summarized", transcript="他人の会話")
 
     res = await client.get(f"/api/v1/visit-recordings/{row.id}/report", headers=_bearer(user))
-    assert res.status_code == 404, res.text
-    # 秘匿した以上、監査にも「読んだ」行は残らない。
-    assert (await db.scalar(select(AuditLog).where(AuditLog.action == "report_read"))) is None
+    assert res.status_code == 200, res.text
+    audit = await db.scalar(select(AuditLog).where(AuditLog.action == "report_read"))
+    assert audit is not None
+    assert audit.actor_user_id == user.id
     await db.rollback()
 
 

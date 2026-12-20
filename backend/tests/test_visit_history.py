@@ -607,8 +607,11 @@ async def test_filters_and_sort(client, db) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_staff_role_sees_only_own_rows(client, db) -> None:
-    """staff は自分が担当集合に入る訪問と自分が打刻した訪問だけ。staff_id 指定も効かない。"""
+async def test_staff_role_sees_all_rows(client, db) -> None:
+    """一般も全員分の行を見る (2026-12-20 PO)。staff_id の指定も管理者と同じに効く。
+
+    合わせる (``adjust_allowed``) のは今までどおり自分が関わった訪問だけ。
+    """
     me_staff = await _staff(db, "自分 看護")
     other = await _staff(db, "他人 看護")
     me = await _staff_user(db, "vh-me@example.com", me_staff)
@@ -622,30 +625,37 @@ async def test_staff_role_sees_only_own_rows(client, db) -> None:
     theirs = await _visit(db, await _patient(db, "VH-P4", "他人の担当"), other, day)
     await _checkin(db, theirs, other, "arrival", time(9, 0))
 
-    mine = {"自分の担当", "自分が代行", "自分も割当"}
+    everyone = {"自分の担当", "自分が代行", "自分も割当", "他人の担当"}
     res = await client.get(URL, headers=_bearer(me), params=_range())
     assert res.status_code == 200, res.text
-    assert set(_by_patient(res.json())) == mine
-    assert res.json()["summary"]["visits"] == 3
+    rows = _by_patient(res.json())
+    assert set(rows) == everyone
+    assert res.json()["summary"]["visits"] == 4
+    # 他人の訪問は見えても合わせられない (書き込みは本人の分だけのまま)。
+    assert rows["他人の担当"]["adjust_allowed"] is False
+    assert rows["自分が代行"]["adjust_allowed"] is True
 
-    # staff_id に他人を指定しても自分に固定する。
-    res = await client.get(URL, headers=_bearer(me), params={**_range(), "staff_id": str(other.id)})
-    assert set(_by_patient(res.json())) == mine
+    # staff_id に他人を指定すると、管理者と同じ絞り込みになる。
+    admin = await _admin(db)
+    params = {**_range(), "staff_id": str(other.id)}
+    res = await client.get(URL, headers=_bearer(me), params=params)
+    res_admin = await client.get(URL, headers=_bearer(admin), params=params)
+    assert set(_by_patient(res.json())) == set(_by_patient(res_admin.json()))
+    assert "他人の担当" in _by_patient(res.json())
 
-    # Excel / A4 も同じ範囲 (他人の患者名が出ない)。
+    # Excel / A4 も全員分 (2026-12-20 PO)。
     res = await client.get(f"{URL}/report", headers=_bearer(me), params=_range())
-    assert "他人の担当" not in res.text
+    assert "他人の担当" in res.text
     res = await client.get(f"{URL}/export", headers=_bearer(me), params=_range())
     wb = load_workbook(BytesIO(res.content))
-    assert [r[3] for r in wb["全予定"].iter_rows(min_row=2, values_only=True)] == sorted(mine)
+    assert [r[3] for r in wb["全予定"].iter_rows(min_row=2, values_only=True)] == sorted(everyone)
     await db.rollback()
 
 
 async def test_staff_role_sees_course_fallback_visits(client, db) -> None:
-    """主担当が空でコース担当だけの訪問は、スマホの「今日の訪問」と同じく自分の分。
+    """一般は全員分を見る (2026-12-20 PO) ので、コース担当の規則に関わらず 3 件とも出る。
 
-    ``api/v1/visits._course_fallback_condition`` と同じ規則: ``manual_staff_override``
-    の訪問と、主担当が入っている訪問にはフォールバックしない。
+    合わせられるのは自分の分 (コース担当だけの訪問) — ここでは打刻が無いので全部偽。
     """
     me_staff = await _staff(db, "自分 看護")
     other = await _staff(db, "他人 看護")
@@ -680,30 +690,25 @@ async def test_staff_role_sees_course_fallback_visits(client, db) -> None:
 
     res = await client.get(URL, headers=_bearer(me), params=_range())
     assert res.status_code == 200, res.text
-    assert set(_by_patient(res.json())) == {"コース担当だけ"}
+    assert set(_by_patient(res.json())) == {
+        "コース担当だけ",
+        "この訪問だけ外した",
+        "主担当は他人",
+    }
     await db.rollback()
 
 
-async def test_staff_role_without_staff_link_gets_nothing(client, db) -> None:
+async def test_staff_role_without_staff_link_sees_all(client, db) -> None:
+    """職員に紐付いていない一般も全員分を見る (2026-12-20 PO)。合わせることはできない。"""
     nurse = await _staff(db, "看護 一郎")
     unlinked = await _staff_user(db, "vh-unlinked@example.com", None)
     await _visit(db, await _patient(db, "VH-N1", "誰かの訪問"), nurse, _yesterday())
 
     res = await client.get(URL, headers=_bearer(unlinked), params=_range())
     assert res.status_code == 200, res.text
-    assert res.json() == {
-        "items": [],
-        "total": 0,
-        "summary": {
-            "visits": 0,
-            "with_arrival": 0,
-            "with_departure": 0,
-            "no_departure": 0,
-            "none": 0,
-            "adjusted": 0,
-        },
-        "groups": [],
-    }
+    rows = _by_patient(res.json())
+    assert set(rows) == {"誰かの訪問"}
+    assert rows["誰かの訪問"]["adjust_allowed"] is False
     await db.rollback()
 
 

@@ -255,14 +255,15 @@ async def test_manager_only_weekday_still_returned(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_rejects_staff_role(client, db) -> None:
+async def test_staff_role_can_read(client, db) -> None:
+    """一般も読める (2026-12-20 PO: 管理者と同じ範囲を読む)."""
     staff_user = await _make_user(db, email="wsc-staff@example.com", role="staff")
     res = await client.get(
         "/api/v1/schedule/v2/weekday-staff-capacity",
         headers=_bearer(staff_user),
         params={"iso_year": 2026, "iso_week": 20},
     )
-    assert res.status_code == 403
+    assert res.status_code == 200, res.text
 
 
 @pytest.mark.asyncio

@@ -41,6 +41,7 @@ from app.models import (
     VisitReview,
     VisitStaffAssignment,
 )
+from app.models.user import normalize_user_role
 from app.services.checkin.monitor import (
     ALERT_NONE,
     ALERT_REVIEW,
@@ -72,6 +73,17 @@ def _expected_adhoc_end(today: date, start: time, minutes: int) -> time:
     """
     naive_end = datetime.combine(today, start) + timedelta(minutes=minutes)
     return time(23, 59) if naive_end.date() > today else naive_end.time()
+
+
+def _only_admin_views_all(monkeypatch) -> None:
+    """``can_view_all`` を「admin だけ」に戻す (2026-12-20 より前の決まり).
+
+    今は一般も全員分を読めるので、担当外の GET は QR capability を通らない。人ごとの旗に
+    したとき (全員分を読めない一般) のために、capability の分岐と絞り込みをここで固定する。
+    """
+    monkeypatch.setattr(
+        visits_api, "can_view_all", lambda user: normalize_user_role(user.role) == "admin"
+    )
 
 
 def _bearer(user: User) -> dict[str, str]:
@@ -270,14 +282,15 @@ async def test_no_show_does_not_accept_qr_capability(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_visit_with_qr_token_allows_non_assigned_staff(client, db) -> None:
+async def test_get_visit_with_qr_token_allows_non_assigned_staff(client, db, monkeypatch) -> None:
     """GET /visits/{id}?qr_token=... は担当外でも 200 (読み取りにも同分岐・§4-2)."""
+    _only_admin_views_all(monkeypatch)
     owner, _ = await _make_staff_user(db, "get-1-owner@example.com")
     _, me = await _make_staff_user(db, "get-1-me@example.com")
     p = await _make_patient(db, "GET-1", qr_token="get-tok-1")
     visit = await _make_visit(db, p.id, owner.id)
 
-    # トークン無しは従来どおり存在秘匿の 404。
+    # トークン無しは存在秘匿の 404 (全員分を読めない一般のとき)。
     res = await client.get(f"/api/v1/visits/{visit.id}", headers=_bearer(me))
     assert res.status_code == 404, res.text
 
@@ -290,8 +303,9 @@ async def test_get_visit_with_qr_token_allows_non_assigned_staff(client, db) -> 
 
 
 @pytest.mark.asyncio
-async def test_get_visit_with_qr_token_header(client, db) -> None:
+async def test_get_visit_with_qr_token_header(client, db, monkeypatch) -> None:
     """X-QR-Token ヘッダでも capability が通る (クエリはログ / Referer に残るため)."""
+    _only_admin_views_all(monkeypatch)
     owner, _ = await _make_staff_user(db, "get-1b-owner@example.com")
     _, me = await _make_staff_user(db, "get-1b-me@example.com")
     p = await _make_patient(db, "GET-1B", qr_token="get-tok-1b")
@@ -307,8 +321,9 @@ async def test_get_visit_with_qr_token_header(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_visit_via_qr_capability_is_restricted(client, db) -> None:
+async def test_get_visit_via_qr_capability_is_restricted(client, db, monkeypatch) -> None:
     """capability 経由 (担当外) の GET は業務情報を落とす (現地に要る範囲のみ返す)."""
+    _only_admin_views_all(monkeypatch)
     owner, _ = await _make_staff_user(db, "get-3-owner@example.com", staff_name="予定 太郎")
     assigned, _ = await _make_staff_user(db, "get-3-asn@example.com")
     _, me = await _make_staff_user(db, "get-3-me@example.com")
@@ -348,13 +363,14 @@ async def test_get_visit_via_qr_capability_is_restricted(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_visit_via_qr_capability_hides_checkin_reason(client, db) -> None:
+async def test_get_visit_via_qr_capability_hides_checkin_reason(client, db, monkeypatch) -> None:
     """capability GET は latest_checkin.reason を落とす (レビュー m-1).
 
     ``latest_checkin`` は「この visit の最新打刻」= 担当スタッフの打刻でありうる。
     理由 (自由記述) は業務メモと同質なので担当外には出さない。構造情報
     (kind / scanned_at / match_status) は退出導線の判断に要るので残す。
     """
+    _only_admin_views_all(monkeypatch)
     owner, owner_user = await _make_staff_user(db, "get-7-owner@example.com")
     _, me = await _make_staff_user(db, "get-7-me@example.com")
     p = await _make_patient(db, "GET-7", qr_token="get-tok-7")
@@ -391,13 +407,14 @@ async def test_get_visit_via_qr_capability_hides_checkin_reason(client, db) -> N
 
 
 @pytest.mark.asyncio
-async def test_get_visit_via_qr_capability_keeps_actual_times(client, db) -> None:
+async def test_get_visit_via_qr_capability_keeps_actual_times(client, db, monkeypatch) -> None:
     """capability GET は実績時刻を残す (BE レビュー MEDIUM-1 の判断を固定).
 
     ``actual_arrival_at`` / ``actual_departure_at`` は ``latest_checkin.scanned_at`` と
     同質の構造情報で、代行が「もう到着打刻済み / 未退出」を判断する導線に要るので
     担当外にも残す。落とすのは業務メモ (``note``) と打刻理由 (自由記述) だけ。
     """
+    _only_admin_views_all(monkeypatch)
     owner, _ = await _make_staff_user(db, "get-8-owner@example.com")
     _, me = await _make_staff_user(db, "get-8-me@example.com")
     p = await _make_patient(db, "GET-8", qr_token="get-tok-8")
@@ -457,12 +474,13 @@ async def test_get_visit_for_assigned_staff_keeps_full_payload(client, db) -> No
 
 
 @pytest.mark.asyncio
-async def test_get_visit_with_other_patients_token_returns_404(client, db) -> None:
+async def test_get_visit_with_other_patients_token_returns_404(client, db, monkeypatch) -> None:
     """担当外 GET の別患者トークンは **404 に丸める** (存在秘匿・レビュー m-2).
 
     409 を返すと「その visit_id は実在する」が担当外に漏れる (トークンを添える
     だけで存在を総当たりできる)。GET は元々 404 で秘匿する経路なので丸める。
     """
+    _only_admin_views_all(monkeypatch)
     owner, _ = await _make_staff_user(db, "get-2-owner@example.com")
     _, me = await _make_staff_user(db, "get-2-me@example.com")
     p = await _make_patient(db, "GET-2", qr_token="get-tok-2")
@@ -477,8 +495,9 @@ async def test_get_visit_with_other_patients_token_returns_404(client, db) -> No
 
 
 @pytest.mark.asyncio
-async def test_get_visit_with_revoked_token_returns_404(client, db) -> None:
+async def test_get_visit_with_revoked_token_returns_404(client, db, monkeypatch) -> None:
     """担当外 GET の失効トークンも 404 (410 だと存在が漏れる・レビュー m-2)."""
+    _only_admin_views_all(monkeypatch)
     owner, _ = await _make_staff_user(db, "get-5-owner@example.com")
     _, me = await _make_staff_user(db, "get-5-me@example.com")
     p = await _make_patient(db, "GET-5", qr_token="get-tok-5-new")
@@ -490,6 +509,44 @@ async def test_get_visit_with_revoked_token_returns_404(client, db) -> None:
         f"/api/v1/visits/{visit.id}", headers={**_bearer(me), "X-QR-Token": "get-tok-5-old"}
     )
     assert res.status_code == 404, res.text
+    await db.rollback()
+
+
+@pytest.mark.asyncio
+async def test_get_visit_non_assigned_staff_sees_full_payload_without_token(client, db) -> None:
+    """一般は全員分を読める (2026-12-20 PO) ので、担当外もトークン無しで全量を返す.
+
+    capability の絞り込み (note / kaipoke_id / 打刻理由を落とす) は掛からない。
+    合わせる (書き込み) の可否は今までどおり自分の分だけ (担当外は偽)。
+    """
+    owner, _ = await _make_staff_user(db, "get-9-owner@example.com")
+    _, me = await _make_staff_user(db, "get-9-me@example.com")
+    p = await _make_patient(db, "GET-9", qr_token="get-tok-9")
+    target = _today_jst()
+    visit = await _make_visit(db, p.id, owner.id, visit_date=target)
+    visit.note = "申し送りメモ"
+    visit.kaipoke_id = "KP-9090"
+    db.add(
+        VisitCheckin(
+            visit_id=visit.id,
+            patient_id=p.id,
+            staff_id=owner.id,
+            kind="arrival",
+            scanned_at=datetime.combine(target, time(9, 0), tzinfo=JST).astimezone(UTC),
+            match_status="match",
+            reason="玄関先で待機",
+            threshold_snapshot={"v": 1},
+        )
+    )
+    await db.commit()
+
+    res = await client.get(f"/api/v1/visits/{visit.id}", headers=_bearer(me))
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["note"] == "申し送りメモ"
+    assert body["kaipoke_id"] == "KP-9090"
+    assert body["latest_checkin"]["reason"] == "玄関先で待機"
+    assert body["actual_adjust_allowed"] is False
     await db.rollback()
 
 

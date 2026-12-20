@@ -112,10 +112,13 @@ async def test_staff_q_and_include_retired(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_staff_role_still_sees_only_self(client, db) -> None:
+async def test_staff_role_sees_same_as_admin(client, db) -> None:
+    """一般も管理者と同じ範囲を読む (2026-12-20 PO)。絞り込みの結果も同じ."""
     rows = await _seed_staff(db)
     u = await _user(db, "staff", staff_id=rows[0].id)
-    r = await client.get(
-        "/api/v1/staff", params={"include_retired": "true", "q": "青"}, headers=_bearer(u)
-    )
-    assert [s["code"] for s in r.json()] == ["S001"]
+    admin = await _user(db, "admin")
+    params = {"include_retired": "true", "q": "青"}
+    r = await client.get("/api/v1/staff", params=params, headers=_bearer(u))
+    r_admin = await client.get("/api/v1/staff", params=params, headers=_bearer(admin))
+    assert r.status_code == 200, r.text
+    assert [s["code"] for s in r.json()] == [s["code"] for s in r_admin.json()]

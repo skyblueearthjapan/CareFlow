@@ -32,7 +32,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import DbDep, require_role
+from app.core.deps import DbDep, can_view_all, require_role
 from app.models.audit_log import AuditLog
 from app.models.user import User, normalize_user_role
 from app.schemas.visit_history import VisitHistoryList
@@ -109,8 +109,10 @@ async def _history_query(
 
     scope_staff_id: UUID | None = None
     is_admin = normalize_user_role(user.role) == "admin"
-    if not is_admin:
-        # staff は指定に関わらず自分の分だけ (staff_id は無視ではなく強制上書き)。
+    # 2026-12-20 PO: 一般も全員分を読める (can_view_all)。読めない人だけ自分の分に絞る。
+    view_all = can_view_all(user)
+    if not view_all:
+        # 指定に関わらず自分の分だけ (staff_id は無視ではなく強制上書き)。
         if user.staff_id is None:
             return _HistoryQuery(from_, to, [], "自分の担当・打刻分", sort, user)
         scope_staff_id = user.staff_id
@@ -118,7 +120,7 @@ async def _history_query(
 
     now = datetime.now(UTC)
     rows = filter_rows(
-        await load_history_rows(db, from_, to, now=now, viewer_is_admin=is_admin),
+        await load_history_rows(db, from_, to, now=now, viewer_is_admin=view_all),
         scope_staff_id=scope_staff_id,
         patient_id=patient_id,
         office_id=office_id,
@@ -139,7 +141,8 @@ async def _history_query(
     else:
         scope_note = None
     # 実績の時刻を合わせられるか (``PUT /visits/{id}/actual-time`` と同じ権限の規則)。
-    # staff の行は可視範囲 (= 自分が関わった訪問) で絞ってあるので ``related`` は常に真。
+    # ``related`` は admin なら常に真、一般は自分が関わった訪問 (担当集合・打刻) だけ真
+    # (全員分を見られても、合わせられるのは今までどおり本人の分だけ)。
     # 到着の読み取りが無い行は、合わせる対象が無いので偽。
     today = now.astimezone(JST).date()
     window_days = (await load_thresholds(db))["staff_adjust_window_days"]
@@ -148,7 +151,7 @@ async def _history_query(
             is_admin=is_admin,
             visit_date=row.visit_date,
             deleted=row.is_deleted,
-            related=True,
+            related=is_admin or user.staff_id in row.related_staff_ids,
             today=today,
             has_arrival_read=row.has_arrival_read,
             window_days=window_days,
@@ -222,7 +225,7 @@ async def _audit_output(
 @router.get(
     "",
     response_model=VisitHistoryList,
-    summary="打刻履歴の一覧 (staff は自分の分のみ・BE 絞り込み + ページング + 集計帯)",
+    summary="打刻履歴の一覧 (全員分・BE 絞り込み + ページング + 集計帯)",
 )
 async def list_visit_history(
     query: HistoryQueryDep,

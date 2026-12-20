@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 
-from app.core.deps import CurrentActiveUser, DbDep, require_role
+from app.core.deps import CurrentActiveUser, DbDep, can_view_all, require_role
 from app.models.staff import Staff, StaffEvent, StaffEventDefault
 from app.models.user import User, normalize_user_role
 from app.schemas.staff_events import (
@@ -37,7 +37,7 @@ def _combine(d: date, hhmm: str) -> datetime:
 def _check_read_access(user: User, staff_id: UUID) -> None:
     if normalize_user_role(user.role) not in {"admin", "staff"}:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role")
-    if user.role == "staff" and user.staff_id != staff_id:
+    if not can_view_all(user) and user.staff_id != staff_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
 
 

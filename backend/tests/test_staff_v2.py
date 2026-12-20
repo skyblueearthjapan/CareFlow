@@ -342,8 +342,8 @@ async def test_v2_staff_delete_requires_admin(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_v2_staff_role_can_only_see_self(client, db) -> None:
-    """staff は他人の GET で 404 (情報漏洩防止)."""
+async def test_v2_staff_role_can_see_others_without_contacts(client, db) -> None:
+    """一般も他人を読める (2026-12-20 PO)。連絡先は本人の分だけ."""
     me = Staff(name="自分")
     other = Staff(name="他人")
     db.add_all([me, other])
@@ -353,7 +353,8 @@ async def test_v2_staff_role_can_only_see_self(client, db) -> None:
 
     staff_user = await _make_user(db, "v2-staff-self@example.com", "staff", staff_id=me.id)
     res = await client.get(f"/api/v1/staff/{other.id}", headers=_bearer(staff_user))
-    assert res.status_code == 404, res.text
+    assert res.status_code == 200, res.text
+    assert res.json()["phone"] is None
 
     # 自分は見える
     res_self = await client.get(f"/api/v1/staff/{me.id}", headers=_bearer(staff_user))

@@ -793,15 +793,16 @@ def api_clock(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_api_staff_forbidden(client, db, base, users) -> None:
+    """一般は見込み・率を読める (2026-12-20 PO)。判定・抜き出しは admin だけ."""
     sid = base["staff"]["A"].id
     h = users["staff"]
-    assert (await client.get("/api/v1/dashboard/cancel-candidates", headers=h)).status_code == 403
+    assert (await client.get("/api/v1/dashboard/cancel-candidates", headers=h)).status_code == 200
     res = await client.put(
         f"/api/v1/dashboard/cancel-candidates/{uuid.uuid4()}", json={"decision": None}, headers=h
     )
     assert res.status_code == 403
-    assert (await client.get("/api/v1/dashboard/cancel-rates", headers=h)).status_code == 403
-    assert (await client.get(f"/api/v1/dashboard/cancel-rates/{sid}", headers=h)).status_code == 403
+    assert (await client.get("/api/v1/dashboard/cancel-rates", headers=h)).status_code == 200
+    assert (await client.get(f"/api/v1/dashboard/cancel-rates/{sid}", headers=h)).status_code == 200
     res = await client.post("/api/v1/dashboard/cancel-candidates/extract/run", headers=h)
     assert res.status_code == 403
 

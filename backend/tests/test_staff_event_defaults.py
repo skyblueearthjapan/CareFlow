@@ -296,11 +296,11 @@ async def test_event_defaults_rbac(client, db) -> None:
     other_staff = await _make_staff(db, name="他人 次郎")
     other = await _make_user(db, "ed-other@example.com", "staff", staff_id=other_staff.id)
 
-    # 本人は読める / 他人は 404 / staff の POST は 403
+    # 本人も他人も読める (2026-12-20 PO) / staff の POST は 403
     res = await client.get(_url(staff.id), headers=_bearer(me))
     assert res.status_code == 200
     res = await client.get(_url(staff.id), headers=_bearer(other))
-    assert res.status_code == 404
+    assert res.status_code == 200
     res = await client.post(
         _url(staff.id),
         headers=_bearer(me),

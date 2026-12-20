@@ -31,7 +31,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from app.core.deps import CurrentActiveUser, DbDep, require_role
+from app.core.deps import CurrentActiveUser, DbDep, can_view_all, require_role
 from app.models.patient import Patient
 from app.models.patient_fixed_visit import PatientFixedVisit
 from app.models.patient_ng_staff import PatientNgStaff
@@ -188,12 +188,13 @@ async def _attach_ng_staff_count(db, patient: Patient) -> Patient:
 def _read_for_role(user: User, patient: Patient) -> Patient | PatientRead:
     """職員 (staff) には保険証の住所を返さない (管理者だけ・設計 2026-10-22 §4-2).
 
+    NG スタッフの件数も管理者だけ (NG スタッフは管理者だけ・2026-12-20)。0 にして返す。
     ORM の属性は書き換えない (セッションを汚さない)。応答 DTO を作って null にする。
     """
     if normalize_user_role(user.role) == "admin":
         return patient
     read = PatientRead.model_validate(patient, from_attributes=True)
-    return read.model_copy(update={"insurance_address": None})
+    return read.model_copy(update={"insurance_address": None, "ng_staff_count": 0})
 
 
 _SAME_BUT_DIFFERENT_ADDRESS_MESSAGE = (
@@ -270,7 +271,7 @@ async def list_patients(
         .where(Patient.deleted_at.is_(None))
         .order_by(Patient.code.asc().nulls_last(), Patient.created_at.asc())
     )
-    if user.role == "staff":
+    if not can_view_all(user):
         # Staff sees only patients they are assigned to via visits.
         # If the staff has no linked staff_id, return an empty page (defensive).
         if user.staff_id is None:
@@ -312,7 +313,7 @@ async def get_patient(
     if patient is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
 
-    if user.role == "staff":
+    if not can_view_all(user):
         # Staff: only own patients. Return 404 (not 403) to avoid leaking
         # the existence of patients outside their scope.
         if user.staff_id is None:

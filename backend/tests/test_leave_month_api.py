@@ -755,13 +755,18 @@ async def test_confirm_records_and_notifies(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_staff_is_forbidden_except_summary(client, db) -> None:
+async def test_staff_reads_month_but_cannot_write(client, db) -> None:
+    """一般は月の表・事業所の休みを読める (理由も・2026-12-20 PO)。書き込みは 403 のまま."""
     a = await _staff(db, "職員A", code="001")
     b = await _staff(db, "職員B", code="002")
     ua = await _user(db, "staff", a.id)
     await _leave(db, b, TUE, "off", reason="家族の通院")
     h = _bearer(ua)
-    assert (await client.get("/api/v1/leave/month/2030-11", headers=h)).status_code == 403
+    res = await client.get("/api/v1/leave/month/2030-11", headers=h)
+    assert res.status_code == 200, res.text
+    assert "家族の通院" in res.text
+    res = await client.get("/api/v1/leave/closed-days", headers=h, params={"month": "2030-11"})
+    assert res.status_code == 200, res.text
     for method, url, kw in (
         (
             "post",
@@ -773,7 +778,12 @@ async def test_staff_is_forbidden_except_summary(client, db) -> None:
         ("post", "/api/v1/leave/month/2030-11/confirm", {}),
         ("put", "/api/v1/leave/closed-days", {"json": {"date": "2030-11-26", "label": "x"}}),
         ("put", "/api/v1/leave/months/2030-11", {"json": {"required_hours": 1}}),
-        ("get", "/api/v1/leave/closed-days", {"params": {"month": "2030-11"}}),
+        ("post", f"/api/v1/leave/requests/{uuid4()}/approve", {"json": {}}),
+        ("post", f"/api/v1/leave/requests/{uuid4()}/reject", {"json": {}}),
+        ("post", "/api/v1/leave/day/bulk", {"json": {}}),
+        ("delete", "/api/v1/leave/closed-days/2030-11-26", {}),
+        ("post", "/api/v1/leave/month/2030-11/record-actuals", {}),
+        ("post", "/api/v1/leave/month/2030-11/kinmu-sheets/rebuild", {"json": {}}),
     ):
         res = await getattr(client, method)(url, headers=h, **kw)
         assert res.status_code == 403, (method, url, res.text)
@@ -905,7 +915,9 @@ async def test_kinmu_sheets_list(client, db) -> None:
     staff = await _staff(db, "職員A", code="001")
     u = await _user(db, "staff", staff.id)
     res = await client.get("/api/v1/leave/month/2030-11/kinmu-sheets", headers=_bearer(u))
-    assert res.status_code == 403
+    # 一般も勤務表の一覧 (リンク) を読める (2026-12-20 PO)。
+    assert res.status_code == 200, res.text
+    assert res.json()[0]["url"] == "https://example.com/p2"
 
 
 @pytest.mark.asyncio

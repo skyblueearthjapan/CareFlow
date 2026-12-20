@@ -366,10 +366,11 @@ async def test_empty_week_returns_empty_offices(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_rejects_staff_role(client, db) -> None:
+async def test_staff_role_can_read(client, db) -> None:
+    """一般も読める (2026-12-20 PO: 管理者と同じ範囲を読む)."""
     staff_user = await _make_user(db, email="sh-staff@example.com", role="staff")
     res = await _get(client, staff_user)
-    assert res.status_code == 403
+    assert res.status_code == 200, res.text
 
 
 @pytest.mark.asyncio
@@ -698,10 +699,11 @@ async def test_trend_weeks_clamped_to_max(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_trend_rejects_staff_role(client, db) -> None:
+async def test_trend_staff_role_can_read(client, db) -> None:
+    """一般も読める (2026-12-20 PO: 管理者と同じ範囲を読む)."""
     staff_user = await _make_user(db, email="tr-staff@example.com", role="staff")
     res = await _trend(client, staff_user)
-    assert res.status_code == 403
+    assert res.status_code == 200, res.text
 
 
 @pytest.mark.asyncio
@@ -800,9 +802,10 @@ async def test_course_detail_unknown_course_returns_empty(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_course_detail_staff_forbidden(client, db) -> None:
+async def test_course_detail_staff_can_read(client, db) -> None:
+    """一般も読める (2026-12-20 PO: 管理者と同じ範囲を読む)."""
     staff_user = await _make_user(db, email="cd-staff1@example.com", role="staff")
     office, _staff = await _seed_office_staff(db)
     await db.commit()
     res = await _get_detail(client, staff_user, office)
-    assert res.status_code == 403
+    assert res.status_code != 403, res.text

@@ -38,7 +38,7 @@ from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core.config import get_settings
-from app.core.deps import CurrentActiveUser, DbDep, require_role
+from app.core.deps import CurrentActiveUser, DbDep, can_view_all, require_role
 from app.models.course import Course
 from app.models.patient import Patient
 from app.models.patient_fixed_visit import PatientFixedVisit
@@ -621,11 +621,11 @@ async def list_visits(
         )
     )
     # Determine the effective staff filter:
-    #   - staff role: always force-narrow to the caller's own staff_id (ignore
-    #     any client-supplied value to prevent cross-staff peeking).
-    #   - admin/manager: honor the optional `staff_id` query for the mobile
-    #     "my visits" view; without it they continue to see everyone.
-    if user.role == "staff":
+    #   - 全員分を読めない人: always force-narrow to the caller's own staff_id
+    #     (ignore any client-supplied value to prevent cross-staff peeking).
+    #   - 全員分を読める人 (can_view_all・2026-12-20 から一般も): honor the optional
+    #     `staff_id` query for the mobile "my visits" view; without it they see everyone.
+    if not can_view_all(user):
         if user.staff_id is None:
             return []
         stmt = stmt.where(_staff_visibility_filter(user.staff_id))
@@ -851,28 +851,38 @@ async def get_visit(
 
     # capability (QR) だけで通ったか = 担当外の閲覧か。true なら projection を絞る。
     via_qr_capability = False
+    # 担当集合 (担当・同行・コース担当) に入っているか。admin は従来どおり関わる扱い。
+    # 全員分を読める一般 (can_view_all・2026-12-20) は担当外でも 404 にしないが、
+    # 「合わせる」の可否 (related) は担当集合か自分の打刻で決める (書き込みは広げない)。
+    assigned_or_linked = True
     if user.role == "staff":
-        if user.staff_id is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
-        # Visibility: primary/secondary/mentor staff OR a visit_staff_assignments row
-        assigned_staff_ids = {a["staff_id"] for a in assignments}
-        visible = user.staff_id in (
-            {visit.primary_staff_id, visit.secondary_staff_id, visit.mentor_staff_id}
-            | assigned_staff_ids
-        )
-        # 新人同行 (§6.4 C-1): 同行リンク (visit 直リンク OR course リンク) も可視に
-        # 含める (漏れると新人がカードをタップした瞬間 404)。
-        if not visible:
-            visible = await is_accompaniment_visit_for_staff(
-                db, visit_id=visit.id, course_id=visit.course_id, staff_id=user.staff_id
+        visible = False
+        if user.staff_id is not None:
+            # Visibility: primary/secondary/mentor staff OR a visit_staff_assignments row
+            assigned_staff_ids = {a["staff_id"] for a in assignments}
+            visible = user.staff_id in (
+                {visit.primary_staff_id, visit.secondary_staff_id, visit.mentor_staff_id}
+                | assigned_staff_ids
             )
-        # コース担当フォールバック (2026-09-16): 一覧 (_staff_visibility_filter) と
-        # 同じ規則。ここに足さないとカードには出るのにタップで 404 になる。
-        if not visible:
-            visible = user.staff_id in await _course_fallback_staff_ids(db, visit)
+            # 新人同行 (§6.4 C-1): 同行リンク (visit 直リンク OR course リンク) も可視に
+            # 含める (漏れると新人がカードをタップした瞬間 404)。
+            if not visible:
+                visible = await is_accompaniment_visit_for_staff(
+                    db, visit_id=visit.id, course_id=visit.course_id, staff_id=user.staff_id
+                )
+            # コース担当フォールバック (2026-09-16): 一覧 (_staff_visibility_filter) と
+            # 同じ規則。ここに足さないとカードには出るのにタップで 404 になる。
+            if not visible:
+                visible = user.staff_id in await _course_fallback_staff_ids(db, visit)
+        assigned_or_linked = visible
+        if not visible and can_view_all(user):
+            visible = True
+        if user.staff_id is None and not visible:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
         # QR capability (§4-2): 現地 QR を持っていれば担当外でも詳細を返す。
         # 解決失敗 (別患者 409 / 失効 410) は **GET に限り 404 へ丸める**: 元々
         # 見えない visit なので、エラーコードの差から存在を推測させない。
+        # 全員分を読める人は上で見えているので、ここを通らず絞り込みもしない。
         if not visible:
             try:
                 visible = via_qr_capability = await _qr_capability_allows(
@@ -887,8 +897,8 @@ async def get_visit(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     actuals = (await load_actuals(db, [visit.id])).get(visit.id)
     accompaniment_by_visit = await resolve_accompaniment_by_visit(db, [visit])
-    # QR capability だけで見えている担当外は、自分がこの訪問を打刻していれば合わせられる。
-    related = not via_qr_capability or (
+    # 担当集合の外 (QR capability・全員分の閲覧) は、自分がこの訪問を打刻していれば合わせられる。
+    related = (assigned_or_linked and not via_qr_capability) or (
         actuals is not None and user.staff_id in actuals.checkin_staff_ids
     )
     payload = _serialize_visit(
@@ -2114,7 +2124,10 @@ async def put_actual_time(
         audit_meta=_adjust_audit_meta(request, user),
     )
     await db.commit()
-    return await _checkin_response(db, visit_id, user, restricted=own_checkin_only)
+    # 全員分を読める人 (can_view_all) は GET と同じく絞らない。
+    return await _checkin_response(
+        db, visit_id, user, restricted=own_checkin_only and not can_view_all(user)
+    )
 
 
 @router.delete(
@@ -2146,4 +2159,7 @@ async def delete_actual_time(
         audit_meta=_adjust_audit_meta(request, user),
     )
     await db.commit()
-    return await _checkin_response(db, visit_id, user, restricted=own_checkin_only)
+    # 全員分を読める人 (can_view_all) は GET と同じく絞らない。
+    return await _checkin_response(
+        db, visit_id, user, restricted=own_checkin_only and not can_view_all(user)
+    )

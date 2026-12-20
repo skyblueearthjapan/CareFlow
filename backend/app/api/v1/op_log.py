@@ -15,7 +15,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from app.core.deps import DbDep, require_role
+from app.core.deps import DbDep, ViewAllUser, require_role
 from app.models.user import User
 from app.schemas.v2.op_log import OpLogStateResponse, UndoRedoRequest, UndoRedoResponse
 from app.services.op_log_service import OpLogConflictError, execute_redo, execute_undo, get_state
@@ -36,7 +36,7 @@ router = APIRouter()
 )
 async def get_op_log_state(
     db: DbDep,
-    current_user: Annotated[User, Depends(require_role("admin"))],
+    current_user: ViewAllUser,
     iso_year: Annotated[int, Query(ge=2000, le=2100)],
     iso_week: Annotated[int, Query(ge=1, le=53)],
 ) -> OpLogStateResponse:

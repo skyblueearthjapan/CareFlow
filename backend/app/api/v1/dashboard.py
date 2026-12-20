@@ -14,7 +14,7 @@ Implementation notes
 * The week aggregate is the ISO week containing today (Mon–Sun).
 * `cancelled` visits are excluded from every aggregate (today / week / trend)
   so they neither inflate visit totals nor drag down completion rates.
-* `/staff-performance` (スタッフ別の実績・管理者のみ) の集計は
+* `/staff-performance` (スタッフ別の実績・全員が読める) の集計は
   ``services/dashboard_staff_performance.py`` (設計
   ``docs/plans/dashboard-staff-performance-design-2026-09-30.md``)。
 """
@@ -29,7 +29,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import case, func, or_, select
 
-from app.core.deps import CurrentActiveUser, DbDep, require_role
+from app.core.deps import CurrentActiveUser, DbDep, ViewAllUser, can_view_all, require_role
 from app.models.cancel_candidate import STATUS_OPEN, CancelCandidate
 from app.models.user import User, normalize_user_role
 from app.models.visit import (
@@ -64,8 +64,10 @@ def _require_dashboard_role(role: str) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role")
 
 
-def _staff_scope(stmt, role: str, staff_id: UUID | None):
-    """Restrict a select() to the caller's own visits when role='staff'.
+def _staff_scope(stmt, user: User):
+    """Restrict a select() to the caller's own visits unless they can view all.
+
+    2026-12-20 PO: 一般も全員分を見る (``can_view_all``)。今は admin・staff とも素通り。
 
     A visit is "the caller's own" when the caller is in any of the three
     staff slots — primary, secondary (同行), or mentor — so a同行/mentor
@@ -75,8 +77,9 @@ def _staff_scope(stmt, role: str, staff_id: UUID | None):
     `staff_id`, so the caller can short-circuit to empty aggregates instead
     of issuing a query that would return everything.
     """
-    if role != "staff":
+    if can_view_all(user):
         return stmt
+    staff_id = user.staff_id
     if staff_id is None:
         return None
     return stmt.where(
@@ -149,7 +152,7 @@ async def get_kpi(db: DbDep, user: CurrentActiveUser) -> DashboardKpiResponse:
         Visit.status != VISIT_STATUS_CANCELLED,
     )
 
-    today_stmt = _staff_scope(today_stmt, user.role, user.staff_id)
+    today_stmt = _staff_scope(today_stmt, user)
     if today_stmt is None:
         return DashboardKpiResponse(
             today_visits=0,
@@ -180,7 +183,7 @@ async def get_kpi(db: DbDep, user: CurrentActiveUser) -> DashboardKpiResponse:
         Visit.visit_date <= week_end,
         Visit.status != VISIT_STATUS_CANCELLED,
     )
-    week_stmt = _staff_scope(week_stmt, user.role, user.staff_id)
+    week_stmt = _staff_scope(week_stmt, user)
     # _staff_scope cannot return None here because we returned early above.
     assert week_stmt is not None
     week_row = (await db.execute(week_stmt)).one()
@@ -232,7 +235,7 @@ async def get_trend(
         .order_by(Visit.visit_date.asc())
     )
 
-    scoped = _staff_scope(stmt, user.role, user.staff_id)
+    scoped = _staff_scope(stmt, user)
     if scoped is None:
         # Staff with no linked staff_id → empty (but well-formed) series.
         items = [
@@ -259,11 +262,11 @@ async def get_trend(
 @router.get(
     "/staff-performance",
     response_model=StaffPerformanceResponse,
-    summary="スタッフ別の訪問の実績 (管理者のみ)",
+    summary="スタッフ別の訪問の実績 (全員が読める)",
 )
 async def get_staff_performance(
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
     date_from: Annotated[date | None, Query(alias="from")] = None,
     date_to: Annotated[date | None, Query(alias="to")] = None,
     office_id: Annotated[UUID | None, Query()] = None,
@@ -345,11 +348,11 @@ def _month_or_current(month: str | None) -> str:
 
 @router.get(
     "/cancel-candidates",
-    summary="キャンセル見込みの一覧 (管理者のみ)",
+    summary="キャンセル見込みの一覧 (全員が読める)",
 )
 async def get_cancel_candidates(
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
     month: Annotated[str | None, Query(pattern=_MONTH_PATTERN)] = None,
     only_undecided: bool = False,
 ) -> dict:
@@ -399,11 +402,11 @@ async def put_cancel_candidate(
 
 @router.get(
     "/cancel-rates",
-    summary="職員ごとのキャンセル率 (管理者のみ)",
+    summary="職員ごとのキャンセル率 (全員が読める)",
 )
 async def get_cancel_rates(
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
     month: Annotated[str | None, Query(pattern=_MONTH_PATTERN)] = None,
 ) -> dict:
     """分母 = その月の元の予定のうち、その職員が 1 人目か 2 人目の訪問 (新人を除く).
@@ -416,12 +419,12 @@ async def get_cancel_rates(
 
 @router.get(
     "/cancel-rates/{staff_id}",
-    summary="職員 1 人のキャンセルの患者様ごとの内訳 (管理者のみ)",
+    summary="職員 1 人のキャンセルの患者様ごとの内訳 (全員が読める)",
 )
 async def get_cancel_rate_detail(
     staff_id: UUID,
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
     month: Annotated[str | None, Query(pattern=_MONTH_PATTERN)] = None,
 ) -> dict:
     out = await cancel_candidates.staff_cancel_detail(

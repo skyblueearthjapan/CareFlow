@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from app.core.deps import CurrentActiveUser, DbDep, require_role
+from app.core.deps import CurrentActiveUser, DbDep, ViewAllUser, can_view_all, require_role
 from app.core.leave import LEAVE_TYPES
 from app.models.staff import Staff, StaffWeeklyOverride
 from app.models.user import User, normalize_user_role
@@ -48,7 +48,7 @@ router = APIRouter()
 )
 async def list_week_overrides(
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
     iso_year: Annotated[int, Query(ge=2000, le=2100)],
     iso_week: Annotated[int, Query(ge=1, le=53)],
 ) -> list[WeekOverrideRead]:
@@ -56,8 +56,7 @@ async def list_week_overrides(
 
     weekly-space-design.md §4-2: コースを貼るスタッフのその日が休みかどうかを
     盤面表示 + ドロップ時警告に使う (警告のみ・ブロックしない)。
-    RBAC: admin のみ (他人の休みの横断一覧のため)。閲覧側 FE は canEdit の
-    ときだけ取得する。
+    RBAC: 全員分を読める人 (``can_view_all``・2026-12-20 から一般も)。
     """
     try:
         date.fromisocalendar(iso_year, iso_week, 1)
@@ -100,7 +99,7 @@ async def list_week_overrides(
 def _check_read_access(user: User, staff_id: UUID) -> None:
     if normalize_user_role(user.role) not in {"admin", "staff"}:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role")
-    if user.role == "staff" and user.staff_id != staff_id:
+    if not can_view_all(user) and user.staff_id != staff_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
 
 

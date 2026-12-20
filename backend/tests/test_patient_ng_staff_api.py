@@ -159,7 +159,8 @@ async def test_n1_upsert_list_update_delete(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_n2_staff_can_read_but_not_mutate(client, db) -> None:
+async def test_n2_staff_cannot_read_or_mutate(client, db) -> None:
+    """NG スタッフは管理者だけ (2026-12-20 PO: 一般は読むのも不可)."""
     admin = await _make_user(db, email="ng-rbac-admin@example.com", role="admin")
     staff_user = await _make_user(db, email="ng-rbac-staff@example.com", role="staff")
     patient = await _make_patient(db, code="NG-RBAC-P")
@@ -181,13 +182,12 @@ async def test_n2_staff_can_read_but_not_mutate(client, db) -> None:
     )
     assert res.status_code == 200, res.text
 
-    # staff は GET 可 (閲覧は全ロール開放)
+    # staff は GET も不可 (管理者だけ・2026-12-20)
     res = await client.get(
         f"/api/v1/patients/{patient.id}/ng-staff",
         headers=_bearer(staff_user),
     )
-    assert res.status_code == 200, res.text
-    assert len(res.json()) == 1
+    assert res.status_code == 403, res.text
 
     # staff は DELETE 不可
     res = await client.delete(
@@ -472,10 +472,9 @@ async def test_n8_reverse_lookup_ng_patients(client, db) -> None:
     assert res.status_code == 200, res.text
     assert {row["patient_id"] for row in res.json()} == {str(a_id), str(b_id)}
 
-    # --- 閲覧は全ロール (staff も 200) ---
+    # --- 閲覧は管理者だけ (2026-12-20・staff は 403) ---
     res = await client.get(f"/api/v1/staff/{target_id}/ng-patients", headers=staff_headers)
-    assert res.status_code == 200, res.text
-    assert len(res.json()) == 2
+    assert res.status_code == 403, res.text
 
     # --- 未知スタッフは 404 ---
     res = await client.get(f"/api/v1/staff/{uuid4()}/ng-patients", headers=admin_headers)

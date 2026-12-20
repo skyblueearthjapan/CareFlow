@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from app.core.deps import CurrentActiveUser, DbDep, require_role
+from app.core.deps import CurrentActiveUser, DbDep, can_view_all, require_role
 from app.models.patient_ng_staff import PatientNgStaff
 from app.models.staff import Staff
 from app.models.user import User, normalize_user_role
@@ -144,7 +144,7 @@ async def list_staff(
                 Staff.code.ilike(needle, escape="\\"),
             )
         )
-    if user.role == "staff":
+    if not can_view_all(user):
         # Staff can only see their own record.
         if user.staff_id is None:
             return []
@@ -168,7 +168,7 @@ async def get_staff(
     if normalize_user_role(user.role) not in {"admin", "staff"}:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role")
 
-    if user.role == "staff" and user.staff_id != staff_id:
+    if not can_view_all(user) and user.staff_id != staff_id:
         # Don't leak existence to non-owners.
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
 

@@ -11,11 +11,10 @@ import uuid
 from datetime import date
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import HTMLResponse
 
-from app.core.deps import DbDep, require_role
-from app.models.user import User
+from app.core.deps import DbDep, ViewAllUser
 from app.schemas.v2.feasibility import FeasibilityMarksRead, FeasibilityReportRead
 from app.services.scheduling.feasibility_alerts import MAX_MARK_DAYS, build_marks
 from app.services.scheduling.feasibility_check import build_feasibility_report, report_to_dict
@@ -26,13 +25,13 @@ router = APIRouter()
 
 @router.get(
     "/v2/feasibility-report",
-    summary="週の実現性チェック (移動/重なり/バッファ/同住所ルール) — read-only (admin)",
+    summary="週の実現性チェック (移動/重なり/バッファ/同住所ルール) — read-only (全員が読める)",
     response_model=FeasibilityReportRead,
     responses={200: {"content": {"text/html": {}}}},
 )
 async def get_feasibility_report(
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
     iso_year: Annotated[int, Query(ge=2020, le=2100)],
     iso_week: Annotated[int, Query(ge=1, le=53)],
     office_id: Annotated[uuid.UUID | None, Query()] = None,
@@ -58,12 +57,12 @@ async def get_feasibility_report(
 
 @router.get(
     "/v2/feasibility-marks",
-    summary="期間の実現性の印 (訪問 ID ごと・赤/黄と理由) と一覧 — read-only (admin)",
+    summary="期間の実現性の印 (訪問 ID ごと・赤/黄と理由) と一覧 — read-only (全員が読める)",
     response_model=FeasibilityMarksRead,
 )
 async def get_feasibility_marks(
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
     date_from: Annotated[date, Query()],
     date_to: Annotated[date, Query()],
     office_id: Annotated[uuid.UUID | None, Query()] = None,

@@ -6,7 +6,7 @@ Two URL groups share this router:
   * ``/shift-requests/{id}/status``       — review (admin/manager)
 
 RBAC:
-  * staff role can list/create only on their own ``staff_id``.
+  * staff role can list every ``staff_id`` (2026-12-20) but create only on their own.
   * admin/manager can list/read every staff and update status.
 """
 
@@ -19,7 +19,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 
-from app.core.deps import CurrentActiveUser, DbDep, require_role
+from app.core.deps import CurrentActiveUser, DbDep, can_view_all, require_role
 from app.models.shift_request import ShiftRequest
 from app.models.staff import Staff
 from app.models.user import User, normalize_user_role
@@ -36,7 +36,16 @@ router = APIRouter()
 status_router = APIRouter()
 
 
+def _check_read_access(user: User, staff_id: UUID) -> None:
+    """GET 用。全員分を読める人 (``can_view_all``) はほかの職員の分も読める。"""
+    if normalize_user_role(user.role) not in {"admin", "staff"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role")
+    if not can_view_all(user) and user.staff_id != staff_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+
 def _check_staff_access(user: User, staff_id: UUID) -> None:
+    """POST (申請) 用。一般は本人の分だけ (2026-12-20 も変えない)。"""
     if normalize_user_role(user.role) not in {"admin", "staff"}:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role")
     if user.role == "staff" and user.staff_id != staff_id:
@@ -62,7 +71,7 @@ async def list_shift_requests(
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[ShiftRequest]:
-    _check_staff_access(user, staff_id)
+    _check_read_access(user, staff_id)
     await _ensure_staff_exists(db, staff_id)
     stmt = (
         select(ShiftRequest)

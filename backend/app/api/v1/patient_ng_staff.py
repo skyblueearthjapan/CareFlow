@@ -73,12 +73,12 @@ async def _require_active_patient(db, patient_id: UUID) -> Patient:
 @router.get(
     "/{patient_id}/ng-staff",
     response_model=list[PatientNgStaffRead],
-    summary="NG スタッフ一覧 (閲覧は全ロール)",
+    summary="NG スタッフ一覧 (管理者だけ・2026-12-20)",
 )
 async def list_patient_ng_staff(
     patient_id: UUID,
     db: DbDep,
-    _actor: Annotated[User, Depends(require_role("admin", "staff"))],
+    _actor: Annotated[User, Depends(require_role("admin"))],
 ) -> list[PatientNgStaffRead]:
     """当該患者の NG スタッフを名前解決付きで返す.
 
@@ -208,12 +208,12 @@ async def delete_patient_ng_staff(
 @staff_router.get(
     "/{staff_id}/ng-patients",
     response_model=list[StaffNgPatientRead],
-    summary="このスタッフを NG 指定している患者一覧 (閲覧は全ロール)",
+    summary="このスタッフを NG 指定している患者一覧 (管理者だけ・2026-12-20)",
 )
 async def list_staff_ng_patients(
     staff_id: UUID,
     db: DbDep,
-    _actor: Annotated[User, Depends(require_role("admin", "staff"))],
+    _actor: Annotated[User, Depends(require_role("admin"))],
 ) -> list[StaffNgPatientRead]:
     """スタッフ詳細の閲覧サマリ用の逆引き.
 

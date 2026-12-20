@@ -158,9 +158,11 @@ async def test_list_confirmations_rbac_and_range(client, db) -> None:
     months = [r["month"] for r in res.json()]
     assert months == ["2026-09-01"]
 
-    # 他人の staff は 404
+    # 他人の staff も読める (2026-12-20 PO)。確定 (POST) は admin だけのまま
     res = await client.get(_url(staff.id), headers=_bearer(other))
-    assert res.status_code == 404, res.text
+    assert res.status_code == 200, res.text
+    res = await client.post(_url(staff.id), headers=_bearer(other), json={"month": "2026-11-01"})
+    assert res.status_code == 403, res.text
 
 
 # ---------------------------------------------------------------------------

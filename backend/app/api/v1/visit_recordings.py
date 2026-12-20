@@ -65,7 +65,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.visits import _staff_visibility_filter
 from app.core.config import get_settings
-from app.core.deps import CurrentActiveUser, DbDep, require_role
+from app.core.deps import CurrentActiveUser, DbDep, can_view_all, require_role
 from app.models.audit_log import AuditLog
 from app.models.office import Office
 from app.models.patient import Patient
@@ -330,10 +330,32 @@ async def _serialize_one(
     )
 
 
+async def _load_recording_for_read_or_404(
+    db: AsyncSession, recording_id: uuid.UUID, user: User
+) -> VisitRecording:
+    """GET 用。全員分を読める人 (``can_view_all``・2026-12-20 から一般も) は他人の録音も読める。
+
+    書き込み (PATCH など) は ``_load_recording_or_404`` (本人と admin だけ) を使う。
+    """
+    if can_view_all(user):
+        row = await db.scalar(
+            select(VisitRecording).where(
+                VisitRecording.id == recording_id,
+                VisitRecording.deleted_at.is_(None),
+            )
+        )
+        if row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="録音が見つかりません"
+            )
+        return row
+    return await _load_recording_or_404(db, recording_id, user)
+
+
 async def _load_recording_or_404(
     db: AsyncSession, recording_id: uuid.UUID, user: User
 ) -> VisitRecording:
-    """生きている行を可視性込みで引く (staff は自分の録音のみ・他は 404)。"""
+    """生きている行を書き込みの可視性込みで引く (staff は自分の録音のみ・他は 404)。"""
     row = await db.scalar(
         select(VisitRecording).where(
             VisitRecording.id == recording_id,
@@ -655,11 +677,11 @@ async def list_visit_recordings(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> dict[str, Any]:
     conditions = [VisitRecording.deleted_at.is_(None)]
-    if _is_admin(user):
+    if can_view_all(user):
         if staff_id is not None:
             conditions.append(VisitRecording.staff_id == staff_id)
     else:
-        # staff は指定に関わらず自分の録音だけ (staff_id は無視ではなく強制上書き)。
+        # 全員分を読めない staff は指定に関わらず自分の録音だけ (staff_id は無視ではなく強制上書き)。
         if user.staff_id is None:
             return {"items": [], "total": 0}
         conditions.append(VisitRecording.staff_id == user.staff_id)
@@ -773,7 +795,7 @@ async def get_visit_recording(
     db: DbDep,
     user: CurrentActiveUser,
 ) -> dict[str, Any]:
-    row = await _load_recording_or_404(db, recording_id, user)
+    row = await _load_recording_for_read_or_404(db, recording_id, user)
     return await _serialize_one(db, row)
 
 
@@ -831,7 +853,7 @@ async def get_visit_recording_audio(
     db: DbDep,
     user: CurrentActiveUser,
 ) -> FileResponse:
-    row = await _load_recording_or_404(db, recording_id, user)
+    row = await _load_recording_for_read_or_404(db, recording_id, user)
     if not row.audio_path or row.audio_deleted_at is not None:
         raise HTTPException(
             status_code=status.HTTP_410_GONE, detail="音声は保持期間を過ぎて削除されています"
@@ -874,8 +896,8 @@ async def get_visit_recording_report(
 ) -> HTMLResponse | VisitRecordingReportRead:
     """音声記録 1 件を A4 縦の訪問記録にして返す (read-only・設計 §11-3)。
 
-    可視性は詳細と同じ (``_load_recording_or_404`` = admin と録音した本人だけ。
-    他人の録音は 404 で存在ごと秘匿)。中身は要約と会話の全文そのものなので、
+    可視性は詳細と同じ (``_load_recording_for_read_or_404`` = 全員分を読める人。
+    読めない人には他人の録音は 404 で存在ごと秘匿)。中身は要約と会話の全文そのものなので、
     ``audit_logs`` に ``action='report_read'`` を 1 行残し (``audio_read`` と同型)、
     応答には ``Cache-Control: no-store`` を付ける。
 
@@ -884,7 +906,7 @@ async def get_visit_recording_report(
     1 応答に会話を 2 回載せない (一覧が全文を返さないのと同じ作法)。全文が要る
     画面は ``html`` を使うか、詳細 (``GET /visit-recordings/{id}``) を叩く。
     """
-    row = await _load_recording_or_404(db, recording_id, user)
+    row = await _load_recording_for_read_or_404(db, recording_id, user)
     payload = await _serialize_one(db, row)
     generated_at = datetime.now(UTC)
     html_doc = render_visit_record_html({**payload, "generated_at": generated_at})

@@ -19,7 +19,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 
-from app.core.deps import DbDep, require_role
+from app.core.deps import DbDep, can_view_all, require_role
 from app.models.user import User, normalize_user_role
 from app.schemas.visit_monitor import MonitorResponse, NearbyResponse
 from app.services.checkin.monitor import build_monitor, find_nearby_patients
@@ -39,12 +39,14 @@ async def get_monitor(
     office_id: Annotated[UUID | None, Query(description="拠点 ID (未指定なら全拠点)")] = None,
 ) -> MonitorResponse:
     """指定日の訪問モニター集計を返す (DB 書込なし)."""
-    # staff には、スタッフ名の無い調整者 (スタッフ未紐付けの管理者) の email を出さない。
+    # 読み取り (住所・位置のずれ・理由・調整した人の名前) は can_view_all、
+    # 合わせる枠 (書き込みの入口) は admin だけ。
     return await build_monitor(
         db,
         date,
         office_id=office_id,
         viewer_is_admin=normalize_user_role(user.role) == "admin",
+        viewer_can_view_all=can_view_all(user),
     )
 
 

@@ -144,7 +144,8 @@ async def test_kpi_admin_sees_all_visits(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_kpi_staff_sees_only_own_across_three_slots(client, db) -> None:
+async def test_kpi_staff_sees_all_visits(client, db) -> None:
+    """一般も全員分の訪問を数える (2026-12-20 PO: 管理者と同じ範囲)."""
     today = _today_jst()
     patient = await _make_patient(db, "DASH-B")
     me = await _make_staff(db, "本人")
@@ -180,7 +181,7 @@ async def test_kpi_staff_sees_only_own_across_three_slots(client, db) -> None:
         mentor_staff_id=me.id,
         status="completed",
     )
-    # Not mine
+    # Not mine — 2026-12-20 から一般にも数える
     await _add_visit(
         db,
         patient_id=patient.id,
@@ -195,15 +196,14 @@ async def test_kpi_staff_sees_only_own_across_three_slots(client, db) -> None:
 
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body["today_visits"] == 3
+    assert body["today_visits"] == 4
     assert body["today_completed"] == 1
-    # one of my visits has no primary_staff (I'm in secondary slot but the
-    # primary is `other`), so unassigned remains 0 here.
     assert body["today_unassigned"] == 0
 
 
 @pytest.mark.asyncio
-async def test_kpi_staff_without_staff_id_returns_zeros(client, db) -> None:
+async def test_kpi_staff_without_staff_id_sees_all(client, db) -> None:
+    """staff_id の無い一般も全員分を数える (2026-12-20 PO)."""
     today = _today_jst()
     patient = await _make_patient(db, "DASH-C")
     other = await _make_staff(db, "他人")
@@ -221,14 +221,8 @@ async def test_kpi_staff_without_staff_id_returns_zeros(client, db) -> None:
 
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body == {
-        "today_visits": 0,
-        "today_completed": 0,
-        "today_unassigned": 0,
-        "today_overlapping": 0,
-        "this_week_visits": 0,
-        "this_week_completion_rate": 0.0,
-    }
+    assert body["today_visits"] == 1
+    assert body["this_week_visits"] == 1
 
 
 @pytest.mark.asyncio
@@ -476,8 +470,8 @@ async def test_kpi_week_completion_excludes_cancelled(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_trend_staff_sees_only_own_across_three_slots(client, db) -> None:
-    """`/trend` must apply the same secondary/mentor staff scope as `/kpi`."""
+async def test_trend_staff_sees_all_visits(client, db) -> None:
+    """`/trend` も `/kpi` と同じく一般に全員分を返す (2026-12-20 PO)."""
     today = _today_jst()
     patient = await _make_patient(db, "DASH-T-MS")
     me = await _make_staff(db, "本人T")
@@ -513,7 +507,7 @@ async def test_trend_staff_sees_only_own_across_three_slots(client, db) -> None:
         primary_staff_id=other.id,
         mentor_staff_id=me.id,
     )
-    # Not mine — must not appear
+    # Not mine — 2026-12-20 から一般にも出る
     await _add_visit(
         db,
         patient_id=patient.id,
@@ -530,19 +524,18 @@ async def test_trend_staff_sees_only_own_across_three_slots(client, db) -> None:
     assert len(body["items"]) == 7
 
     by_date = {item["date"]: item for item in body["items"]}
-    assert by_date[today.isoformat()]["total"] == 1
+    assert by_date[today.isoformat()]["total"] == 2
     assert by_date[(today - timedelta(days=1)).isoformat()]["total"] == 1
     assert by_date[(today - timedelta(days=1)).isoformat()]["completed"] == 1
     assert by_date[(today - timedelta(days=2)).isoformat()]["total"] == 1
 
     grand_total = sum(item["total"] for item in body["items"])
-    assert grand_total == 3  # the `other`-only visit is excluded
+    assert grand_total == 4  # the `other`-only visit is included
 
 
 @pytest.mark.asyncio
-async def test_trend_staff_without_staff_id_returns_empty_series(client, db) -> None:
-    """Staff with no linked staff_id must get a well-formed zero-padded
-    series of length `days` instead of all visits / a 500."""
+async def test_trend_staff_without_staff_id_sees_all(client, db) -> None:
+    """staff_id の無い一般も全員分の系列を受け取る (2026-12-20 PO)."""
     today = _today_jst()
     patient = await _make_patient(db, "DASH-T-OR")
     other = await _make_staff(db, "他人TOR")
@@ -561,9 +554,8 @@ async def test_trend_staff_without_staff_id_returns_empty_series(client, db) -> 
     body = res.json()
     assert body["days"] == 5
     assert len(body["items"]) == 5
-    assert all(item["total"] == 0 for item in body["items"])
+    assert body["items"][-1]["total"] == 1
     assert all(item["completed"] == 0 for item in body["items"])
-    assert all(item["unassigned"] == 0 for item in body["items"])
     # Series ends on JST today.
     assert body["items"][-1]["date"] == today.isoformat()
 

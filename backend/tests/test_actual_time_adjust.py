@@ -1454,7 +1454,11 @@ async def test_load_actuals_shape(client, db) -> None:
 
 
 async def test_staff_who_only_checked_in_gets_the_restricted_response(client, db) -> None:
-    """M-1: 担当外で打刻しただけのスタッフには、QR capability の GET と同じ範囲だけを返す。"""
+    """M-1: 担当外で打刻しただけのスタッフの応答。
+
+    2026-12-20 から一般も全員分を読める (PO) ので、QR なしの GET も合わせた後の応答も
+    全量で返す (絞り込みは全員分を読めない人だけ)。合わせられるのは今までどおり。
+    """
     day = _yesterday()
     owner, owner_user = await _nurse(db, "看護 担当", "at-r1-owner@example.com")
     assigned = await _staff(db, "看護 割当")
@@ -1480,19 +1484,19 @@ async def test_staff_who_only_checked_in_gets_the_restricted_response(client, db
     await _checkin(db, visit, owner, "departure", _at(day, 13, 40), reason="担当が書いた理由")
 
     def assert_restricted(body: dict) -> None:
-        assert body["note"] is None
-        assert body["kaipoke_id"] is None
-        assert body["staff_assignments"] == []
-        assert body["accompaniment"] is None
-        assert body["accompaniments"] == []
-        assert body["latest_checkin"]["reason"] is None
-        # 訪問を遂行するのに要る情報と実績時刻は残る。
+        # 全員分を読めるので絞らない (名前は以前のまま・中身は全量)。
+        assert body["note"] == "申し送り: 鍵は植木鉢の下"
+        assert body["kaipoke_id"] == "KP-R1"
+        assert [a["staff_id"] for a in body["staff_assignments"]] == [str(assigned.id)]
+        assert [a["staff_name"] for a in body["accompaniments"]] == ["看護 同行"]
+        assert body["latest_checkin"]["reason"] == "担当が書いた理由"
         assert body["patient_name"] == "絞り込み 太郎"
         assert body["actual_adjust_allowed"] is True
 
-    # QR なしの GET では見えない (従来どおり)。
+    # QR なしの GET も全量で見える (2026-12-20)。合わせられる (自分が打刻した訪問)。
     res = await client.get(f"/api/v1/visits/{visit.id}", headers=_bearer(substitute_user))
-    assert res.status_code == 404
+    assert res.status_code == 200, res.text
+    assert_restricted(res.json())
 
     # 調整が無い状態の DELETE (何もしない・200) でも全項目は読めない。
     for kind in ("arrival", "departure"):
@@ -1777,7 +1781,7 @@ async def test_read_on_another_day_is_409(client, db) -> None:
 
 
 async def test_adjuster_without_a_staff_name_is_shown_as_admin_to_staff(client, db) -> None:
-    """L-11: スタッフ未紐付けの管理者が合わせた調整は、staff には「管理者」と出す。"""
+    """L-11 → 2026-12-20: 一般も管理者と同じ範囲を読むので、調整した人の名前も同じに出す。"""
     day = _yesterday()
     admin = await _user(db, "at-r14-admin@example.com", role="admin")
     _, user, visit = await _arrived_visit(db, "AT-R14")
@@ -1796,8 +1800,8 @@ async def test_adjuster_without_a_staff_name_is_shown_as_admin_to_staff(client, 
             monitor.json()["staff"][0]["visits"][0]["adjustments"][0]["by_name"],
         )
 
-    assert await by_names(user) == ("管理者", "管理者")
-    # admin への応答は今のまま (email)。
+    assert await by_names(user) == ("at-r14-admin@example.com", "at-r14-admin@example.com")
+    # admin への応答も同じ (email)。
     assert await by_names(admin) == ("at-r14-admin@example.com", "at-r14-admin@example.com")
     # スタッフが合わせた調整は、誰が見てもスタッフ名。
     assert (await _put(client, user, visit, "arrival", "12:58")).status_code == 200

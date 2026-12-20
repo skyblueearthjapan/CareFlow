@@ -186,8 +186,8 @@ async def test_overrides_week_lists_all_staff_for_week(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_overrides_week_staff_role_returns_403(client, db) -> None:
-    """他人の休みの横断一覧は admin のみ (weekly-space-design.md §4-2)."""
+async def test_overrides_week_staff_role_returns_200(client, db) -> None:
+    """他人の休みの横断一覧も一般が読める (2026-12-20 PO・書き込みは admin のまま)."""
     staff = await _make_staff(db)
     sr_user = await _make_user(db, "ov-staff-week@example.com", "staff", staff_id=staff.id)
     res = await client.get(
@@ -195,7 +195,7 @@ async def test_overrides_week_staff_role_returns_403(client, db) -> None:
         headers=_bearer(sr_user),
         params={"iso_year": 2026, "iso_week": 19},
     )
-    assert res.status_code == 403, res.text
+    assert res.status_code == 200, res.text
 
 
 @pytest.mark.asyncio

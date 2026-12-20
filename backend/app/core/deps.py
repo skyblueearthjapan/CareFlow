@@ -135,3 +135,28 @@ def require_role(*roles: str):
         return user
 
     return _checker
+
+
+def can_view_all(user: User) -> bool:
+    """このユーザーが全員分（管理者と同じ範囲）を読めるか。
+
+    PO 決定 2026-12-20: 一般 (staff) も管理者と同じ範囲を「読む」だけ許す。
+    書き込みは ``require_role("admin")`` などのまま変えない。将来、人ごとの旗に
+    するときはここだけを変える (docs/plans/staff-view-all-design-2026-12-20.md)。
+    """
+    from app.models.user import normalize_user_role
+
+    return normalize_user_role(user.role) in {"admin", "staff"}
+
+
+async def require_view_all(user: CurrentActiveUser) -> User:
+    """全員分を読む GET の関所。``can_view_all`` が偽なら 403。"""
+    if not can_view_all(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Insufficient role",
+        )
+    return user
+
+
+ViewAllUser = Annotated[User, Depends(require_view_all)]

@@ -145,12 +145,13 @@ async def test_events_post_staff_role_returns_403(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_events_get_other_staff_role_returns_404(client, db) -> None:
+async def test_events_get_other_staff_role_returns_200(client, db) -> None:
+    """一般も他人のイベントを読める (2026-12-20 PO・書き込みは admin のまま)."""
     s1 = await _make_staff(db, "本人")
     s2 = await _make_staff(db, "他人")
     sr_user = await _make_user(db, "ev-staff2@example.com", "staff", staff_id=s1.id)
     res = await client.get(f"/api/v1/staff/{s2.id}/events", headers=_bearer(sr_user))
-    assert res.status_code == 404, res.text
+    assert res.status_code == 200, res.text
 
 
 # ─────────────────────────────────────────────────────────────────────────

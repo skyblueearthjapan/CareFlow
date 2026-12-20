@@ -866,9 +866,10 @@ async def test_visibility_list_via_course_link(client, db) -> None:
     assert row["accompaniment"] is not None
     assert row["accompaniment"]["staff_id"] == str(trainee.id)
 
-    # 無関係スタッフには漏れない
+    # 無関係スタッフの「自分の訪問」(staff_id 付き) には出ない
     res2 = await client.get(
-        f"/api/v1/visits?week_start={wk}&week_end={wk}", headers=_bearer(other_user)
+        f"/api/v1/visits?week_start={wk}&week_end={wk}&staff_id={other.id}",
+        headers=_bearer(other_user),
     )
     assert res2.status_code == 200, res2.text
     assert str(v.id) not in {r["id"] for r in res2.json()}
@@ -876,7 +877,7 @@ async def test_visibility_list_via_course_link(client, db) -> None:
 
 @pytest.mark.asyncio
 async def test_visibility_get_by_id_via_visit_link(client, db) -> None:
-    """直リンク経由で GET /visits/{id} が 200・無関係スタッフは 404."""
+    """直リンク経由で GET /visits/{id} が 200・無関係スタッフも 200 (2026-12-20 から全員分を読む)."""
     trainee = await _make_staff(db, "新人U", is_trainee=True)
     mentor = await _make_staff(db, "先輩U")
     other = await _make_staff(db, "無関係U")
@@ -903,7 +904,8 @@ async def test_visibility_get_by_id_via_visit_link(client, db) -> None:
     assert ok.json()["accompaniment"]["staff_id"] == str(trainee.id)
 
     nf = await client.get(f"/api/v1/visits/{v.id}", headers=_bearer(other_user))
-    assert nf.status_code == 404, nf.text
+    assert nf.status_code == 200, nf.text
+    assert nf.json()["actual_adjust_allowed"] is False
 
 
 @pytest.mark.asyncio

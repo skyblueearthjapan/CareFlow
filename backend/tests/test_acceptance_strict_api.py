@@ -502,10 +502,11 @@ async def test_strict_api_admin_and_staff_rounding(client, db) -> None:
     ]
     wed = body["cells"][str(a.id)]["2026-10-21"]["real"]
     assert wed["why"] == "有給（らく助）"
+    # 一般にも理由を丸めずに返す (2026-12-20 PO: 管理者と同じ範囲を読む)。
     res = await client.get(url, headers=_bearer(staff_user))
     cells = res.json()["cells"][str(a.id)]
-    assert cells["2026-10-21"]["real"]["why"] == "休み"
-    assert cells["2026-10-22"]["real"]["why"] == "半休"
+    assert cells["2026-10-21"]["real"]["why"] == "有給（らく助）"
+    assert res.json() == body
     assert (
         await client.get(url.replace(str(office.id), str(uuid.uuid4())), headers=_bearer(admin))
     ).status_code == 404

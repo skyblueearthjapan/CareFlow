@@ -144,7 +144,8 @@ def _headers(user) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
-async def test_api_requires_admin(client: AsyncClient, db):
+async def test_api_staff_can_read(client: AsyncClient, db):
+    """一般も読める (2026-12-20 PO: 管理者と同じ範囲を読む)."""
     from app.models import User
 
     staff_user = User(
@@ -157,7 +158,7 @@ async def test_api_requires_admin(client: AsyncClient, db):
         "/api/v1/schedule/v2/feasibility-report?iso_year=2026&iso_week=36",
         headers=_headers(staff_user),
     )
-    assert res.status_code == 403
+    assert res.status_code == 200, res.text
 
 
 @pytest.mark.asyncio

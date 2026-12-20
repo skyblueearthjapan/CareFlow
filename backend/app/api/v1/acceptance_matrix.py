@@ -36,12 +36,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.deps import DbDep, require_role
+from app.core.deps import DbDep, can_view_all, require_role
 from app.models.acceptance_calendar import AcceptanceCalendar
 from app.models.acceptance_calendar_week import AcceptanceCalendarWeek
 from app.models.kaipoke_job import KaipokeJob
 from app.models.office import Office
-from app.models.user import User, normalize_user_role
+from app.models.user import User
 from app.schemas.v2.acceptance_matrix import (
     AcceptanceMatrixResponse,
     StandingOverrideUpsert,
@@ -98,7 +98,7 @@ async def get_strict_acceptance(
 ) -> dict[str, Any]:
     """担い手・見る週・休みの扱いは画面が集計する。DB に書かない。
 
-    職員の権限の応答では休みの理由を「休み」「半休」に丸める。
+    全員分を読めない人 (``can_view_all`` が偽) の応答では休みの理由を「休み」「半休」に丸める。
     """
     if plan_only and get_settings().is_production:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="plan_only は開発用です")
@@ -108,7 +108,8 @@ async def get_strict_acceptance(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="office not found"
         ) from exc
-    if normalize_user_role(user.role) != "admin":
+    # 2026-12-20 PO: 全員分を読める人 (一般も) には理由も丸めずに返す。
+    if not can_view_all(user):
         return round_for_staff(payload)
     return payload
 

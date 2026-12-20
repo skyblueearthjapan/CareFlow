@@ -36,7 +36,7 @@ from sqlalchemy import func, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.exc import IntegrityError
 
-from app.core.deps import DbDep, require_role
+from app.core.deps import DbDep, ViewAllUser, require_role
 from app.core.leave import FULL_DAY_OFF
 from app.models.course import Course
 from app.models.staff import Staff
@@ -96,7 +96,7 @@ def _to_read(course: Course) -> CourseRead:
 @router.get("", response_model=list[CourseRead], summary="List courses")
 async def list_courses(
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
     iso_year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
     iso_week: Annotated[int | None, Query(ge=1, le=53)] = None,
     weekday: Annotated[int | None, Query(ge=0, le=6)] = None,
@@ -278,7 +278,7 @@ async def assign_staff_to_courses(
 async def get_course(
     course_id: UUID,
     db: DbDep,
-    _user: Annotated[User, Depends(require_role("admin"))],
+    _user: ViewAllUser,
 ) -> CourseRead:
     course = await db.scalar(
         select(Course).where(Course.id == course_id, Course.deleted_at.is_(None))

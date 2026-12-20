@@ -95,7 +95,8 @@ async def test_waiting_counts_main_rows_once_and_skips_blank_task_names(db) -> N
 
 
 @pytest.mark.asyncio
-async def test_staff_role_sees_unmatched_count_only(client, db) -> None:
+async def test_staff_role_sees_same_unmatched_as_admin(client, db) -> None:
+    """一般にも名前まで丸めずに返す (2026-12-20 PO: 管理者と同じ範囲を読む)."""
     admin, staff_user = await _user(db, "admin"), await _user(db, "staff")
     office = await _office(db)
     await _staff(db, office, "職員A")
@@ -103,10 +104,10 @@ async def test_staff_role_sees_unmatched_count_only(client, db) -> None:
     await db.commit()
     url = f"/api/v1/acceptance-matrix/strict?office_id={office.id}"
     for_staff = (await client.get(url, headers=_bearer(staff_user))).json()["sources"]
-    assert for_staff["unmatched_staff_names"] == {}
-    assert for_staff["unmatched_staff_count"] == 1
     for_admin = (await client.get(url, headers=_bearer(admin))).json()["sources"]
+    assert for_staff == for_admin
     assert for_admin["unmatched_staff_names"] == {"知らない人": 1}
+    assert for_admin["unmatched_staff_count"] == 1
 
 
 @pytest.mark.asyncio

@@ -351,14 +351,18 @@ async def build_monitor(
     office_id: UUID | None = None,
     now: datetime | None = None,
     viewer_is_admin: bool = False,
+    viewer_can_view_all: bool | None = None,
 ) -> MonitorResponse:
     """指定日の訪問モニター集計を組み立てる (DB 読み取りのみ).
 
-    ``viewer_is_admin`` = 見ているユーザーが admin か。効くのは 2 か所: 調整した人の名前
-    (``adjustments[].by_name``) — スタッフ名の無い調整者は、admin には email / username、
-    それ以外には「管理者」と出す — と、休み・時間変更の理由 (``day_override.reason``) —
-    admin 以外には null (既定は出さない側)。患者の住所 (``patient_address``) と登録の
-    位置のずれ (``location_drift``) も admin だけ (2026-10-17)。
+    ``viewer_is_admin`` = 見ているユーザーが admin か。効くのは書き込みの入口の出し分け
+    (``adjust_allowed`` / ``manual_arrival_allowed``) だけ。
+
+    ``viewer_can_view_all`` = 全員分を読めるか (``can_view_all``・既定は ``viewer_is_admin``
+    と同じ)。効くのは読み取りの 4 か所: 調整した人の名前 (``adjustments[].by_name``) —
+    スタッフ名の無い調整者は、真なら email / username、偽なら「管理者」と出す — と、
+    休み・時間変更の理由 (``day_override.reason``)、患者の住所 (``patient_address``)、
+    登録の位置のずれ (``location_drift``)。偽なら null / 空 (2026-12-20 から一般も真)。
 
     代行 / 実績スタッフの合成規則 (設計 ``qr-open-checkin-design.md`` §6):
 
@@ -379,6 +383,8 @@ async def build_monitor(
     if now is None:
         now = datetime.now(UTC)
     now_jst = _as_jst(now)
+    if viewer_can_view_all is None:
+        viewer_can_view_all = viewer_is_admin
 
     thresholds = await load_thresholds(db)
 
@@ -409,7 +415,7 @@ async def build_monitor(
     # 全員を渡す (2 人目の同行者を代行と誤判定しないため)。
     accompaniment_by_visit = await resolve_accompaniment_by_visit(db, list(visits))
 
-    # 登録の位置のずれ (2026-10-17・管理者だけ)。その日の患者分を 1 回のクエリでまとめて
+    # 登録の位置のずれ (2026-10-17・全員分を読める人だけ)。その日の患者分を 1 回のクエリでまとめて
     # 計算する (訪問ごとに問い合わせない)。
     location_drifts = (
         await load_location_drifts(
@@ -423,7 +429,7 @@ async def build_monitor(
             now=now,
             match_m=thresholds["match_m"],
         )
-        if viewer_is_admin
+        if viewer_can_view_all
         else {}
     )
 
@@ -440,7 +446,7 @@ async def build_monitor(
     actuals_by_visit = await load_actuals(db, visit_ids)
     no_actuals = VisitActuals()
     adjuster_names = await load_adjuster_names(
-        db, actuals_by_visit.values(), for_admin=viewer_is_admin
+        db, actuals_by_visit.values(), for_admin=viewer_can_view_all
     )
 
     # 代行検出 (設計 §6): visit の担当集合 (assignments + 同行込み) を 1 クエリで
@@ -797,10 +803,10 @@ async def build_monitor(
             patient_lng=(
                 float(patient.lng) if patient is not None and patient.lng is not None else None
             ),
-            # 住所は管理者だけ (職員が見られる患者の一覧は自分の担当まで・レビュー 2026-10-17)。
+            # 住所は全員分を読める人だけ (2026-12-20 PO: 一般にも見せる)。
             patient_address=(
                 getattr(patient, "address", None)
-                if viewer_is_admin and patient is not None
+                if viewer_can_view_all and patient is not None
                 else None
             ),
             location_drift=location_drifts.get(v.patient_id),
@@ -968,9 +974,8 @@ async def build_monitor(
                     kind=override.override_type,
                     start_time=_fmt_time(override.start_time) if override.start_time else None,
                     end_time=_fmt_time(override.end_time) if override.end_time else None,
-                    # 休みの理由は admin だけに返す (他人の休みの一覧 overrides-week も
-                    # admin 専用。モニターは staff も見られる)。
-                    reason=override.reason if viewer_is_admin else None,
+                    # 休みの理由は全員分を読める人だけに返す (2026-12-20 から一般も)。
+                    reason=override.reason if viewer_can_view_all else None,
                 )
                 if override is not None
                 else None

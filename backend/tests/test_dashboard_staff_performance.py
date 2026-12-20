@@ -471,7 +471,8 @@ def test_week_ranges_are_monday_based() -> None:
 
 
 @pytest.mark.asyncio
-async def test_staff_role_is_forbidden(client, db) -> None:
+async def test_staff_role_can_read(client, db) -> None:
+    """一般も全員分の実績を読める (2026-12-20 PO)."""
     me = await _staff(db, "本人")
     user = User(email="perf-staff@example.com", password_hash=hash_password("x"), role="staff")
     user.staff_id = me.id
@@ -484,7 +485,7 @@ async def test_staff_role_is_forbidden(client, db) -> None:
         headers={"Authorization": f"Bearer {token}"},
         params={"from": MON.isoformat(), "to": MON.isoformat()},
     )
-    assert res.status_code == 403
+    assert res.status_code == 200, res.text
 
 
 @pytest.mark.asyncio

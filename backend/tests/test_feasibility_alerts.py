@@ -207,7 +207,8 @@ async def _seed_overlap(db, *, second_start: _time = _time(10, 20)):
 
 
 @pytest.mark.asyncio
-async def test_marks_api_requires_admin(client: AsyncClient, db):
+async def test_marks_api_staff_can_read(client: AsyncClient, db):
+    """一般も読める (2026-12-20 PO: 管理者と同じ範囲を読む)."""
     from app.models import User
 
     staff_user = User(
@@ -220,7 +221,7 @@ async def test_marks_api_requires_admin(client: AsyncClient, db):
         "/api/v1/schedule/v2/feasibility-marks?date_from=2026-09-01&date_to=2026-09-01",
         headers=_headers(staff_user),
     )
-    assert res.status_code == 403
+    assert res.status_code == 200, res.text
 
 
 @pytest.mark.asyncio
