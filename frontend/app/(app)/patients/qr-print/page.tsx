@@ -22,6 +22,7 @@
  *   - A4 1 枚: 1 名 1 シート。切らず・折らず、A4 のクリアファイルに入れてお渡しする。
  *   - A5 カード: 今までどおり (A4 に 2 面・切ってパウチ)。既定。
  * 最後に選んだ用紙は localStorage に覚える。URL の ?paper=a4|a5 があればそれを優先する。
+ * 覚えた値は描いた後 (useEffect) に読む。最初の描画はサーバーと同じ A5 (または ?paper) にそろえる。
  */
 
 import { Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -52,17 +53,14 @@ function isPaper(v: unknown): v is Paper {
   return v === 'a4' || v === 'a5';
 }
 
-/** 開いたときの用紙: URL の ?paper → 覚えた値 → A5 の順。読めない・不正な値は A5。 */
-function initialPaper(urlPaper: string | null | undefined): Paper {
-  if (isPaper(urlPaper)) return urlPaper;
+/** 覚えた用紙を読む。読めない・不正な値は null。 */
+function storedPaper(): Paper | null {
   try {
-    const stored =
-      typeof window !== 'undefined' ? window.localStorage.getItem(PAPER_STORAGE_KEY) : null;
-    if (isPaper(stored)) return stored;
+    const stored = window.localStorage.getItem(PAPER_STORAGE_KEY);
+    return isPaper(stored) ? stored : null;
   } catch {
-    // 読めないときは A5 のまま
+    return null;
   }
-  return 'a5';
 }
 
 /**
@@ -113,6 +111,14 @@ function hasContact(profile: BusinessProfile | undefined): boolean {
   );
 }
 
+/**
+ * A4 の下端にお問い合わせ先の枠を出すか。TEL・対応時間・対応日のどれかがあるときだけ。
+ * 事業所名だけでは出さない (A4 は上の見出しに事業所名が出るため)。A5 は hasContact のまま。
+ */
+function hasA4Contact(profile: BusinessProfile | undefined): boolean {
+  return Boolean(profile && (profile.contact_tel || profile.contact_hours || profile.contact_days));
+}
+
 /** QR に符号化する URL を組む (`${origin}/q/${token}`)。 */
 function qrUrl(token: string): string {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -157,7 +163,15 @@ function QrPrintPageInner() {
     : 'active';
 
   const [mode, setMode] = useState<Mode>(initialMode);
-  const [paper, setPaper] = useState<Paper>(() => initialPaper(searchParams?.get('paper')));
+  // 用紙: URL の ?paper → 覚えた値 → A5 の順。最初の描画はサーバーとそろえるため
+  // ?paper か A5 にし、覚えた値は描いた後に読む。
+  const urlPaper = searchParams?.get('paper');
+  const [paper, setPaper] = useState<Paper>(isPaper(urlPaper) ? urlPaper : 'a5');
+  useEffect(() => {
+    if (isPaper(urlPaper)) return;
+    const stored = storedPaper();
+    if (stored) setPaper(stored);
+  }, [urlPaper]);
   const choosePaper = (next: Paper) => {
     setPaper(next);
     try {
@@ -351,7 +365,7 @@ function QrPrintPageInner() {
               data-testid="qrprint-paper-a4"
               onClick={() => choosePaper('a4')}
             >
-              A4 1 枚<small>（クリアファイルに入れて渡す）</small>
+              A4 1 枚<small>（クリアファイル用）</small>
             </button>
             <button
               type="button"
@@ -360,7 +374,7 @@ function QrPrintPageInner() {
               data-testid="qrprint-paper-a5"
               onClick={() => choosePaper('a5')}
             >
-              A5 カード<small>（A4 を切ってパウチ）</small>
+              A5 カード<small>（切ってパウチ）</small>
             </button>
           </div>
           <span className="qrprint-sep" />
@@ -704,7 +718,7 @@ function QrCard({ patient, issued, profile, showCheckbox, onToggle }: QrCardProp
  */
 function QrA4Sheet({ patient, issued, profile, showCheckbox, onToggle }: QrCardProps) {
   const { data: qr, isLoading, isError } = usePatientQr(patient.id);
-  const showContact = profile && hasContact(profile);
+  const showContact = profile && hasA4Contact(profile);
   const showContactRight =
     profile && (profile.contact_hours || profile.contact_days || profile.station_name);
 
@@ -779,7 +793,10 @@ function QrA4Sheet({ patient, issued, profile, showCheckbox, onToggle }: QrCardP
           <ul>
             <li>このクリアファイルのまま、訪問のときに出しやすい場所に置いてください。</li>
             <li>
-              汚れたり、なくしたりして読めないときは、下のお問い合わせ先へご連絡ください。新しいものをお渡しします。
+              {/* 下の枠が無いときは指す先が無いので「事業所へ」と言う。 */}
+              {showContact
+                ? '汚れたり、なくしたりして読めないときは、下のお問い合わせ先へご連絡ください。新しいものをお渡しします。'
+                : '汚れたり、なくしたりして読めないときは、事業所へご連絡ください。新しいものをお渡しします。'}
             </li>
             <li>この QR コードに、お名前や住所などの個人情報は入っていません。</li>
           </ul>

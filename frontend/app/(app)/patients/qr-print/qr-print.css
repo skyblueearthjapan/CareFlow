@@ -395,7 +395,12 @@
   white-space: nowrap;
 }
 
-/* ---- A4 1 枚 (クリアファイル用・1 名 1 シート) ---- */
+/* ---- A4 1 枚 (クリアファイル用・1 名 1 シート) ----
+ * 縦の高さの内訳 (およそ・印刷時のシートは 296.5mm):
+ *   上下の余白 28 (16+12) / 見出し (ロゴは高さ 16 まで) 21 / 見出し文 15 / お名前 16 /
+ *   コード 5 / QR (間 7 + 枠 90) 97 / 案内 2 行 18 / お願い 36 / お問い合わせ先 34 /
+ *   最下行 8  → 計 約 278mm・余裕 約 18mm。段を足すときはこの余裕の中に収める。
+ */
 .qrprint-a4 {
   flex: 1 1 auto;
   min-height: 0;
@@ -412,9 +417,12 @@
   padding-bottom: 5mm;
   border-bottom: 2px solid var(--qrp-brand);
 }
+/* 縦長・正方形のロゴでも見出しが伸びて下が切れないよう、高さにも上限を付ける。 */
 .qrprint-a4-logo {
-  width: 52mm;
+  width: auto;
   height: auto;
+  max-width: 52mm;
+  max-height: 16mm;
   display: block;
 }
 .qrprint-a4-station {

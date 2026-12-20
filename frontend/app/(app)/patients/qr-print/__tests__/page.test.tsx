@@ -8,7 +8,8 @@
  * C. カードに お問い合わせ先 + ロゴが出る / 「訪問介護」表記が無い
  * P. カードに拠点名を載せない (PO 判断)
  * D. 一括で全解除すると「🖨 印刷」が disabled
- * A. 用紙 A4 1 枚 (クリアファイル用・2026-12-20) と A5 の切り替え・覚えた用紙の復元
+ * A. 用紙 A4 1 枚 (クリアファイル用・2026-12-20) と A5 の切り替え・覚えた用紙の復元・
+ *    A4 のお問い合わせ先の出し分け
  */
 import * as React from 'react';
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
@@ -422,6 +423,10 @@ describe('QrPrintPage — Phase 5-1', () => {
 
       await screen.findByTestId('qrprint-card');
       expect(screen.getByTestId('qrprint-paper-a5')).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByTestId('qrprint-paper-a4')).toHaveTextContent(
+        'A4 1 枚（クリアファイル用）',
+      );
+      expect(screen.getByTestId('qrprint-paper-a5')).toHaveTextContent('A5 カード（切ってパウチ）');
       expect(screen.getByTestId('qrprint-sheet')).toHaveAttribute('data-paper', 'a5');
       expect(screen.queryByTestId('qrprint-a4')).toBeNull();
 
@@ -454,7 +459,7 @@ describe('QrPrintPage — Phase 5-1', () => {
       expect(screen.getByTestId('qrprint-hint')).toHaveTextContent('パウチ');
     });
 
-    it('A2. 一括で 3 名選ぶと A4 は 3 シート・A5 は 2 シート', async () => {
+    it('A2. 一括で 3 名選ぶと A4 は 3 シート・A5 は 2 シート (QR は選んだ人の分だけ取る)', async () => {
       setupCommon({ mode: 'bulk', patients: three() });
       render(<QrPrintPage />);
 
@@ -479,6 +484,16 @@ describe('QrPrintPage — Phase 5-1', () => {
       });
       expect(screen.getAllByTestId('qrprint-selrow')).toHaveLength(1);
       expect(screen.getByText('表示 3名 / 印刷 2名（A4 2枚）')).toBeInTheDocument();
+
+      // 外した後の描画では、QR は選んだ 2 名の分だけ取りに行く (外した人は呼ばない)。
+      (usePatientQr as Mock).mockClear();
+      fireEvent.click(screen.getByTestId('qrprint-paper-a5'));
+      fireEvent.click(screen.getByTestId('qrprint-paper-a4'));
+      await waitFor(() => {
+        expect(screen.getAllByTestId('qrprint-a4')).toHaveLength(2);
+      });
+      const qrIds = new Set((usePatientQr as Mock).mock.calls.map((c) => c[0]));
+      expect(qrIds).toEqual(new Set(['p1', 'p3']));
 
       // 全解除で印刷できない (A5 と同じ)。
       fireEvent.click(screen.getByRole('button', { name: '全解除' }));
@@ -576,6 +591,38 @@ describe('QrPrintPage — Phase 5-1', () => {
       expect(screen.queryByTestId('qrprint-a4-contact')).toBeNull();
       expect(a4.textContent).not.toContain('TEL');
       expect(screen.getByTestId('qrprint-profile-empty')).toBeInTheDocument();
+      // 下の枠が無いので「下のお問い合わせ先」とは書かず、事業所へ連絡と書く。
+      expect(a4.textContent).not.toContain('下のお問い合わせ先');
+      expect(a4).toHaveTextContent('読めないときは、事業所へご連絡ください。');
+    });
+
+    it('A9. A4: 事業所名だけならお問い合わせ先の枠は出さない (事業所名は上の見出しに出る)', async () => {
+      window.localStorage.setItem('qrprint-paper', 'a4');
+      setupCommon({
+        mode: 'single',
+        patientId: 'patient-0001',
+        profile: {
+          station_name: '訪問看護ステーション よりより',
+          contact_tel: null,
+          contact_hours: null,
+          contact_days: null,
+          logo_url: null,
+        },
+      });
+      render(<QrPrintPage />);
+      const a4 = await screen.findByTestId('qrprint-a4');
+      expect(screen.queryByTestId('qrprint-a4-contact')).toBeNull();
+      expect(screen.getAllByText('訪問看護ステーション よりより')).toHaveLength(1);
+      expect(a4.textContent).not.toContain('下のお問い合わせ先');
+      expect(a4).toHaveTextContent('読めないときは、事業所へご連絡ください。');
+    });
+
+    it('A10. A4: お問い合わせ先の枠があるときは「下のお問い合わせ先」と書く', async () => {
+      window.localStorage.setItem('qrprint-paper', 'a4');
+      setupCommon({ mode: 'single', patientId: 'patient-0001' });
+      render(<QrPrintPage />);
+      const a4 = await screen.findByTestId('qrprint-a4');
+      expect(a4).toHaveTextContent('下のお問い合わせ先へご連絡ください。');
     });
   });
 });
