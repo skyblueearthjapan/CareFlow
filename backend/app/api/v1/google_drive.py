@@ -131,7 +131,10 @@ async def get_status(db: DbDep, actor: ViewAllUser) -> GoogleDriveStatusRead:
     folder_name: str | None = None
     folder_missing = False
     account: DriveAccount | None = None
-    if row is not None and row.status == "connected" and is_configured():
+    is_admin = normalize_user_role(actor.role) == "admin"
+    # 一般は保存済みの状態だけを返し、Google へは問い合わせない。問い合わせると
+    # トークン切れのときに「接続し直し」への書き換えと通知が起きるため (2026-12-20)。
+    if is_admin and row is not None and row.status == "connected" and is_configured():
         try:
             token, _expires, _row = await get_access_token(db)
             account = await get_account(token)
@@ -152,7 +155,7 @@ async def get_status(db: DbDep, actor: ViewAllUser) -> GoogleDriveStatusRead:
     if account is not None:
         result.account_email = account.email
         result.account_name = account.name
-    if normalize_user_role(actor.role) != "admin":
+    if not is_admin:
         # 一般も状態は読める (2026-12-20 PO) が、つないだ人とアカウント・失敗の中身は
         # 管理者だけに出す (接続の操作も管理者だけ)。
         result.account_email = None

@@ -477,6 +477,31 @@ async def test_status_hides_account_and_error_from_staff(client, db, configured,
     assert body["connected_by_name"] is None
 
 
+@pytest.mark.asyncio
+async def test_status_for_staff_does_not_call_google(client, db, configured, google) -> None:
+    """一般の status は Google へ問い合わせない。トークン切れでも書き換え・通知をしない (2026-12-20)。"""
+    admin = await _make_user(db, "gd-admin-nc@example.com", "admin")
+    staff = await _make_user(db, "gd-staff-nc@example.com", "staff")
+    admin_id = admin.id
+    await _connect_row(db, admin, folder_id="fold_A")
+    google.on(
+        "POST",
+        "https://oauth2.googleapis.com/token",
+        lambda r: httpx.Response(400, json={"error": "invalid_grant"}),
+    )
+    res = await client.get("/api/v1/google-drive/status", headers=_bearer(staff))
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["status"] == "connected"
+    assert body["folder_id"] == "fold_A"
+    assert body["folder_name"] is None
+    db.expire_all()
+    row = await load_connection(db)
+    assert row is not None and row.status == "connected"
+    notes = (await db.scalars(select(Notification).where(Notification.user_id == admin_id))).all()
+    assert not any(n.type == NOTIFY_GOOGLE_DRIVE_RECONNECT for n in notes)
+
+
 # ── フォルダ・Picker・切断 ──────────────────────────────────────────
 
 
