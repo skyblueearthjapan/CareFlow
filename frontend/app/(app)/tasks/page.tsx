@@ -89,6 +89,8 @@ export default function TasksPage() {
 
   const today = todayJst();
   const doneFrom = addDays(today, -DONE_LOOKBACK_DAYS);
+  // 付けた日に訪問で持っていくことはまずないので、付けるときの日付の既定は翌日 (JST)。
+  const addDefaultDate = addDays(today, 1);
   const [statusFilter, setStatusFilter] = useState<TaskListStatus>('open');
   const [staffId, setStaffId] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -366,7 +368,7 @@ export default function TasksPage() {
         </>
       )}
 
-      <AddTaskDialog open={addOpen} onOpenChange={setAddOpen} defaultDate={today} />
+      <AddTaskDialog open={addOpen} onOpenChange={setAddOpen} defaultDate={addDefaultDate} />
     </section>
   );
 }

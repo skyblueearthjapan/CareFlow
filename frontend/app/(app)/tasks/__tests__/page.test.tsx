@@ -21,7 +21,13 @@ vi.mock('@/lib/queries/tasks', () => ({
   useCancelTask: () => ({ mutate: vi.fn(), isPending: false }),
   useSetTaskDue: () => ({ mutate: setDueMutate, isPending: false }),
 }));
-vi.mock('@/components/tasks/AddTaskDialog', () => ({ AddTaskDialog: () => null }));
+const addTaskDialogProps = vi.fn();
+vi.mock('@/components/tasks/AddTaskDialog', () => ({
+  AddTaskDialog: (p: { defaultDate: string }) => {
+    addTaskDialogProps(p);
+    return null;
+  },
+}));
 vi.mock('@/components/tasks/RecurringTasksPanel', () => ({ RecurringTasksPanel: () => null }));
 vi.mock('@/components/tasks/TaskItemTypesSettings', () => ({ TaskItemTypesSettings: () => null }));
 vi.mock('@/components/brand/Rakusuke', () => ({
@@ -321,5 +327,44 @@ describe('TasksPage の探す欄', () => {
       .filter((b) => b.hasAttribute('aria-pressed'));
     expect(chips).toHaveLength(6);
     chips.forEach(tall);
+  });
+});
+
+describe('TasksPage のやることを付ける日付の既定', () => {
+  beforeEach(() => {
+    addTaskDialogProps.mockReset();
+    useTasksMock.mockImplementation(() => ({ data: [], isLoading: false, isError: false }));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function lastDefaultDate(): string {
+    const calls = addTaskDialogProps.mock.calls;
+    return (calls[calls.length - 1]?.[0] as { defaultDate: string }).defaultDate;
+  }
+
+  it('既定は翌日 (JST)', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // JST 2026-11-04 09:00
+    vi.setSystemTime(new Date('2026-11-04T00:00:00Z'));
+    render(<TasksPage />);
+    expect(lastDefaultDate()).toBe('2026-11-05');
+  });
+
+  it('UTC 15:00 以降 (JST では翌日) でも JST の翌日', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // UTC 2026-11-04 15:30 = JST 2026-11-05 00:30
+    vi.setSystemTime(new Date('2026-11-04T15:30:00Z'));
+    render(<TasksPage />);
+    expect(lastDefaultDate()).toBe('2026-11-06');
+  });
+
+  it('JST の 23:59 は UTC と同じ日付でも翌日、月末・年末をまたぐ', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // UTC 2026-12-31 14:59 = JST 2026-12-31 23:59
+    vi.setSystemTime(new Date('2026-12-31T14:59:00Z'));
+    render(<TasksPage />);
+    expect(lastDefaultDate()).toBe('2027-01-01');
   });
 });
