@@ -86,6 +86,10 @@ describe('decideRoute', () => {
     expect(decideRoute({ pathname: '/sms-notices', session: adminSession })).toEqual({
       kind: 'next',
     });
+    // 似た名前の別ページは巻き込まない。
+    expect(decideRoute({ pathname: '/sms-noticesx', session: staffSession })).toEqual({
+      kind: 'next',
+    });
   });
 
   it('lets admin access /admin/users', () => {

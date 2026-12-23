@@ -451,6 +451,16 @@ describe('TasksPage の一般 (見るだけ)', () => {
     expect(screen.getByTestId('recurring-mock')).toHaveTextContent('変えられる');
   });
 
+  it('管理者で開いていた期日の欄は、一般に変わると閉じる', () => {
+    const { rerender } = render(<TasksPage />);
+    fireEvent.click(screen.getByTestId('tasks-due-d'));
+    expect(screen.getByTestId('tasks-due-edit-d')).toBeInTheDocument();
+    role = 'staff';
+    rerender(<TasksPage />);
+    expect(screen.queryByTestId('tasks-due-edit-d')).toBeNull();
+    expect(within(screen.getByTestId('tasks-table')).queryAllByRole('button')).toHaveLength(0);
+  });
+
   it('権限の分からない人はダッシュボードへ戻し、読みに行かない', () => {
     role = 'other';
     render(<TasksPage />);

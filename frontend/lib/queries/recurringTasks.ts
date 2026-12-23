@@ -1,5 +1,5 @@
 /**
- * TanStack Query hooks for 毎月のやること (繰り返しの設定・管理者だけ).
+ * TanStack Query hooks for 毎月のやること (繰り返しの設定・一覧と試し表示は一般も読める).
  *
  *   GET   /api/v1/recurring-task-rules
  *   GET   /api/v1/recurring-task-rules/candidates?categories=...

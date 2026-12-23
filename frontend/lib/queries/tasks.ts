@@ -62,10 +62,12 @@ export interface TasksParams {
 
 export const tasksKeys = {
   all: ['tasks'] as const,
-  list: (p: TasksParams = {}) =>
+  // 応答は見る人で変わる (付けた人の名前・戻せるか) ので、読んだ人の id も入れる。
+  list: (p: TasksParams = {}, userId: string | null = null) =>
     [
       'tasks',
       'list',
+      userId,
       p.status ?? 'open',
       p.staffId ?? null,
       p.patientId ?? null,
@@ -75,8 +77,9 @@ export const tasksKeys = {
     ] as const,
   counts: (date: string, staffId: string | null = null) =>
     ['tasks', 'counts', date, staffId] as const,
-  visit: (visitId: string) => ['tasks', 'visit', visitId] as const,
-  held: () => ['tasks', 'held'] as const,
+  visit: (visitId: string, userId: string | null = null) =>
+    ['tasks', 'visit', userId, visitId] as const,
+  held: (userId: string | null = null) => ['tasks', 'held', userId] as const,
   itemTypes: (includeInactive: boolean) => ['task-item-types', includeInactive] as const,
 };
 
@@ -85,6 +88,7 @@ function useAuthTokens() {
   return {
     accessToken: session?.accessToken ?? null,
     refreshToken: session?.refreshToken ?? null,
+    userId: session?.user?.id ?? null,
     isAuthenticated: status === 'authenticated',
   };
 }
@@ -93,12 +97,12 @@ function useAuthTokens() {
 // 読み出し
 // ---------------------------------------------------------------------------
 
-/** 管理者の一覧 (やることのページ)。 */
+/** 全員分の一覧 (やることのページ・一般は見るだけ)。 */
 export function useTasks(
   params: TasksParams = {},
   options: { enabled?: boolean; refetchInterval?: number | false } = {},
 ) {
-  const { accessToken, refreshToken, isAuthenticated } = useAuthTokens();
+  const { accessToken, refreshToken, userId, isAuthenticated } = useAuthTokens();
   const search = new URLSearchParams();
   search.set('status', params.status ?? 'open');
   if (params.staffId) search.set('staff_id', params.staffId);
@@ -108,7 +112,7 @@ export function useTasks(
   if (params.doneFrom) search.set('done_from', params.doneFrom);
 
   return useQuery<PatientTaskRead[]>({
-    queryKey: tasksKeys.list(params),
+    queryKey: tasksKeys.list(params, userId),
     queryFn: () =>
       fetcher<PatientTaskRead[]>(`${TASKS}?${search.toString()}`, { accessToken, refreshToken }),
     enabled: isAuthenticated && (options.enabled ?? true),
@@ -147,9 +151,9 @@ export function useVisitTasks(
   visitId: string | null | undefined,
   options: { enabled?: boolean } = {},
 ) {
-  const { accessToken, refreshToken, isAuthenticated } = useAuthTokens();
+  const { accessToken, refreshToken, userId, isAuthenticated } = useAuthTokens();
   return useQuery<PatientTaskRead[]>({
-    queryKey: tasksKeys.visit(visitId ?? ''),
+    queryKey: tasksKeys.visit(visitId ?? '', userId),
     queryFn: () =>
       fetcher<PatientTaskRead[]>(`/api/v1/visits/${visitId}/tasks`, {
         accessToken,
@@ -165,9 +169,9 @@ export function useVisitTasks(
  * 完了などの変更で一緒に読み直す。
  */
 export function useHeldTasks(options: { enabled?: boolean } = {}) {
-  const { accessToken, refreshToken, isAuthenticated } = useAuthTokens();
+  const { accessToken, refreshToken, userId, isAuthenticated } = useAuthTokens();
   return useQuery<PatientTaskRead[]>({
-    queryKey: tasksKeys.held(),
+    queryKey: tasksKeys.held(userId),
     queryFn: () => fetcher<PatientTaskRead[]>(`${TASKS}/held`, { accessToken, refreshToken }),
     enabled: isAuthenticated && (options.enabled ?? true),
   });

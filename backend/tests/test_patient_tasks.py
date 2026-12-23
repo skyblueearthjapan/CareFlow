@@ -500,6 +500,57 @@ async def test_staff_complete_and_reopen_own_only(client, db) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("username", [None, "office-login"])
+async def test_staff_never_sees_admin_account_ids(client, db, username) -> None:
+    """職員への応答は、名前の無い管理者を「管理者」と出す (メール・ログイン名を出さない)."""
+    admin = await _user(db, "adm", "admin")
+    admin.username = username
+    await db.commit()
+    shown_to_admin = username or admin.email
+    a = await _staff(db, "佐藤")
+    ua = await _user(db, "ua", "staff", staff_id=a.id)
+    p = await _patient(db, "P1")
+    v = await _visit(db, p, T, primary=a)
+    # 前の訪問で済まなかった「預かる」項目 → 佐藤が預かる。
+    p2 = await _patient(db, "P2")
+    await _visit(db, p2, T - timedelta(days=2), primary=a)
+    res = await client.post(
+        "/api/v1/task-item-types",
+        json={"name": "預かる項目", "hold_by_first_visitor": True},
+        headers=_h(admin),
+    )
+    hold_item = res.json()["id"]
+    await _create(client, admin, p2, T - timedelta(days=3), item_ids=[hold_item])
+    t1 = (await _create(client, admin, p, T, memo="一つめ"))["tasks"][0]["id"]
+    t2 = (await _create(client, admin, p, T, memo="二つめ"))["tasks"][0]["id"]
+    res = await client.post(
+        f"/api/v1/tasks/{t1}/complete", json={"visit_id": str(v.id)}, headers=_h(admin)
+    )
+    assert res.json()["done_by_name"] == shown_to_admin
+
+    def check(res, count: int) -> list[dict]:
+        assert res.status_code == 200, res.text
+        assert admin.email not in res.text
+        assert username is None or username not in res.text
+        body = res.json()
+        rows = body if isinstance(body, list) else [body]
+        assert len(rows) == count
+        assert {r["created_by_name"] for r in rows} == {"管理者"}
+        return rows
+
+    h = _h(ua)
+    rows = check(await client.get(f"/api/v1/visits/{v.id}/tasks", headers=h), 2)
+    assert {r["id"]: r["done_by_name"] for r in rows} == {t1: "管理者", t2: None}
+    check(await client.get("/api/v1/tasks?status=all", headers=h), 3)
+    check(await client.get("/api/v1/tasks/held", headers=h), 1)
+    done = await client.post(
+        f"/api/v1/tasks/{t2}/complete", json={"visit_id": str(v.id)}, headers=h
+    )
+    assert check(done, 1)[0]["done_by_name"] == "佐藤"
+    check(await client.post(f"/api/v1/tasks/{t2}/reopen", headers=h), 1)
+
+
+@pytest.mark.asyncio
 async def test_accompanying_staff_can_complete(client, db) -> None:
     admin = await _user(db, "adm", "admin")
     a = await _staff(db, "佐藤")

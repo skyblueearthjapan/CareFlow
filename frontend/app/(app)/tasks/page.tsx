@@ -79,11 +79,16 @@ const STATUS_FILTERS: { key: TaskListStatus; label: string }[] = [
   { key: 'all', label: 'すべて' },
 ];
 
+/** 権限が変わったら (別タブでログインし直したときなど)、開いていた編集欄や窓を作り直して閉じる。 */
 export default function TasksPage() {
+  const { data: session } = useSession();
+  return <TasksPageBody key={isAdminRole(session?.user?.role) ? 'admin' : 'view'} />;
+}
+
+function TasksPageBody() {
   const { data: session, status } = useSession();
   const router = useRouter();
   const isAdmin = isAdminRole(session?.user?.role);
-
   const viewAll = canViewAll(session?.user?.role);
 
   // 全員分を見られる人だけ (BE の GET と同じ)。操作は isAdmin のときだけ出す。
@@ -163,7 +168,7 @@ export default function TasksPage() {
           </Button>
         ) : (
           <span className="text-xs text-text-muted" data-testid="tasks-readonly-note">
-            見るだけの画面です。やることを付ける・変えるのは管理者です。
+            見るだけの画面です。ご自分の訪問の分は、スマホの画面で完了にできます。
           </span>
         )}
       </header>
@@ -475,7 +480,7 @@ function DueCell({
   const open = t.status === 'open';
   const ds = open ? taskDueState(t.due_date, today) : null;
 
-  if (editing) {
+  if (editing && !readOnly) {
     const valid = /^\d{4}-\d{2}-\d{2}$/.test(value);
     const before = valid && value < t.start_date;
     return (
