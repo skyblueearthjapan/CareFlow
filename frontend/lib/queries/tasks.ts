@@ -75,8 +75,8 @@ export const tasksKeys = {
       p.dateTo ?? null,
       p.doneFrom ?? null,
     ] as const,
-  counts: (date: string, staffId: string | null = null) =>
-    ['tasks', 'counts', date, staffId] as const,
+  counts: (date: string, staffId: string | null = null, userId: string | null = null) =>
+    ['tasks', 'counts', userId, date, staffId] as const,
   visit: (visitId: string, userId: string | null = null) =>
     ['tasks', 'visit', userId, visitId] as const,
   held: (userId: string | null = null) => ['tasks', 'held', userId] as const,
@@ -128,14 +128,14 @@ export function useVisitTaskCounts(
   date: string | null | undefined,
   options: { staffId?: string | null; enabled?: boolean; refetchInterval?: number | false } = {},
 ) {
-  const { accessToken, refreshToken, isAuthenticated } = useAuthTokens();
+  const { accessToken, refreshToken, userId, isAuthenticated } = useAuthTokens();
   const staffId = options.staffId ?? null;
   const search = new URLSearchParams();
   if (date) search.set('date', date);
   if (staffId) search.set('staff_id', staffId);
 
   return useQuery<VisitTaskCounts>({
-    queryKey: tasksKeys.counts(date ?? '', staffId),
+    queryKey: tasksKeys.counts(date ?? '', staffId, userId),
     queryFn: () =>
       fetcher<VisitTaskCounts>(`${TASKS}/counts?${search.toString()}`, {
         accessToken,
