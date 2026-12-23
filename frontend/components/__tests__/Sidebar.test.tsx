@@ -173,10 +173,13 @@ describe('Sidebar — ロール別メニュー表示', () => {
     expect(taskCalls[0]).toEqual([{ status: 'open' }, { enabled: true, refetchInterval: 60_000 }]);
   });
 
-  it('タスク管理: 職員には出さず、読みにも行かない', () => {
+  it('タスク管理: 一般にも出すが、件数のバッジは出さず読みにも行かない', () => {
     setRole('staff');
+    openTasks = [{}, {}, {}];
     render(<Sidebar collapsed={false} />);
-    expect(screen.queryByRole('link', { name: /タスク管理/ })).toBeNull();
+    const link = screen.getByRole('link', { name: 'タスク管理' });
+    expect(link).toHaveAttribute('href', '/tasks');
+    expect(link.textContent).toBe('タスク管理');
     expect(taskCalls[0]?.[1]).toEqual({ enabled: false, refetchInterval: 60_000 });
   });
 });

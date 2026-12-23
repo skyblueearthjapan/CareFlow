@@ -435,8 +435,20 @@ async def test_staff_cannot_read_or_complete_other_visits(client, db) -> None:
         f"/api/v1/tasks/{tid}/complete", json={"visit_id": str(v.id)}, headers=_h(me)
     )
     assert res.status_code == 403
-    # 管理者だけの API
-    assert (await client.get("/api/v1/tasks", headers=_h(me))).status_code == 403
+    # 一覧は一般も全員分を読める (2026-12-23 PO・tasks-view-all-design)。戻すのは自分の完了だけ。
+    res = await client.get("/api/v1/tasks", headers=_h(me))
+    assert res.status_code == 200, res.text
+    rows = res.json()
+    assert [r["id"] for r in rows] == [tid]
+    assert rows[0]["can_reopen"] is False
+    # 職員に結び付かない管理者は「管理者」と出し、メールアドレスを出さない。
+    assert rows[0]["created_by_name"] == "管理者"
+    assert admin.email not in res.text
+    as_admin = await client.get("/api/v1/tasks", headers=_h(admin))
+    assert as_admin.json()[0]["created_by_name"] == admin.email
+    # 書き込みは管理者だけ
+    res = await client.patch(f"/api/v1/tasks/{tid}/due", json={"due_date": None}, headers=_h(me))
+    assert res.status_code == 403
     res = await client.post(
         "/api/v1/tasks",
         json={"patient_id": str(p.id), "start_date": T.isoformat(), "memo": "x"},

@@ -43,8 +43,9 @@ const NAV_ITEMS = [
   // RB (PO決定 2026-07-08): PC版は全ロール同一表示。モニターは閲覧を staff にも開放
   // (BE GET も staff 許可済み。確認済み操作等の書込みは admin/manager のまま)。
   { href: '/monitor', label: '訪問モニター', icon: MapPin },
-  // 事務所からのやること (patient-tasks-design-2026-11-01 §2-6)。管理者だけ・未完了の件数のバッジ。
-  { href: '/tasks', label: 'タスク管理', icon: ClipboardList, adminOnly: true, strictAdmin: true },
+  // 事務所からのやること (patient-tasks-design-2026-11-01 §2-6)。一般は見るだけ
+  // (tasks-view-all-design-2026-12-23)・未完了の件数のバッジは管理者だけ。
+  { href: '/tasks', label: 'タスク管理', icon: ClipboardList, viewAll: true },
   // 訪問記録 (打刻履歴 + 音声記録の 2 タブ)。全ロール同一表示 — 一般も全員の分を見る
   // (staff-view-all-design-2026-12-20)。音声専用ではなくなったので書類のアイコン。
   { href: '/records', label: '訪問記録', icon: FileText },

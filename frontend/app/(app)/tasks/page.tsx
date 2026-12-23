@@ -1,7 +1,9 @@
 'use client';
 
 /**
- * /tasks — 事務所からのやること (管理者だけ・patient-tasks-design-2026-11-01 §2-6 / §3)。
+ * /tasks — 事務所からのやること (patient-tasks-design-2026-11-01 §2-6 / §3)。
+ * 一般は見るだけ：操作 (付ける・完了・戻す・取り消す・期日・項目の設定) を出さない
+ * (tasks-view-all-design-2026-12-23)。
  *
  * 未完了・期日を過ぎた・2 回目以降の訪問待ち・完了の件数、絞り込み (状態・看護師)、表 (日付・
  * 患者様・やること／伝言・期日・出す訪問・状態・操作)、右上の「＋ やることを付ける」、
@@ -42,7 +44,7 @@ import {
   visitBriefLabel,
 } from '@/components/tasks/taskFormat';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
-import { isAdminRole } from '@/lib/rbac';
+import { canViewAll, isAdminRole } from '@/lib/rbac';
 import { cn } from '@/lib/utils';
 import { useStaffList } from '@/lib/queries/staff';
 import {
@@ -82,10 +84,12 @@ export default function TasksPage() {
   const router = useRouter();
   const isAdmin = isAdminRole(session?.user?.role);
 
-  // ページも管理者だけ (BE も管理者だけ)。
+  const viewAll = canViewAll(session?.user?.role);
+
+  // 全員分を見られる人だけ (BE の GET と同じ)。操作は isAdmin のときだけ出す。
   useEffect(() => {
-    if (status === 'authenticated' && !isAdmin) router.replace('/dashboard');
-  }, [status, isAdmin, router]);
+    if (status === 'authenticated' && !viewAll) router.replace('/dashboard');
+  }, [status, viewAll, router]);
 
   const today = todayJst();
   const doneFrom = addDays(today, -DONE_LOOKBACK_DAYS);
@@ -98,15 +102,15 @@ export default function TasksPage() {
   const [tab, setTab] = useState<'list' | 'recurring'>('list');
 
   // 件数 (未完了はメニューのバッジと同じキーで共有)。
-  const openAll = useTasks({ status: 'open' }, { enabled: isAdmin });
-  const doneRecent = useTasks({ status: 'done', doneFrom }, { enabled: isAdmin });
+  const openAll = useTasks({ status: 'open' }, { enabled: viewAll });
+  const doneRecent = useTasks({ status: 'done', doneFrom }, { enabled: viewAll });
   const rowsQuery = useTasks(
     {
       status: statusFilter,
       staffId: staffId || null,
       doneFrom: statusFilter === 'done' ? doneFrom : null,
     },
-    { enabled: isAdmin },
+    { enabled: viewAll },
   );
   const rows = useMemo(
     () =>
@@ -142,7 +146,7 @@ export default function TasksPage() {
   const onError = (fallback: string) => (err: unknown) =>
     toast.error(fallback, { description: taskActionErrorMessage(err) });
 
-  if (status === 'loading' || (status === 'authenticated' && !isAdmin)) return null;
+  if (status === 'loading' || (status === 'authenticated' && !viewAll)) return null;
 
   return (
     <section className="space-y-4" data-testid="tasks-page">
@@ -152,10 +156,16 @@ export default function TasksPage() {
           title="タスク管理"
           subtitle="事務所から看護師へのやることです。その方の訪問のときにスマホに出し、済んだら完了になります。"
         />
-        <Button type="button" onClick={() => setAddOpen(true)} data-testid="tasks-add-open">
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          やることを付ける
-        </Button>
+        {isAdmin ? (
+          <Button type="button" onClick={() => setAddOpen(true)} data-testid="tasks-add-open">
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            やることを付ける
+          </Button>
+        ) : (
+          <span className="text-xs text-text-muted" data-testid="tasks-readonly-note">
+            見るだけの画面です。やることを付ける・変えるのは管理者です。
+          </span>
+        )}
       </header>
 
       <div className="flex gap-1 border-b border-border-default" role="tablist">
@@ -185,7 +195,7 @@ export default function TasksPage() {
       </div>
 
       {tab === 'recurring' ? (
-        <RecurringTasksPanel />
+        <RecurringTasksPanel readOnly={!isAdmin} />
       ) : (
         <>
           <div className="flex flex-wrap gap-3">
@@ -277,13 +287,16 @@ export default function TasksPage() {
                       <th className="px-3 py-2 font-medium">期日</th>
                       <th className="px-3 py-2 font-medium">出す訪問</th>
                       <th className="px-3 py-2 font-medium">状態</th>
-                      <th className="px-3 py-2 font-medium" />
+                      {isAdmin && <th className="px-3 py-2 font-medium" />}
                     </tr>
                   </thead>
                   <tbody>
                     {rows.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="px-3 py-8 text-center text-text-muted">
+                        <td
+                          colSpan={isAdmin ? 7 : 6}
+                          className="px-3 py-8 text-center text-text-muted"
+                        >
                           該当するやることはありません。
                         </td>
                       </tr>
@@ -293,6 +306,7 @@ export default function TasksPage() {
                           key={t.id}
                           task={t}
                           today={today}
+                          readOnly={!isAdmin}
                           busy={busy}
                           onSetDue={(dueDate, onDone) =>
                             setDue.mutate(
@@ -357,18 +371,22 @@ export default function TasksPage() {
             期日がある分だけ
           </p>
 
-          <details className="rounded-lg border border-border-default bg-bg-base p-4">
-            <summary className="cursor-pointer text-base font-bold text-text-primary">
-              項目の設定（事務所で足す・名前を変える・使わない・並び順・預かる）
-            </summary>
-            <div className="mt-3">
-              <TaskItemTypesSettings />
-            </div>
-          </details>
+          {isAdmin && (
+            <details className="rounded-lg border border-border-default bg-bg-base p-4">
+              <summary className="cursor-pointer text-base font-bold text-text-primary">
+                項目の設定（事務所で足す・名前を変える・使わない・並び順・預かる）
+              </summary>
+              <div className="mt-3">
+                <TaskItemTypesSettings />
+              </div>
+            </details>
+          )}
         </>
       )}
 
-      <AddTaskDialog open={addOpen} onOpenChange={setAddOpen} defaultDate={addDefaultDate} />
+      {isAdmin && (
+        <AddTaskDialog open={addOpen} onOpenChange={setAddOpen} defaultDate={addDefaultDate} />
+      )}
     </section>
   );
 }
@@ -442,18 +460,20 @@ function sortByUrgency(list: PatientTaskRead[], today: string): PatientTaskRead[
 function DueCell({
   task: t,
   today,
+  readOnly,
   busy,
   onSetDue,
 }: {
   task: PatientTaskRead;
   today: string;
+  readOnly: boolean;
   busy: boolean;
   onSetDue: (dueDate: string | null, onDone: () => void) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(t.due_date ?? '');
-  const editable = t.status === 'open';
-  const ds = editable ? taskDueState(t.due_date, today) : null;
+  const open = t.status === 'open';
+  const ds = open ? taskDueState(t.due_date, today) : null;
 
   if (editing) {
     const valid = /^\d{4}-\d{2}-\d{2}$/.test(value);
@@ -521,7 +541,7 @@ function DueCell({
     </>
   );
 
-  if (!editable) return <div data-testid={`tasks-due-${t.id}`}>{body}</div>;
+  if (!open || readOnly) return <div data-testid={`tasks-due-${t.id}`}>{body}</div>;
   return (
     <button
       type="button"
@@ -542,6 +562,7 @@ function DueCell({
 function TaskTableRow({
   task: t,
   today,
+  readOnly,
   busy,
   onSetDue,
   onComplete,
@@ -550,6 +571,7 @@ function TaskTableRow({
 }: {
   task: PatientTaskRead;
   today: string;
+  readOnly: boolean;
   busy: boolean;
   onSetDue: (dueDate: string | null, onDone: () => void) => void;
   onComplete: () => void;
@@ -574,7 +596,7 @@ function TaskTableRow({
         )}
       </td>
       <td className="whitespace-nowrap px-3 py-2">
-        <DueCell task={t} today={today} busy={busy} onSetDue={onSetDue} />
+        <DueCell task={t} today={today} readOnly={readOnly} busy={busy} onSetDue={onSetDue} />
       </td>
       <td className="whitespace-nowrap px-3 py-2">
         {!done && t.held_by ? (
@@ -616,33 +638,41 @@ function TaskTableRow({
           </div>
         )}
       </td>
-      <td className="whitespace-nowrap px-3 py-2">
-        <div className="flex gap-1.5">
-          {done ? (
-            t.can_reopen && (
-              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onReopen}>
-                戻す
-              </Button>
-            )
-          ) : (
-            <>
-              <Button type="button" size="sm" disabled={busy} onClick={onComplete}>
-                完了
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={busy}
-                onClick={onCancel}
-                className="text-text-secondary"
-              >
-                取り消す
-              </Button>
-            </>
-          )}
-        </div>
-      </td>
+      {!readOnly && (
+        <td className="whitespace-nowrap px-3 py-2">
+          <div className="flex gap-1.5">
+            {done ? (
+              t.can_reopen && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={onReopen}
+                >
+                  戻す
+                </Button>
+              )
+            ) : (
+              <>
+                <Button type="button" size="sm" disabled={busy} onClick={onComplete}>
+                  完了
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={onCancel}
+                  className="text-text-secondary"
+                >
+                  取り消す
+                </Button>
+              </>
+            )}
+          </div>
+        </td>
+      )}
     </tr>
   );
 }

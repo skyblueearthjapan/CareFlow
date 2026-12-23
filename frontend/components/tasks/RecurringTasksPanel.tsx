@@ -1,7 +1,8 @@
 'use client';
 
 /**
- * 「やること」ページの「毎月のやること」タブ (管理者だけ)。
+ * 「やること」ページの「毎月のやること」タブ。一般は見るだけ (readOnly・作る／変える／
+ * まとめて取り消すを出さない・tasks-view-all-design-2026-12-23)。
  *
  * 正典 = docs/plans/patient-tasks-recurring-design-2026-11-02.md §3-1・
  * モック docs/mockups/patient-tasks-recurring-mock.html。
@@ -112,7 +113,7 @@ function draftFrom(rule: RecurringTaskRuleRead | null, today: string): Draft {
   };
 }
 
-export function RecurringTasksPanel() {
+export function RecurringTasksPanel({ readOnly = false }: { readOnly?: boolean }) {
   const today = todayJst();
   const nextMonth = monthStart(today, 1);
   const rulesQuery = useRecurringRules();
@@ -144,17 +145,19 @@ export function RecurringTasksPanel() {
           毎月その日に、対象の方へやることを 1
           件ずつ作ります。出方・持ち越し・完了は、今のやることと同じです。作ったときのベルは出しません。
         </p>
-        <Button
-          type="button"
-          onClick={() => setDraft(draftFrom(null, today))}
-          data-testid="recurring-add-open"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          毎月のやることを作る
-        </Button>
+        {!readOnly && (
+          <Button
+            type="button"
+            onClick={() => setDraft(draftFrom(null, today))}
+            data-testid="recurring-add-open"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            毎月のやることを作る
+          </Button>
+        )}
       </div>
 
-      {draft && (
+      {!readOnly && draft && (
         <RuleForm
           key={draft.id ?? 'new'}
           initial={draft}
@@ -247,14 +250,16 @@ export function RecurringTasksPanel() {
                   </td>
                   <td className="px-3 py-2">
                     <div className="flex flex-wrap gap-1.5">
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={() => setDraft(draftFrom(r, today))}
-                        data-testid={`recurring-edit-${r.id}`}
-                      >
-                        変える
-                      </Button>
+                      {!readOnly && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => setDraft(draftFrom(r, today))}
+                          data-testid={`recurring-edit-${r.id}`}
+                        >
+                          変える
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         variant="outline"
@@ -263,7 +268,7 @@ export function RecurringTasksPanel() {
                       >
                         来月の出方
                       </Button>
-                      {!r.is_active && r.open_count > 0 && (
+                      {!readOnly && !r.is_active && r.open_count > 0 && (
                         <Button
                           type="button"
                           variant="outline"

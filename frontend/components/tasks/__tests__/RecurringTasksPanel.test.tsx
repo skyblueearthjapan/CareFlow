@@ -293,4 +293,14 @@ describe('RecurringTasksPanel', () => {
     const [vars] = saveMutate.mock.calls[0]!;
     expect(vars.payload.due_day).toBeNull();
   });
+
+  it('見るだけ (一般): 設定と来月の出方は見え、作る・変える・まとめて取り消すを出さない', () => {
+    rules = [makeRule({ is_active: false, open_count: 3 })];
+    render(<RecurringTasksPanel readOnly />);
+    const row = screen.getByTestId(`recurring-row-${rules[0]!.id}`);
+    expect(row).toHaveTextContent('評価の入力');
+    expect(screen.getByRole('button', { name: '来月の出方' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(screen.getByTestId('recurring-preview')).toBeInTheDocument();
+  });
 });

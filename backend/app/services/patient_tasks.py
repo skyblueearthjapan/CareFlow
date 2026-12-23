@@ -562,7 +562,18 @@ class TaskNames:
     patient_kana: dict[UUID, str | None] = field(default_factory=dict)
 
 
-async def load_task_names(db: AsyncSession, tasks: list[PatientTask]) -> TaskNames:
+#: 管理者以外への応答で、表示名も職員名も無い人 (職員に結び付かない管理者) に出す名前。
+TASK_USER_LABEL_ADMIN: Final = "管理者"
+
+
+async def load_task_names(
+    db: AsyncSession, tasks: list[PatientTask], *, for_admin: bool
+) -> TaskNames:
+    """患者様・項目・付けた人・済ませた人の名前をまとめて引く.
+
+    管理者以外への応答 (``for_admin=False``) では、username / email を見せず「管理者」とする
+    (アカウントの識別子を職員に配らない・``load_adjuster_names`` と同じ決まり)。
+    """
     patient_ids = {t.patient_id for t in tasks}
     item_ids = {t.item_type_id for t in tasks if t.item_type_id is not None}
     user_ids = {uid for t in tasks for uid in (t.created_by, t.done_by_user_id) if uid is not None}
@@ -597,7 +608,8 @@ async def load_task_names(db: AsyncSession, tasks: list[PatientTask]) -> TaskNam
                 .where(User.id.in_(user_ids))
             )
         ).all():
-            users[uid] = display or sname or username or email or ""
+            fallback = (username or email or "") if for_admin else TASK_USER_LABEL_ADMIN
+            users[uid] = display or sname or fallback
     staff: dict[UUID, str] = {}
     if staff_ids:
         staff = dict(

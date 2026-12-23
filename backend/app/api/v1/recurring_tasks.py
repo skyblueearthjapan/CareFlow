@@ -1,4 +1,4 @@
-"""毎月のやること (繰り返しの設定) endpoints — すべて管理者だけ.
+"""毎月のやること (繰り返しの設定) endpoints — 一覧と試し表示は一般も読める・ほかは管理者だけ.
 
 正典 = ``docs/plans/patient-tasks-recurring-design-2026-11-02.md`` §4-5 (PO 決定 2026-11-02)。
 
@@ -24,7 +24,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import delete, select
 
-from app.core.deps import DbDep, require_role
+from app.core.deps import DbDep, ViewAllUser, require_role
 from app.models.patient import Patient
 from app.models.patient_task import RecurringTaskExclusion, RecurringTaskRule, TaskItemType
 from app.models.user import User
@@ -190,7 +190,7 @@ async def _create_now_if_due(db, rule: RecurringTaskRule, user: User) -> int:
 
 
 @router.get("", response_model=list[RecurringTaskRuleRead])
-async def list_rules(db: DbDep, _user: AdminUser) -> list[dict]:
+async def list_rules(db: DbDep, _user: ViewAllUser) -> list[dict]:
     rules = list(
         (
             await db.scalars(
@@ -302,7 +302,7 @@ async def update_rule(
 
 @router.get("/{rule_id}/preview", response_model=RecurringPreview)
 async def preview_rule(
-    rule_id: UUID, db: DbDep, _user: AdminUser, month: MonthQuery = None
+    rule_id: UUID, db: DbDep, _user: ViewAllUser, month: MonthQuery = None
 ) -> dict:
     rule = await _get_rule(db, rule_id)
     return await svc.preview(db, rule, _month(month))

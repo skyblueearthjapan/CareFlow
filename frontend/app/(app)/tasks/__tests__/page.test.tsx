@@ -9,13 +9,15 @@ import type { PatientTaskRead, TaskListStatus } from '@/lib/schemas/patient-task
 const setDueMutate = vi.fn();
 const useTasksMock = vi.fn();
 
+let role = 'admin';
+const routerReplace = vi.fn();
 vi.mock('next-auth/react', () => ({
-  useSession: () => ({ data: { user: { role: 'admin' } }, status: 'authenticated' }),
+  useSession: () => ({ data: { user: { role } }, status: 'authenticated' }),
 }));
-vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }) }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: routerReplace }) }));
 vi.mock('@/lib/queries/staff', () => ({ useStaffList: () => ({ data: [] }) }));
 vi.mock('@/lib/queries/tasks', () => ({
-  useTasks: (p: { status?: TaskListStatus }) => useTasksMock(p),
+  useTasks: (p: { status?: TaskListStatus }, o?: { enabled?: boolean }) => useTasksMock(p, o),
   useCompleteTask: () => ({ mutate: vi.fn(), isPending: false }),
   useReopenTask: () => ({ mutate: vi.fn(), isPending: false }),
   useCancelTask: () => ({ mutate: vi.fn(), isPending: false }),
@@ -28,8 +30,14 @@ vi.mock('@/components/tasks/AddTaskDialog', () => ({
     return null;
   },
 }));
-vi.mock('@/components/tasks/RecurringTasksPanel', () => ({ RecurringTasksPanel: () => null }));
-vi.mock('@/components/tasks/TaskItemTypesSettings', () => ({ TaskItemTypesSettings: () => null }));
+vi.mock('@/components/tasks/RecurringTasksPanel', () => ({
+  RecurringTasksPanel: (p: { readOnly?: boolean }) => (
+    <div data-testid="recurring-mock">{p.readOnly ? '見るだけ' : '変えられる'}</div>
+  ),
+}));
+vi.mock('@/components/tasks/TaskItemTypesSettings', () => ({
+  TaskItemTypesSettings: () => <div data-testid="item-types-mock" />,
+}));
 vi.mock('@/components/brand/Rakusuke', () => ({
   RakusukeTitle: ({ title }: { title: string }) => <h1>{title}</h1>,
 }));
@@ -138,7 +146,9 @@ describe('TasksPage の期日と何回目の訪問待ち', () => {
   it('絞り込みに「2 回目以降」があり、status=waiting2plus で読む', () => {
     render(<TasksPage />);
     fireEvent.click(screen.getByRole('button', { name: '2 回目以降' }));
-    expect(useTasksMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'waiting2plus' }));
+    expect(useTasksMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'waiting2plus' }), {
+      enabled: true,
+    });
   });
 
   it('期日の欄: なし・今日まで・あと N 日・過ぎた日数', () => {
@@ -234,7 +244,9 @@ describe('TasksPage の預かり中', () => {
   it('絞り込みに「預かり中」があり、status=held で読む', () => {
     render(<TasksPage />);
     fireEvent.click(screen.getByRole('button', { name: '預かり中' }));
-    expect(useTasksMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'held' }));
+    expect(useTasksMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'held' }), {
+      enabled: true,
+    });
   });
 
   it('出す訪問の欄に「〇〇さんが預かり中」と日数・状態は青の「預かり中」', () => {
@@ -374,5 +386,75 @@ describe('TasksPage のやることを付ける日付の既定', () => {
     vi.setSystemTime(new Date('2026-12-31T15:30:00Z'));
     render(<TasksPage />);
     expect(lastDefaultDate()).toBe('2027-01-02');
+  });
+});
+
+// tasks-view-all-design-2026-12-23: 一般は見るだけ。
+describe('TasksPage の一般 (見るだけ)', () => {
+  const mine = makeTask({ id: 'mine', status: 'done', can_reopen: true });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-04T00:00:00Z'));
+    routerReplace.mockReset();
+    addTaskDialogProps.mockReset();
+    useTasksMock.mockReset();
+    useTasksMock.mockImplementation((p: { status?: TaskListStatus }) => ({
+      data: p.status === 'done' ? [mine] : p.status === 'all' ? [...OPEN, mine] : OPEN,
+      isLoading: false,
+      isError: false,
+    }));
+  });
+  afterEach(() => {
+    role = 'admin';
+    vi.useRealTimers();
+  });
+
+  it('一般: 一覧と件数を読み、ダッシュボードへ戻さない', () => {
+    role = 'staff';
+    render(<TasksPage />);
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(screen.getByTestId('tasks-stat-open')).toHaveTextContent(String(OPEN.length));
+    expect(screen.getAllByTestId(/^tasks-row-/)).toHaveLength(OPEN.length);
+    expect(useTasksMock.mock.calls.every(([, o]) => o?.enabled === true)).toBe(true);
+    expect(screen.getByTestId('tasks-readonly-note')).toHaveTextContent('見るだけ');
+  });
+
+  it('一般: 操作 (付ける・完了・戻す・取り消す・期日・項目の設定) を出さない', () => {
+    role = 'staff';
+    render(<TasksPage />);
+    // 「すべて」= 未完了と、自分で完了にした (can_reopen) 行の両方で確かめる。
+    fireEvent.click(screen.getByRole('button', { name: 'すべて' }));
+    expect(screen.getByTestId('tasks-row-mine')).toBeInTheDocument();
+    expect(within(screen.getByTestId('tasks-table')).queryAllByRole('button')).toHaveLength(0);
+    expect(screen.getAllByRole('columnheader')).toHaveLength(6);
+    expect(screen.queryByTestId('tasks-add-open')).toBeNull();
+    expect(screen.queryByTestId('item-types-mock')).toBeNull();
+    expect(addTaskDialogProps).not.toHaveBeenCalled();
+    // 期日は読める。
+    expect(screen.getByTestId('tasks-due-d')).toHaveTextContent('あと 6 日');
+  });
+
+  it('毎月のやること: 一般は見るだけ・管理者は変えられる', () => {
+    role = 'staff';
+    const { unmount } = render(<TasksPage />);
+    fireEvent.click(screen.getByTestId('tasks-tab-recurring'));
+    expect(screen.getByTestId('recurring-mock')).toHaveTextContent('見るだけ');
+    unmount();
+    role = 'admin';
+    render(<TasksPage />);
+    expect(screen.getByTestId('tasks-add-open')).toBeInTheDocument();
+    expect(screen.getByTestId('item-types-mock')).toBeInTheDocument();
+    expect(screen.getAllByRole('columnheader')).toHaveLength(7);
+    expect(screen.queryByTestId('tasks-readonly-note')).toBeNull();
+    fireEvent.click(screen.getByTestId('tasks-tab-recurring'));
+    expect(screen.getByTestId('recurring-mock')).toHaveTextContent('変えられる');
+  });
+
+  it('権限の分からない人はダッシュボードへ戻し、読みに行かない', () => {
+    role = 'other';
+    render(<TasksPage />);
+    expect(routerReplace).toHaveBeenCalledWith('/dashboard');
+    expect(useTasksMock.mock.calls.every(([, o]) => o?.enabled === false)).toBe(true);
   });
 });

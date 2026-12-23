@@ -423,18 +423,22 @@ async def test_validation(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_admin_only(client, db) -> None:
+async def test_staff_reads_but_cannot_write(client, db) -> None:
     admin = await _user(db, "adm", "admin")
     s = await _staff(db, "佐藤")
     us = await _user(db, "us", "staff", staff_id=s.id)
     rule = await _rule(client, admin, memo="x")
     url = "/api/v1/recurring-task-rules"
+    # 一覧と試し表示は一般も読める (2026-12-23 PO・tasks-view-all-design)。
+    res = await client.get(url, headers=_h(us))
+    assert res.status_code == 200, res.text
+    assert [r["id"] for r in res.json()] == [rule["id"]]
+    res = await client.get(f"{url}/{rule['id']}/preview", headers=_h(us))
+    assert res.status_code == 200, res.text
     calls = [
-        client.get(url, headers=_h(us)),
         client.get(f"{url}/candidates?categories=psychiatric", headers=_h(us)),
         client.post(url, json={"memo": "x"}, headers=_h(us)),
         client.patch(f"{url}/{rule['id']}", json={"memo": "y"}, headers=_h(us)),
-        client.get(f"{url}/{rule['id']}/preview", headers=_h(us)),
         client.post(f"{url}/{rule['id']}/run", headers=_h(us)),
         client.post(f"{url}/{rule['id']}/cancel-open", headers=_h(us)),
         client.post(f"{url}/run-due", headers=_h(us)),

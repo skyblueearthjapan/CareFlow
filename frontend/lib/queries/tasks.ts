@@ -4,7 +4,7 @@
  *   GET   /api/v1/task-item-types               (全員・include_inactive は管理者だけ効く)
  *   POST  /api/v1/task-item-types               (admin)
  *   PATCH /api/v1/task-item-types/{id}          (admin)
- *   GET   /api/v1/tasks                         (admin・status/staff_id/patient_id/date_from/date_to/done_from)
+ *   GET   /api/v1/tasks                         (admin・staff も見るだけ・status/staff_id/patient_id/date_from/date_to/done_from)
  *   POST  /api/v1/tasks                         (admin)
  *   GET   /api/v1/tasks/counts?date=YYYY-MM-DD  (admin・staff は自分の訪問だけ)
  *   GET   /api/v1/tasks/held                    (全員・ログインしている人が預かっている未完了)

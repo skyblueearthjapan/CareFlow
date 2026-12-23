@@ -68,14 +68,14 @@ describe('decideRoute', () => {
     });
   });
 
-  it('redirects non-admin away from /tasks to /dashboard (事務所からのやること)', () => {
-    expect(decideRoute({ pathname: '/tasks', session: staffSession })).toEqual({
-      kind: 'redirect',
-      to: '/dashboard',
-    });
+  it('lets staff open /tasks (見るだけ・tasks-view-all-design-2026-12-23)', () => {
+    expect(decideRoute({ pathname: '/tasks', session: staffSession })).toEqual({ kind: 'next' });
     expect(decideRoute({ pathname: '/tasks', session: adminSession })).toEqual({ kind: 'next' });
-    // 似た名前の別ページは巻き込まない。
-    expect(decideRoute({ pathname: '/tasksx', session: staffSession })).toEqual({ kind: 'next' });
+    // 権限の分からない人は通さない。
+    expect(decideRoute({ pathname: '/tasks', session: { user: { role: 'other' } } })).toEqual({
+      kind: 'redirect',
+      to: '/login',
+    });
   });
 
   it('redirects non-admin away from /sms-notices to /dashboard (お知らせの記録)', () => {

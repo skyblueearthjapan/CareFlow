@@ -9,12 +9,12 @@ import { canViewAll } from './rbac';
 
 const PUBLIC_PATHS = ['/login'];
 const ADMIN_PREFIX = '/admin';
-const COMMON_PREFIXES = ['/dashboard', '/patients', '/staff', '/schedule', '/records'];
+const COMMON_PREFIXES = ['/dashboard', '/patients', '/staff', '/schedule', '/records', '/tasks'];
 /**
- * /admin の外にある管理者だけのページ (事務所からのやること・patient-tasks-design §2-6／
- * お知らせの記録・sms-notify-design §5-4)。
+ * /admin の外にある管理者だけのページ (お知らせの記録・sms-notify-design §5-4)。
+ * タスク管理 (/tasks) は一般も見るだけで開く (tasks-view-all-design-2026-12-23)。
  */
-const ADMIN_ONLY_PATHS = ['/tasks', '/sms-notices'];
+const ADMIN_ONLY_PATHS = ['/sms-notices'];
 /** /admin の中で、一般も見るだけで開けるページ (staff-view-all-design-2026-12-20)。 */
 const VIEW_ALL_ADMIN_PATHS = ['/admin/leave'];
 

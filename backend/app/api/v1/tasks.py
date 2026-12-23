@@ -5,7 +5,7 @@
     GET   /api/v1/task-item-types               — 全員 (項目の一覧。include_inactive は管理者だけ効く)
     POST  /api/v1/task-item-types               — 管理者
     PATCH /api/v1/task-item-types/{id}          — 管理者 (名前・並び順・使う/使わない)
-    GET   /api/v1/tasks                         — 管理者 (状態・看護師・患者・日付で絞る)
+    GET   /api/v1/tasks                         — 管理者・一般 (見るだけ・状態・看護師・患者・日付で絞る)
     POST  /api/v1/tasks                         — 管理者 (項目ごとに 1 件・担当へ通知)
     GET   /api/v1/tasks/counts?date=YYYY-MM-DD  — 管理者・職員 (職員は自分の訪問だけ)
     GET   /api/v1/tasks/held                    — 管理者・職員 (自分が預かっているやること)
@@ -31,7 +31,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_, select, update
 
 from app.api.v1.visits import _staff_visibility_filter
-from app.core.deps import CurrentActiveUser, DbDep, require_role
+from app.core.deps import CurrentActiveUser, DbDep, ViewAllUser, require_role
 from app.models.audit_log import AuditLog
 from app.models.patient import Patient
 from app.models.patient_task import PatientTask, TaskItemType
@@ -129,7 +129,7 @@ async def _get_task(db, task_id: UUID) -> PatientTask:
 
 
 async def _read_one(db, task: PatientTask, user: User) -> dict:
-    names = await load_task_names(db, [task])
+    names = await load_task_names(db, [task], for_admin=_is_admin(user))
     now = datetime.now(UTC)
     rounds = await visit_rounds_now(db, [task], now)
     holders = await holders_now(db, [task], now)
@@ -253,7 +253,7 @@ async def update_task_item_type(
 @router.get("/tasks", response_model=list[PatientTaskRead])
 async def list_tasks(
     db: DbDep,
-    user: AdminUser,
+    user: ViewAllUser,
     status_: Annotated[TaskListStatus, Query(alias="status")] = "open",
     staff_id: Annotated[
         UUID | None,
@@ -328,7 +328,7 @@ async def list_tasks(
     all_visits = {v.id: v for v in [*next_by_task.values(), *done_visits.values()]}
     staff_by_visit = await visit_staff_map(db, list(all_visits.values()))
 
-    names = await load_task_names(db, tasks)
+    names = await load_task_names(db, tasks, for_admin=_is_admin(user))
     rounds = await visit_rounds_now(db, tasks, now)
     out: list[dict] = []
     for t in tasks:
@@ -445,7 +445,7 @@ async def create_tasks(payload: PatientTaskCreate, db: DbDep, user: AdminUser) -
         )
     await db.commit()
 
-    names = await load_task_names(db, tasks)
+    names = await load_task_names(db, tasks, for_admin=_is_admin(user))
     rounds = await visit_rounds_now(db, tasks, datetime.now(UTC))
     brief = visit_brief(visit, staff) if visit else None
     return {
@@ -490,7 +490,7 @@ async def list_held_tasks(db: DbDep, user: CurrentActiveUser) -> list[dict]:
     )
     holders = await holders_now(db, tasks, now)
     mine = [t for t in tasks if t.id in holders and holders[t.id].staff_id == user.staff_id]
-    names = await load_task_names(db, mine)
+    names = await load_task_names(db, mine, for_admin=_is_admin(user))
     rounds = await visit_rounds_now(db, mine, now)
     today = jst_today()
 
@@ -560,7 +560,7 @@ async def list_visit_tasks(visit_id: UUID, db: DbDep, user: CurrentActiveUser) -
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     entries = (await tasks_for_visits(db, [visit])).get(visit.id, [])
     tasks = [e.task for e in entries]
-    names = await load_task_names(db, tasks)
+    names = await load_task_names(db, tasks, for_admin=_is_admin(user))
     today = jst_today()
     entries.sort(key=lambda e: task_sort_key(e.task, names))
     return [
