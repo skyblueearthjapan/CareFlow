@@ -65,7 +65,7 @@ def test_unassigned_item_ids_picks_only_blank_staff() -> None:
         _Item("a", "add", _after("-")),
         _Item("b", "edit", _after("")),
         _Item("c", "add", _after("職員L　看護師")),
-        _Item("d", "delete", _after("-")),
+        _Item("d", "delete", before={**_after("-"), "user_name": "鈴木　一郎"}),
     ]
     assert unassigned_item_ids(items) == {"a", "b"}
 
@@ -101,12 +101,32 @@ def test_paired_delete_matches_across_name_variants() -> None:
 
 
 def test_unrelated_delete_is_not_dragged_in() -> None:
-    """別の訪問の delete は巻き添えにしない (ガードの過剰適用を防ぐ)。"""
+    """別の利用者の delete は巻き添えにしない (ガードの過剰適用を防ぐ)。"""
     items = [
         _Item("add", "add", after=_after("-", day="3", start="10:00")),
-        _Item("del", "delete", before=_after("職員L", day="4", start="15:00")),
+        _Item("del", "delete", before={**_after("職員L"), "user_name": "鈴木　一郎"}),
     ]
     assert unassigned_item_ids(items) == {"add"}
+
+
+def test_delete_of_same_patient_waits_when_split_by_grade_and_time() -> None:
+    """正看/准看と時刻・日が同時に変わると、キーの違う delete + add に割れる。"""
+    for day, start in (("3", "14:00"), ("4", "10:00")):
+        items = [
+            _Item("add", "add", after=_after("-", day=day, start=start)),
+            _Item("del", "delete", before=_after("職員L")),
+        ]
+        assert unassigned_item_ids(items) == {"add", "del"}
+
+
+def test_delete_of_same_patient_goes_when_only_an_edit_is_unassigned() -> None:
+    """edit は元の行を持つので、別の時刻の delete の相方ではない。"""
+    edit = _after("-", start="15:00")
+    items = [
+        _Item("edit", "edit", after=edit, before=edit),
+        _Item("del", "delete", before=_after("職員L")),
+    ]
+    assert unassigned_item_ids(items) == {"edit"}
 
 
 def test_pair_key_unresolvable_does_not_block_everything() -> None:

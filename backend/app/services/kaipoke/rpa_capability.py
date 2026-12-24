@@ -55,7 +55,7 @@ add を落として delete だけ送ると **カイポケから予定が消え�
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from typing import Any
 
 from app.core.config import get_settings
@@ -128,6 +128,44 @@ def pair_key(
     return f"{day}|{start[:5]}|{normalize_person_name(name)}"
 
 
+def partner_deletes(items: Iterable[Any], blocked: Collection[Any]) -> dict[Any, Any]:
+    """送らない行 (``blocked`` の id) と一緒に外す delete の id → 元の行の id。
+
+    1. 同じ ``pair_key`` (日・開始時刻・氏名) の delete。
+    2. 送らない **add** と同じ利用者の delete。正看/准看と、日か開始時刻が同時に変わった
+       訪問は、キーの違う delete + add に割れる (``diff/engine.py``)。どの delete の相方か
+       決められないので、その利用者の delete は全部待たせる (2026-12-25)。
+       先に消すと、カイポケから予定が消えて作り直されない。
+    """
+    from app.services.kaipoke.master_reconcile import normalize_person_name
+
+    def user_of(it: Any) -> str:
+        src = _side(it.action, it.before, it.after)
+        return normalize_person_name(str(src.get("user_name") or ""))
+
+    rows = list(items)
+    by_key: dict[str, Any] = {}
+    by_user: dict[str, Any] = {}
+    for it in rows:
+        if it.id not in blocked:
+            continue
+        key = pair_key(it.action, it.before, it.after)
+        if key is not None:
+            by_key.setdefault(key, it.id)
+        if it.action == "add" and user_of(it):
+            by_user.setdefault(user_of(it), it.id)
+    out: dict[Any, Any] = {}
+    for it in rows:
+        if it.action != "delete" or it.id in blocked:
+            continue
+        key = pair_key(it.action, it.before, it.after)
+        origin = by_key.get(key) if key is not None else None
+        origin = origin if origin is not None else by_user.get(user_of(it))
+        if origin is not None:
+            out[it.id] = origin
+    return out
+
+
 def rpa_unsupported_item_ids(items: Iterable[Any]) -> set[Any]:
     """送信対象から外すべき item の id 集合 (**ペアを巻き込んで** 外す)。
 
@@ -154,22 +192,10 @@ def rpa_unsupported_item_ids(items: Iterable[Any]) -> set[Any]:
 
     rows = list(items)
     skip: set[Any] = set()
-    blocked_keys: set[str] = set()
     for it in rows:
         if is_rpa_unsupported(it.action, it.after):
             skip.add(it.id)
-            key = pair_key(it.action, it.before, it.after)
-            if key is not None:
-                blocked_keys.add(key)
-
-    if blocked_keys:
-        for it in rows:
-            if it.id in skip or it.action != "delete":
-                continue
-            key = pair_key(it.action, it.before, it.after)
-            if key is not None and key in blocked_keys:
-                skip.add(it.id)
-    return skip
+    return skip | partner_deletes(rows, skip).keys()
 
 
 # --- 担当なしガード (2026-09-03 本番事故) -----------------------------------
@@ -229,19 +255,7 @@ def unassigned_item_ids(items: Iterable[Any]) -> set[Any]:
     """
     rows = list(items)
     skip: set[Any] = set()
-    blocked_keys: set[str] = set()
     for it in rows:
         if is_unassigned_item(it.action, it.after):
             skip.add(it.id)
-            key = pair_key(it.action, it.before, it.after)
-            if key is not None:
-                blocked_keys.add(key)
-
-    if blocked_keys:
-        for it in rows:
-            if it.id in skip or it.action != "delete":
-                continue
-            key = pair_key(it.action, it.before, it.after)
-            if key is not None and key in blocked_keys:
-                skip.add(it.id)
-    return skip
+    return skip | partner_deletes(rows, skip).keys()

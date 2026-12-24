@@ -26,8 +26,8 @@ from app.models.patient import Patient
 from app.models.staff import Staff
 from app.models.visit import VISIT_STATUS_CANCELLED, Visit
 from app.services.kaipoke.master_reconcile import normalize_person_name
-from app.services.kaipoke.rpa_capability import pair_key
-from app.services.kaipoke.staff_qualifications import SENDABLE_QUALIFICATIONS
+from app.services.kaipoke.rpa_capability import partner_deletes
+from app.services.kaipoke.staff_qualifications import SENDABLE_QUALIFICATIONS, prefer_not_retired
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,7 +49,7 @@ NOTICE_TEXT: Final = {
     ),
     "patient_care_insurance": "保険が介護のため、送った後にカイポケの内容を確かめてください",
     "companion_over_limit": "3 人目から後の担当・同行者は、カイポケに載りません",
-    "kaipoke_job_blank": "カイポケの予定で、職種が空になっています",
+    "kaipoke_job_blank": "カイポケの予定で職種が空です。カイポケの画面で職種を選んでください",
 }
 #: apply が全部外したときの 422 の理由 (``month_send`` がこの文で見分ける)。
 INCOMPLETE_REASON: Final = "職員・患者様の登録か、予定の時刻に抜けがあります"
@@ -116,12 +116,14 @@ def empty_send_check() -> dict[str, list[dict[str, Any]]]:
 async def load_masters(db: AsyncSession) -> SendMasters:
     masters = SendMasters()
     staff = await db.execute(
-        select(Staff.id, Staff.name, Staff.qualification)
+        select(Staff.id, Staff.name, Staff.qualification, Staff.status)
         .where(Staff.deleted_at.is_(None))
         .order_by(Staff.created_at)
     )
-    for s in staff:
-        masters.staff.setdefault(normalize_person_name(s.name), []).append(_StaffRow(*s))
+    for s in prefer_not_retired(staff):
+        masters.staff.setdefault(normalize_person_name(s.name), []).append(
+            _StaffRow(s.id, s.name, s.qualification)
+        )
     patients = await db.execute(
         select(
             Patient.id, Patient.name, Patient.status, Patient.insurance, Patient.primary_office_id
@@ -190,23 +192,11 @@ def blocked_item_codes(items: Iterable[Any], masters: SendMasters) -> dict[Any, 
     """
     rows = list(items)
     codes: dict[Any, str] = {}
-    by_key: dict[str, str] = {}
     for it in rows:
-        findings = _blocked_findings(it, masters)
-        if not findings:
-            continue
-        codes[it.id] = findings[0].code
-        key = pair_key(it.action, it.before, it.after)
-        if key is not None:
-            by_key.setdefault(key, findings[0].code)
-    if by_key:
-        for it in rows:
-            if it.action != "delete":
-                continue
-            key = pair_key(it.action, it.before, it.after)
-            if key is not None and key in by_key:
-                codes[it.id] = by_key[key]
-    return codes
+        if findings := _blocked_findings(it, masters):
+            codes[it.id] = findings[0].code
+    partners = partner_deletes(rows, codes)
+    return codes | {did: codes[origin] for did, origin in partners.items()}
 
 
 # --- 気をつけること -----------------------------------------------------------------------

@@ -89,6 +89,19 @@ describe('SendCheckNotice', () => {
     expect(screen.getByTestId('send-check-notices')).toHaveTextContent('同行者が 3 人目より後');
   });
 
+  it('カイポケの職種が空の注意には、らく助の登録のリンクを出さない', () => {
+    render(
+      <SendCheckNotice
+        check={{
+          blocked: [],
+          notices: [entry({ code: 'kaipoke_job_blank', message: '職種が空' })],
+        }}
+      />,
+    );
+    expect(screen.getByTestId('send-check-notices')).toHaveTextContent('職種が空');
+    expect(screen.queryByRole('link')).toBeNull();
+  });
+
   it('多い一覧は折りたたむ', () => {
     render(
       <SendCheckNotice

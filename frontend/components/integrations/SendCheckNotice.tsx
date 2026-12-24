@@ -56,7 +56,7 @@ export function SendCheckNotice({
       {blocked.length > 0 ? (
         <Group
           testId="send-check-blocked"
-          className="border-error/40 bg-error/5"
+          className="border-border-error bg-error-bg"
           title={
             n > 0 ? `${scope}送れない予定が ${n} 件あります` : `${scope}送れない予定があります`
           }
@@ -118,7 +118,8 @@ function Group({
   const list = (
     <ul className="mt-1 space-y-1">
       {entries.map((e, i) => {
-        const link = EDIT_LINK[e.subject_type];
+        // 職種が空の予定はカイポケの側で合わせるので、らく助の登録は開かない。
+        const link = e.code === 'kaipoke_job_blank' ? undefined : EDIT_LINK[e.subject_type];
         return (
           <li
             key={`${e.code}-${e.subject_id ?? e.name}-${i}`}

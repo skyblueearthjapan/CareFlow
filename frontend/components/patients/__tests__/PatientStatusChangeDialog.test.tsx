@@ -217,6 +217,19 @@ describe('PatientStatusChangeDialog — 非稼働化 (deactivate)', () => {
     expect(props.onDone).not.toHaveBeenCalled();
   });
 
+  it('先に保存した後でステータスの変更が失敗したら、保存は済んだことを添える', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    mutateAsync.mockRejectedValueOnce(new Error('通信エラー'));
+    renderDialog({ beforeChange: vi.fn().mockResolvedValue(undefined) });
+    await user.click(screen.getByTestId('patient-status-confirm'));
+    expect(await screen.findByText(/入力した内容は保存しました/)).toBeInTheDocument();
+  });
+
+  it('稼働中に戻すときだけ、訪問看護区分を見せる', () => {
+    renderDialog({ fromStatus: 'pending', toStatus: 'active', visitCategory: 'psychiatric' });
+    expect(screen.getByTestId('patient-status-visit-category')).toHaveTextContent('精神科');
+  });
+
   it('「明日から」を選ぶと from_date が翌日になる', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     renderDialog();

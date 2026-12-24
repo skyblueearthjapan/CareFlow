@@ -37,7 +37,9 @@ import { jstDateString, formatJstMonthDay } from '@/lib/format/patientStatus';
 import { useChangePatientStatus, usePatientStatusImpact } from '@/lib/queries/patients';
 import {
   STATUS_LABEL,
+  VISIT_CATEGORY_LABEL,
   statusChangeDirection,
+  type PatientFormValues,
   type PatientStatus,
   type StatusDirection,
 } from '@/lib/schemas/patient';
@@ -63,6 +65,8 @@ export interface PatientStatusChangeDialogProps {
   onDone: (result: StatusChangeResult) => void;
   /** 確定したとき、status-change の前に済ませる保存 (失敗したらステータスは変えない)。 */
   beforeChange?: () => Promise<unknown>;
+  /** 稼働中に戻すときに見せる訪問看護区分 (選ばずに登録した方は既定の精神科になっているため)。 */
+  visitCategory?: PatientFormValues['visit_category'];
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -106,6 +110,7 @@ export function PatientStatusChangeDialog({
   onCancel,
   onDone,
   beforeChange,
+  visitCategory,
 }: PatientStatusChangeDialogProps) {
   const direction: StatusDirection = statusChangeDirection(fromStatus, toStatus);
 
@@ -161,12 +166,19 @@ export function PatientStatusChangeDialog({
             ? { status: toStatus, from_date: fromDate, remove_schedule: removeSchedule }
             : { status: toStatus, from_date: fromDate };
     setSaving(true);
+    let fieldsSaved = false;
     try {
-      await beforeChange?.();
+      if (beforeChange) {
+        await beforeChange();
+        fieldsSaved = true;
+      }
       const result = await changeMut.mutateAsync(body);
       onDone(result);
     } catch (e) {
-      setErrorMessage(apiErrorMessage(e, '不明なエラー'));
+      const message = apiErrorMessage(e, '不明なエラー');
+      setErrorMessage(
+        fieldsSaved ? `${message}（入力した内容は保存しました。状態は変わっていません）` : message,
+      );
     } finally {
       setSaving(false);
     }
@@ -349,6 +361,15 @@ export function PatientStatusChangeDialog({
               ) : null}
             </>
           )}
+
+          {direction === 'reactivate' && visitCategory ? (
+            <p data-testid="patient-status-visit-category">
+              訪問看護区分：<strong>{VISIT_CATEGORY_LABEL[visitCategory]}</strong>
+              <span className="block text-xs text-text-muted">
+                カイポケへはこの区分で送ります。違うときは「やめる」を押して、訪問看護区分を選んでから保存してください。
+              </span>
+            </p>
+          ) : null}
 
           {errorMessage ? (
             <p className="text-sm text-red-700" data-testid="patient-status-error">

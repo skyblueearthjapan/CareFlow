@@ -32,6 +32,7 @@ from app.services.kaipoke.send_check import (
     blocked_item_codes,
     load_masters,
 )
+from app.services.kaipoke.staff_qualifications import staff_qualifications_payload
 from app.services.kaipoke.sync_report_items import REASON_LABELS
 from tests.test_unsent_summary import (
     OFFICE_NAME,
@@ -164,6 +165,35 @@ async def test_patient_gap(db, field: str, code: str) -> None:
     assert await _codes(db, _item(1)) == {1: code}
     # 消すだけの行は、保険も拠点も要らない。
     assert await _codes(db, _item(2, "delete")) == {}
+
+
+@pytest.mark.parametrize(
+    ("staff_qual", "insurance", "after"),
+    [
+        (None, "medical", {"start_time": "14:00", "end_time": "14:35"}),
+        ("看護師", None, {"start_time": "14:00", "end_time": "14:35"}),
+        ("看護師", None, {"date": "4"}),
+        ("看護師", "medical", {"start_time": "14:00", "end_time": "13:35"}),
+    ],
+)
+async def test_split_delete_waits_with_the_blocked_add(db, staff_qual, insurance, after) -> None:
+    """正看/准看と時刻・日が同時に変わった訪問：add だけ外れて予定が消えないこと。"""
+    seeded = await _seed_master(db)
+    seeded["staff"].qualification = staff_qual
+    seeded["patient"].insurance = insurance
+    await db.commit()
+    codes = await _codes(
+        db, _item(1, **after), _item(2, "delete"), _item(3, "delete", user_name="別の 方")
+    )
+    assert set(codes) == {1, 2} and codes[1] == codes[2]
+
+
+async def test_retired_same_name_staff_is_ignored(db) -> None:
+    await _seed_master(db)
+    db.add(Staff(name="田中 看護師", role="staff", qualification=None, status="retired"))
+    await db.commit()
+    assert await _codes(db, _item(1)) == {}
+    assert await staff_qualifications_payload(db) == {STAFF_NAME: "看護師"}
 
 
 async def test_same_name_inactive_patient_is_ignored(db) -> None:

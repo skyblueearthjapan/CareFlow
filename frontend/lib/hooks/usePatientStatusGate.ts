@@ -78,6 +78,7 @@ export interface PatientStatusGateDialogProps {
   onCancel: () => void;
   onDone: (result: StatusChangeResult) => void;
   beforeChange?: () => Promise<unknown>;
+  visitCategory?: PatientFormValues['visit_category'];
 }
 
 export interface PatientStatusGate {
@@ -210,6 +211,7 @@ export function usePatientStatusGate({
       toStatus: pending?.toStatus ?? fromStatus,
       onCancel: handleCancel,
       onDone: handleDone,
+      visitCategory: pending?.values.visit_category,
       ...(needsFieldsFirst && pending && saveFieldsFirst
         ? { beforeChange: () => saveFieldsFirst.save(pending.values) }
         : {}),
