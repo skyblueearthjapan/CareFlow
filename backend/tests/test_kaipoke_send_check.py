@@ -218,7 +218,7 @@ async def test_paired_delete_is_blocked_together(db) -> None:
     seeded["staff"].qualification = None
     await db.commit()
     codes = await _codes(
-        db, _item(1), _item(2, "delete"), _item(3, "delete", start_time="13:00"), _item(4, "edit")
+        db, _item(1), _item(2, "delete"), _item(3, "delete", user_name="別の 方"), _item(4, "edit")
     )
     assert set(codes) == {1, 2, 4}
     assert set(codes.values()) == {"staff_qualification_missing"}
