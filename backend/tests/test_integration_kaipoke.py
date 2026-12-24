@@ -326,6 +326,53 @@ async def test_apply_sends_flat_correction_data(client, db, stub_kaipoke) -> Non
 
 
 @pytest.mark.asyncio
+async def test_apply_sends_staff_qualifications(client, db, stub_kaipoke) -> None:
+    """担当の職種をらく助の職員の登録から渡す (2026-12-24)。DB のジョブには残さない。"""
+    from sqlalchemy import func, select
+
+    from app.models.correction_sheet import CorrectionSheet, CorrectionSheetItem
+    from app.models.kaipoke_job import KaipokeJob
+    from app.models.staff import Staff
+
+    admin = await _make_user(db, "wave-apply-qual@example.com", "admin")
+    db.add_all(
+        [
+            Staff(name="試験　花子", role="staff", qualification="看護師"),
+            Staff(name="試験　次郎", role="staff", qualification="准看護師"),
+            Staff(name="未登録　三郎", role="staff", qualification=None),
+            Staff(name="ほか　四郎", role="staff", qualification="作業療法士"),
+            Staff(name="削除　五郎", role="staff", qualification="看護師", deleted_at=func.now()),
+            Staff(name="同名　六子", role="staff", qualification="看護師"),
+            Staff(name="同名　六子", role="staff", qualification="准看護師"),
+        ]
+    )
+    sheet = CorrectionSheet(target_month="2026-07", status="draft")
+    db.add(sheet)
+    await db.flush()
+    db.add(
+        CorrectionSheetItem(
+            sheet_id=sheet.id,
+            action="edit",
+            include=True,
+            before={"user_name": "患者　一", "date": "6", "staff1": "試験　花子"},
+            after={"user_name": "患者　一", "date": "6", "staff1": "試験　次郎"},
+        )
+    )
+    await db.commit()
+    stub_kaipoke.responses["apply"] = {"async": True}
+    res = await client.post(
+        "/api/v1/integrations/apply",
+        headers=_bearer(admin),
+        json={"sheetId": str(sheet.id), "dryRun": True},
+    )
+    assert res.status_code == 202, res.text
+    body = [p for (name, p) in stub_kaipoke.calls if name == "apply"][-1]
+    assert body["staff_qualifications"] == {"試験　花子": "看護師", "試験　次郎": "准看護師"}
+    for job in (await db.scalars(select(KaipokeJob))).all():
+        assert "staff_qualifications" not in (job.params or {})
+
+
+@pytest.mark.asyncio
 async def test_apply_rejects_already_applied_sheet(client, db, stub_kaipoke) -> None:
     """二重書込ガード: applied 済みシートへの apply は 409。"""
     from app.models.correction_sheet import CorrectionSheet, CorrectionSheetItem

@@ -2413,6 +2413,7 @@ async def trigger_apply(
             apply_month = _months[0]
 
     from app.services.kaipoke.local_diff import item_to_kaipoke_correction
+    from app.services.kaipoke.staff_qualifications import staff_qualifications_payload
 
     job = KaipokeJob(
         job_type="push",
@@ -2485,6 +2486,8 @@ async def trigger_apply(
         "month": apply_month,
         "dry_run": payload.dry_run,
         "headed": True,
+        # 担当の登録に要る職種。らく助の職員の登録を正とする (2026-12-24)。
+        "staff_qualifications": await staff_qualifications_payload(db),
     }
     _attach_credentials(body, await _kaipoke_credentials(db))
 

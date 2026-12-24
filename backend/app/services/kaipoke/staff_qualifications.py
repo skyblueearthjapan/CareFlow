@@ -1,0 +1,39 @@
+"""カイポケへの送信に添える職員の職種 (kaipoke-staff-qualification-send-design-2026-12-24)。
+
+カイポケに担当を登録するには職種が要る。送信側 (RPA) は氏名から職種を引くので、
+らく助の職員の登録 (``staff.qualification``) を正として送信のたびに渡す。
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.staff import Staff
+
+#: カイポケの職種の欄と同じ書き方のものだけを渡す。
+SENDABLE_QUALIFICATIONS: Final = ("看護師", "准看護師")
+
+
+async def staff_qualifications_payload(db: AsyncSession) -> dict[str, str]:
+    """削除済みでない職員の 氏名 → 職種。
+
+    職種が未登録の職員は入れない。同姓同名で職種が食い違うときも、どちらか
+    分からないので入れない (送信側はカイポケの既定を見て、無ければ登録せずに止める)。
+    """
+    rows = await db.execute(
+        select(Staff.name, Staff.qualification).where(Staff.deleted_at.is_(None))
+    )
+    found: dict[str, set[str | None]] = {}
+    for name, qualification in rows:
+        found.setdefault(name, set()).add(qualification)
+    out: dict[str, str] = {}
+    for name, quals in found.items():
+        if len(quals) != 1:
+            continue
+        (qual,) = quals
+        if qual in SENDABLE_QUALIFICATIONS:
+            out[name] = qual
+    return out
