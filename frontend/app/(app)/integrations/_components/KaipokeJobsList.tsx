@@ -90,6 +90,8 @@ const REASON_TEXT: Record<string, string> = {
   old_row_remains_duplicate:
     '足せましたが、前の予定が残っています（二重なのでカイポケで消してください）',
   add_failed_rolled_back: '足せなかったので、前の予定を入れ戻しました',
+  rolled_back_without_staff:
+    '前の予定を入れ戻しましたが、担当が空です（カイポケで担当を入れてください）',
   grade_change_rollback: '区分を変えられなかったので、前の予定を入れ戻しました',
   add_failed_row_lost: '足せず、前の予定も消えています（カイポケで入れてください）',
   add_may_have_registered: '登録できたかもしれません（カイポケで確かめてください）',

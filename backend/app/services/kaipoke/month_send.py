@@ -95,6 +95,9 @@ _PLAIN_REASONS: Final = {
     ),
     "old_row_remains_duplicate": "追加はできましたが、前の予定が残っています（カイポケで消してください）",
     "add_failed_rolled_back": "追加できず、前の予定に戻しました",
+    "rolled_back_without_staff": (
+        "追加できず、前の予定に戻しましたが、担当が空です（カイポケで担当を入れてください）"
+    ),
     "grade_change_rollback": "追加できず、前の予定に戻しました",
     "add_failed_row_lost": "追加できず、前の予定も消えました（カイポケで入れてください）",
     "add_failed_old_row_intact": "追加できませんでした（前の予定はそのままです）",
