@@ -62,7 +62,12 @@ import {
   inactiveStatusLabel,
   isPlaceablePatientStatus,
   patientReadToFormValues,
+  VISIT_CATEGORY_OPTIONS,
+  VISIT_CATEGORY_LABEL,
   emptyPatientFormValues,
+  isSchedulableStatus,
+  patientRequiredErrors,
+  type PatientRequiredErrors,
   type WeekdayKey,
   type PatientFormValues,
   type WeeklyPattern,
@@ -96,7 +101,8 @@ import { isAdminRole } from '@/lib/rbac';
 import { formatNgStaffNames } from '@/lib/schemas/patient_ng_staff';
 import { useCreatePendingRequest } from '@/lib/queries/pending_requests';
 import { useGeocode } from '@/lib/queries/geocoding';
-import { useResolveOffice } from '@/lib/queries/offices';
+import { apiErrorMessage } from '@/lib/api/errorMessage';
+import { useOffices, useResolveOffice } from '@/lib/queries/offices';
 import type { PatientRead } from '@/lib/schemas/patient';
 import type { BoardOffice } from '@/lib/schemas/v2/board';
 import {
@@ -626,7 +632,8 @@ function KarteNextVisits({ patientId, wp }: { patientId: string; wp: WeeklyPatte
  *
  * - 初期値: edit は `patientReadToFormValues(patient)`、create は `emptyPatientFormValues`
  *   (デスクトップ PatientForm と同源・ドリフト防止)。
- * - 編集対象: name/code/kana/sex/status/insurance/address/sex_restriction/
+ * - 編集対象: name/code/kana/sex/status/insurance/visit_category/address/
+ *   primary_office_id/sex_restriction/
  *   requires_multiple_staff/note ＋ weekly_pattern (frequency_per_week/visit_frequency/
  *   preferred_weekdays(月〜日)/service_minutes/time_type/preferred_start/preferred_end)。
  *   special_weekly_pattern (特別週) / 固定訪問 (PFV) は対象外。
@@ -669,6 +676,16 @@ function KarteEditSheet({
   const [sex, setSex] = useState<PatientFormValues['sex']>(initial.sex);
   const [status, setStatus] = useState<PatientFormValues['status']>(initial.status);
   const [insurance, setInsurance] = useState<PatientFormValues['insurance']>(initial.insurance);
+  const [visitCategory, setVisitCategory] = useState<PatientFormValues['visit_category']>(
+    initial.visit_category,
+  );
+  const [officeId, setOfficeId] = useState(initial.primary_office_id);
+  /** 主担当拠点を手で選んだか (選んだ後は、住所からの判定で上書きしない)。 */
+  const [officePicked, setOfficePicked] = useState(false);
+  const { allOffices } = useOffices({ limit: 500 });
+  // カイポケへの送信に要る項目の抜け (稼働中のときだけ)。
+  const [required, setRequired] = useState<PatientRequiredErrors>({});
+  const mark = isSchedulableStatus(status) ? '（必須）' : '';
   const [address, setAddress] = useState(initial.address);
   const [sexRestriction, setSexRestriction] = useState<PatientFormValues['sex_restriction']>(
     initial.sex_restriction,
@@ -724,6 +741,10 @@ function KarteEditSheet({
     patientId: patient?.id ?? '',
     patientName: patient?.name ?? initial.name,
     initialStatus: initial.status,
+    saveFieldsFirst: {
+      initial,
+      save: (values) => updateMut.mutateAsync({ ...values, __omitStatus: true }),
+    },
     onStatusChanged: (message) => {
       statusToastRef.current = message;
     },
@@ -740,15 +761,12 @@ function KarteEditSheet({
             onSaved();
             resolve();
           },
-          onError: () => {
+          onError: (e) => {
             // ステータスは変わっている (status-change は成功済み) ので必ず伝える。
             const statusMsg = statusToastRef.current;
             statusToastRef.current = null;
-            onToast?.(
-              statusMsg
-                ? `${statusMsg} / カルテの更新に失敗しました`
-                : 'カルテの更新に失敗しました',
-            );
+            const failed = `カルテの更新に失敗しました：${apiErrorMessage(e, '不明なエラー')}`;
+            onToast?.(statusMsg ? `${statusMsg} / ${failed}` : failed);
             resolve();
           },
         });
@@ -776,8 +794,24 @@ function KarteEditSheet({
     // 住所変更時のみ best-effort で再ジオコード + 拠点解決。重く結合せず、失敗は黙殺。
     let lat = initial.lat;
     let lng = initial.lng;
-    let primaryOfficeId = initial.primary_office_id;
+    let primaryOfficeId = officeId;
     const trimmedAddress = address.trim();
+    const willResolveOffice = addressChanged && trimmedAddress.length >= 5 && !officePicked;
+    /** 抜けがあれば欄に出して true を返す。 */
+    const stopIfMissing = (office: string): boolean => {
+      const missing = patientRequiredErrors({
+        status,
+        insurance,
+        visit_category: visitCategory,
+        primary_office_id: office,
+      });
+      setRequired(missing);
+      const first = Object.values(missing)[0];
+      if (first) onToast?.(first);
+      return first !== undefined;
+    };
+    // 拠点は住所から決まることがあるので、その前は拠点の抜けでは止めない。
+    if (stopIfMissing(primaryOfficeId || (willResolveOffice ? 'pending' : ''))) return;
     if (addressChanged) {
       // 住所が変わったのに古い位置を送らない (設計 2026-10-22)。求められなければ lat/lng は
       // 送らず、サーバーが位置を求め直す (求められなければ 422 で知らせる)。
@@ -794,12 +828,14 @@ function KarteEditSheet({
       }
       try {
         const resolved = await resolveMut.mutateAsync(trimmedAddress);
-        if (resolved.confidence !== 'none' && resolved.office_id) {
+        if (!officePicked && resolved.confidence !== 'none' && resolved.office_id) {
           primaryOfficeId = resolved.office_id;
+          setOfficeId(resolved.office_id);
         }
       } catch {
         // 拠点解決失敗 → primary_office_id は据え置き。
       }
+      if (stopIfMissing(primaryOfficeId)) return;
     }
 
     const preferred_weekdays: WeekdayKey[] = WEEKDAY_KEYS.filter((d) => weekdays[d]);
@@ -831,6 +867,7 @@ function KarteEditSheet({
       sex,
       status,
       insurance,
+      visit_category: visitCategory,
       // 住所 2 つ (設計 2026-10-22): 訪問先が「保険証の住所と同じ」の方は、ここで直した住所を
       // 保険証の住所にも入れる (そうしないと送る中身で保険証の住所に戻ってしまう)。
       // 「別の場所」の方は訪問先だけが変わる。
@@ -853,7 +890,8 @@ function KarteEditSheet({
           onToast?.('✓ 患者を登録しました');
           onSaved();
         },
-        onError: () => onToast?.('患者の登録に失敗しました'),
+        onError: (e) =>
+          onToast?.(`患者の登録に失敗しました：${apiErrorMessage(e, '不明なエラー')}`),
       });
       return;
     }
@@ -975,21 +1013,32 @@ function KarteEditSheet({
           </Field>
         </div>
 
-        <Field label="保険">
-          <select
-            style={cfInput}
-            value={insurance}
-            aria-label="保険"
-            onChange={(e) => setInsurance(e.target.value as PatientFormValues['insurance'])}
-          >
-            <option value="">未選択</option>
-            {INSURANCE_OPTIONS.map((v) => (
-              <option key={v} value={v}>
-                {INSURANCE_LABEL[v]}
-              </option>
-            ))}
-          </select>
-        </Field>
+        <div style={{ display: 'flex', gap: 12 }}>
+          <Field label={`保険${mark}`} flex>
+            <select
+              style={cfInput}
+              value={insurance}
+              aria-label="保険"
+              onChange={(e) => setInsurance(e.target.value as PatientFormValues['insurance'])}
+            >
+              <option value="">未選択</option>
+              {INSURANCE_OPTIONS.map((v) => (
+                <option key={v} value={v}>
+                  {INSURANCE_LABEL[v]}
+                </option>
+              ))}
+            </select>
+            <RequiredError message={required.insurance} />
+          </Field>
+          <Field label={`訪問看護区分${mark}`} flex>
+            <VisitCategorySelect
+              value={visitCategory}
+              onChange={setVisitCategory}
+              allowEmpty={!initial.visit_category}
+            />
+            <RequiredError message={required.visit_category} />
+          </Field>
+        </div>
 
         <Field label="ご住所">
           <input
@@ -1002,6 +1051,26 @@ function KarteEditSheet({
           <div style={{ fontSize: 10.5, color: _INK2, marginTop: 5, lineHeight: 1.5 }}>
             ※ 住所を変更すると、保存時に緯度経度・主担当拠点を自動で取り直します。
           </div>
+        </Field>
+
+        <Field label={`主担当拠点${mark}`}>
+          <select
+            style={cfInput}
+            value={officeId}
+            aria-label="主担当拠点"
+            onChange={(e) => {
+              setOfficeId(e.target.value);
+              setOfficePicked(e.target.value !== '');
+            }}
+          >
+            <option value="">未選択（住所から決めます）</option>
+            {allOffices.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.name}
+              </option>
+            ))}
+          </select>
+          <RequiredError message={required.primary_office_id} />
         </Field>
 
         {/* 訪問条件 (PC 版「訪問条件」Card と同じ括り)。関係エディタ
@@ -1716,6 +1785,9 @@ export function SuggestSheet({
   const [karteKana, setKarteKana] = useState('');
   const [karteSex, setKarteSex] = useState<'' | (typeof SEX_OPTIONS)[number]>('');
   const [karteInsurance, setKarteInsurance] = useState<'' | (typeof INSURANCE_OPTIONS)[number]>('');
+  const [karteVisitCategory, setKarteVisitCategory] =
+    useState<PatientFormValues['visit_category']>('');
+  const [karteRequired, setKarteRequired] = useState<PatientRequiredErrors>({});
 
   // StageB: 採用した枠 (曜日 → 提案枠)。週N日なら各曜日 1 枠を選んで積む。
   // 同じ曜日を再タップすると採用解除 (toggle)。
@@ -1879,15 +1951,28 @@ export function SuggestSheet({
       kana: karteKana.trim(),
       sex: karteSex,
       insurance: karteInsurance,
+      visit_category: karteVisitCategory,
       address: addr.trim(),
       lat: null,
       lng: null,
       sex_restriction: sexRestriction,
       requires_multiple_staff: requiresMultipleStaff,
-      // 直近 propose 結果が住所から解決した担当拠点。propose 未実行 / None なら
-      // 載せず (患者の primary_office_id は applier 側で NULL のまま)。
-      primary_office_id: result?.resolved_office_id ?? null,
+      // 直近 propose 結果が住所から解決した担当拠点。住所から決まらないときは、
+      // 採用した枠の拠点 (「この枠に入れる」と同じ決め方)。
+      primary_office_id: result?.resolved_office_id ?? [...adopted.values()][0]?.office_id ?? null,
     };
+    const missing = patientRequiredErrors({
+      status: 'active',
+      insurance: karte.insurance,
+      visit_category: karte.visit_category,
+      primary_office_id: karte.primary_office_id ?? '',
+    });
+    setKarteRequired(missing);
+    const firstMissing = Object.values(missing)[0];
+    if (firstMissing) {
+      onToast(firstMissing);
+      return;
+    }
     const schedule: DesiredSchedule = {
       frequency_per_week: frequencyPerWeek,
       visit_frequency: visitFrequency,
@@ -1906,7 +1991,7 @@ export function SuggestSheet({
           onToast('✓ 提案を作成しました（承認待ち）');
           onClose();
         },
-        onError: () => onToast('提案の作成に失敗しました'),
+        onError: (e) => onToast(`提案の作成に失敗しました：${apiErrorMessage(e, '不明なエラー')}`),
       },
     );
   };
@@ -2010,6 +2095,9 @@ export function SuggestSheet({
             onSex={setKarteSex}
             insurance={karteInsurance}
             onInsurance={setKarteInsurance}
+            visitCategory={karteVisitCategory}
+            onVisitCategory={setKarteVisitCategory}
+            required={karteRequired}
           />
         )}
 
@@ -2934,6 +3022,9 @@ function KarteFormSection({
   onSex,
   insurance,
   onInsurance,
+  visitCategory,
+  onVisitCategory,
+  required,
 }: {
   name: string;
   onName: (v: string) => void;
@@ -2945,6 +3036,10 @@ function KarteFormSection({
   onSex: (v: '' | (typeof SEX_OPTIONS)[number]) => void;
   insurance: '' | (typeof INSURANCE_OPTIONS)[number];
   onInsurance: (v: '' | (typeof INSURANCE_OPTIONS)[number]) => void;
+  visitCategory: PatientFormValues['visit_category'];
+  onVisitCategory: (v: PatientFormValues['visit_category']) => void;
+  /** カイポケへの送信に要る項目の抜け (申請を押したときに出す)。 */
+  required: PatientRequiredErrors;
 }) {
   return (
     <div
@@ -3020,7 +3115,7 @@ function KarteFormSection({
             ))}
           </select>
         </Field>
-        <Field label="保険" flex>
+        <Field label="保険（必須）" flex>
           <select
             style={cfInput}
             value={insurance}
@@ -3034,8 +3129,50 @@ function KarteFormSection({
               </option>
             ))}
           </select>
+          <RequiredError message={required.insurance} />
         </Field>
       </div>
+
+      <Field label="訪問看護区分（必須）">
+        <VisitCategorySelect value={visitCategory} onChange={onVisitCategory} allowEmpty />
+        <RequiredError message={required.visit_category} />
+      </Field>
+    </div>
+  );
+}
+
+/** 訪問看護区分 (精神科／一般)。新規は未選択で始める。 */
+function VisitCategorySelect({
+  value,
+  onChange,
+  allowEmpty,
+}: {
+  value: PatientFormValues['visit_category'];
+  onChange: (v: PatientFormValues['visit_category']) => void;
+  allowEmpty: boolean;
+}) {
+  return (
+    <select
+      style={cfInput}
+      value={value}
+      aria-label="訪問看護区分"
+      onChange={(e) => onChange(e.target.value as PatientFormValues['visit_category'])}
+    >
+      {allowEmpty && <option value="">未選択</option>}
+      {VISIT_CATEGORY_OPTIONS.map((v) => (
+        <option key={v} value={v}>
+          {VISIT_CATEGORY_LABEL[v]}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function RequiredError({ message }: { message: string | undefined }) {
+  if (!message) return null;
+  return (
+    <div role="alert" style={{ fontSize: 11, color: '#B3261E', marginTop: 5, lineHeight: 1.5 }}>
+      {message}
     </div>
   );
 }
@@ -3411,6 +3548,9 @@ export function PlacementSheet({
   const [karteKana, setKarteKana] = useState('');
   const [karteSex, setKarteSex] = useState<'' | (typeof SEX_OPTIONS)[number]>('');
   const [karteInsurance, setKarteInsurance] = useState<'' | (typeof INSURANCE_OPTIONS)[number]>('');
+  const [karteVisitCategory, setKarteVisitCategory] =
+    useState<PatientFormValues['visit_category']>('');
+  const [karteRequired, setKarteRequired] = useState<PatientRequiredErrors>({});
   const [addr, setAddr] = useState('');
   const [sexRestriction, setSexRestriction] = useState<
     '' | (typeof SEX_RESTRICTION_OPTIONS)[number]
@@ -3610,6 +3750,7 @@ export function PlacementSheet({
       kana: karteKana.trim(),
       sex: karteSex,
       insurance: karteInsurance,
+      visit_category: karteVisitCategory,
       address: addr.trim(),
       lat: null,
       lng: null,
@@ -3617,6 +3758,18 @@ export function PlacementSheet({
       requires_multiple_staff: requiresMultipleStaff,
       primary_office_id: ctx.officeId,
     };
+    const missing = patientRequiredErrors({
+      status: 'active',
+      insurance: karte.insurance,
+      visit_category: karte.visit_category,
+      primary_office_id: ctx.officeId,
+    });
+    setKarteRequired(missing);
+    const firstMissing = Object.values(missing)[0];
+    if (firstMissing) {
+      onToast(firstMissing);
+      return;
+    }
     const schedule: DesiredSchedule = {
       frequency_per_week: 1,
       visit_frequency: 'every',
@@ -3849,6 +4002,9 @@ export function PlacementSheet({
               onSex={setKarteSex}
               insurance={karteInsurance}
               onInsurance={setKarteInsurance}
+              visitCategory={karteVisitCategory}
+              onVisitCategory={setKarteVisitCategory}
+              required={karteRequired}
             />
             <Field label="ご住所">
               <input

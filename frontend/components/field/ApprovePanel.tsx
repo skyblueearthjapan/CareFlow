@@ -34,6 +34,7 @@ import type { PendingRequestV2Read, RequestType } from '@/lib/schemas/pending_re
 import { INSURANCE_LABEL, SEX_LABEL } from '@/lib/schemas/patient';
 import { WEEKDAY_INT_TO_JA } from '@/lib/field/patientCreate';
 import { ApiError } from '@/lib/api-client';
+import { apiErrorMessage } from '@/lib/api/errorMessage';
 
 import { CF_THEME } from './theme';
 
@@ -540,7 +541,11 @@ export function ApprovePanel({ onToast }: { onToast: (msg: string) => void }) {
       onSuccess: () => onToast('✓ 承認しました'),
       onError: (e) =>
         onToast(
-          e instanceof ApiError && e.status === 409 ? '既に処理済みです' : '承認に失敗しました',
+          e instanceof ApiError && e.status === 409
+            ? '既に処理済みです'
+            : e instanceof ApiError && e.status === 422
+              ? `承認できません：${apiErrorMessage(e)}`
+              : '承認に失敗しました',
         ),
       onSettled: () => setBusyId(null),
     });

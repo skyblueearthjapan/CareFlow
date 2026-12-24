@@ -48,6 +48,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { toast } from '@/components/ui/sonner';
 import { PatientCombobox } from '@/components/master/PatientCombobox';
 import { StaffCombobox } from '@/components/master/StaffCombobox';
+import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { isAdminRole } from '@/lib/rbac';
 import { LEAVE_TYPES } from '@/lib/leave';
 import { monthNumber, upcomingLeaveMonth } from '@/lib/leave-sheet';
@@ -352,7 +353,7 @@ export default function AdminPendingRequestsPage() {
           void invalidateAfterLeave(qc);
         }
       },
-      onError: (err) => setActionError(err.message),
+      onError: (err) => setActionError(apiErrorMessage(err)),
     });
   };
 

@@ -19,6 +19,7 @@ import { RakusukeTitle } from '@/components/brand/Rakusuke';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { useCreateStaff } from '@/lib/queries/staff';
 import {
   STAFF_ROLE_OPTIONS,
@@ -35,6 +36,7 @@ import {
 import {
   StaffFormFields,
   staffContactErrors,
+  staffRequiredErrors,
   type StaffFormState,
 } from '../_components/StaffFormFields';
 
@@ -101,10 +103,11 @@ export default function StaffNewPage() {
   const onSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setErrors({});
+    const formErrors = { ...staffRequiredErrors(form), ...staffContactErrors(form) };
     const payload = toPayload(form);
     const parsed = staffCreateSchema.safeParse(payload);
     if (!parsed.success) {
-      const fieldErrors: Record<string, string> = {};
+      const fieldErrors: Record<string, string> = { ...formErrors };
       for (const issue of parsed.error.issues) {
         const key = issue.path[0]?.toString() ?? '_';
         if (!fieldErrors[key]) fieldErrors[key] = issue.message;
@@ -112,9 +115,8 @@ export default function StaffNewPage() {
       setErrors(fieldErrors);
       return;
     }
-    const contactErrors = staffContactErrors(form);
-    if (Object.keys(contactErrors).length > 0) {
-      setErrors(contactErrors);
+    if (Object.keys(formErrors).length > 0) {
+      setErrors(formErrors);
       return;
     }
     create.mutate(parsed.data);
@@ -135,9 +137,7 @@ export default function StaffNewPage() {
       {create.isError && (
         <Alert variant="destructive">
           <AlertTitle>登録に失敗しました</AlertTitle>
-          <AlertDescription>
-            {create.error instanceof Error ? create.error.message : '不明なエラー'}
-          </AlertDescription>
+          <AlertDescription>{apiErrorMessage(create.error, '不明なエラー')}</AlertDescription>
         </Alert>
       )}
 

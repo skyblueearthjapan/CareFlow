@@ -27,7 +27,9 @@ import * as React from 'react';
 import { toast } from '@/components/ui/sonner';
 import {
   STATUS_LABEL,
+  isSchedulableStatus,
   normalizePatientStatus,
+  patientRequiredErrors,
   statusChangeDirection,
   type PatientFormValues,
   type PatientStatus,
@@ -57,6 +59,14 @@ export interface UsePatientStatusGateOptions {
    * 現場ボード `/m` のように独自トーストを持つ画面はここで差し替える。
    */
   onStatusChanged?: (message: string, result: StatusChangeResult) => void;
+  /**
+   * 保存済みの値と、status 以外の欄の保存。保険などが空の方を「稼働中」にするとき、
+   * status-change はサーバーの保存済みの値で抜けを見て止めるので、画面で入れた欄を先に保存する。
+   */
+  saveFieldsFirst?: {
+    initial: PatientFormValues | undefined;
+    save: (values: PatientFormValues) => Promise<unknown>;
+  };
 }
 
 export interface PatientStatusGateDialogProps {
@@ -67,6 +77,7 @@ export interface PatientStatusGateDialogProps {
   toStatus: PatientStatus;
   onCancel: () => void;
   onDone: (result: StatusChangeResult) => void;
+  beforeChange?: () => Promise<unknown>;
 }
 
 export interface PatientStatusGate {
@@ -122,6 +133,7 @@ export function usePatientStatusGate({
   patientName,
   initialStatus,
   onStatusChanged,
+  saveFieldsFirst,
 }: UsePatientStatusGateOptions): PatientStatusGate {
   const fromStatus = normalizePatientStatus(initialStatus);
   const [pending, setPending] = React.useState<PendingSave | null>(null);
@@ -178,6 +190,14 @@ export function usePatientStatusGate({
     [onStatusChanged],
   );
 
+  // 稼働中にするのに要る欄が、保存済みの値では空のとき (相談中のまま空で保存した方)。
+  const needsFieldsFirst =
+    pending !== null &&
+    isSchedulableStatus(pending.toStatus) &&
+    saveFieldsFirst?.initial !== undefined &&
+    Object.keys(patientRequiredErrors({ ...saveFieldsFirst.initial, status: pending.toStatus }))
+      .length > 0;
+
   return {
     wrapSubmit,
     isAwaitingConfirm: pending !== null,
@@ -190,6 +210,9 @@ export function usePatientStatusGate({
       toStatus: pending?.toStatus ?? fromStatus,
       onCancel: handleCancel,
       onDone: handleDone,
+      ...(needsFieldsFirst && pending && saveFieldsFirst
+        ? { beforeChange: () => saveFieldsFirst.save(pending.values) }
+        : {}),
     },
   };
 }

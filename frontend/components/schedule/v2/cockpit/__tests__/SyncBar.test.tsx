@@ -89,6 +89,7 @@ vi.mock('@/lib/queries/monthSend', () => ({
     // 本物は month が null なら問い合わせない (enabled: false) ので、中身も返らない。
     return { data: month && monthSendState ? { active: { state: monthSendState } } : undefined };
   },
+  useMonthStatus: () => ({ data: undefined }),
 }));
 vi.mock('@/components/daily-sync/DailySyncBar', () => ({
   useDailySyncBand: (officeId: string | null) => {
@@ -689,6 +690,78 @@ describe('SyncBar — ⇧ カイポケへ送る', () => {
     expect(within(blocked).getByTestId('sync-out-send')).toBeDisabled();
     const ok = rows.find((r) => r !== blocked)!;
     expect(within(ok).getByTestId('sync-out-send')).toBeEnabled();
+  });
+
+  it('登録の抜けの行は送れず、送る前の確認を一覧の上に出す', async () => {
+    unsentMutateAsync.mockResolvedValue({
+      ...EMPTY_SUMMARY,
+      items: [
+        item(ITEM_FUTURE, FUTURE_DAY),
+        { ...item(ITEM_NA, FUTURE_DAY), blocked_code: 'staff_qualification_missing' },
+      ],
+      sendable_count: 1,
+      incomplete_count: 1,
+      send_check: {
+        blocked: [
+          {
+            code: 'staff_qualification_missing',
+            subject_type: 'staff',
+            subject_id: 'staff-1',
+            name: '職員A',
+            count: 1,
+            message: '職員Aさん：資格が未登録です（1 件）',
+          },
+        ],
+        notices: [],
+      },
+    });
+    renderBar();
+    await openOutPanel();
+
+    expect(screen.getByTestId('sync-open-out')).toHaveTextContent('⇧ カイポケへ送る 1');
+    const blocked = screen
+      .getAllByTestId('sync-out-row')
+      .find((r) => r.textContent?.includes('登録の抜け'))!;
+    expect(within(blocked).getByTestId('sync-out-send')).toBeDisabled();
+    const check = screen.getByTestId('send-check-blocked');
+    expect(check).toHaveTextContent('送れない予定が 1 件あります');
+    const all = screen.getByTestId('sync-unsent-send-all');
+    expect(check.compareDocumentPosition(all)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    fireEvent.click(all);
+    fireEvent.click(all);
+    await waitFor(() =>
+      expect(startApplyMutateAsync).toHaveBeenCalledWith({
+        sheetId: SHEET_ID,
+        dryRun: false,
+        itemIds: [ITEM_FUTURE],
+      }),
+    );
+  });
+
+  it('確かめてほしいこと (notices) だけなら、送信ボタンは止めない', async () => {
+    unsentMutateAsync.mockResolvedValue({
+      ...EMPTY_SUMMARY,
+      items: [item(ITEM_FUTURE, FUTURE_DAY)],
+      sendable_count: 1,
+      send_check: {
+        blocked: [],
+        notices: [
+          {
+            code: 'staff_not_seen_in_kaipoke',
+            subject_type: 'staff',
+            subject_id: 'staff-1',
+            name: '職員A',
+            count: 1,
+            message: '職員Aさん（1 件）',
+          },
+        ],
+      },
+    });
+    renderBar();
+    await openOutPanel();
+    expect(screen.getByTestId('send-check-not-seen')).toBeInTheDocument();
+    expect(screen.getByTestId('sync-unsent-send-all')).toBeEnabled();
+    expect(screen.getByTestId('sync-out-send')).toBeEnabled();
   });
 
   it('「全件送る」は担当なしを外して送る (混在時)', async () => {
@@ -1789,6 +1862,22 @@ describe('SyncBar — 月をまたぐ週の ⇧ (段階 3 §16-3)', () => {
     const row2 = screen.getByTestId(`sync-out-cross-month-${M2}`);
     expect(row2).toHaveTextContent('送れる 0 件');
     expect(row2).toHaveTextContent('送れない 2 件（准看・一般 1・担当なし 1）');
+    expect(screen.getByTestId(`sync-out-cross-send-${M2}`)).toBeDisabled();
+  });
+
+  it('月をまたぐ週でも、登録の抜けの行は送れない行に数える', async () => {
+    await readCross([
+      {
+        ...crossItem('00000000-0000-4000-8000-0000000000f8', CROSS_END),
+        blocked_code: 'patient_insurance_missing',
+      },
+    ]);
+    expect(screen.getByTestId('sync-status')).toHaveTextContent(
+      '⚠ らく助から送れない予定が 1 件あります',
+    );
+    expect(screen.getByTestId(`sync-out-cross-month-${M2}`)).toHaveTextContent(
+      '送れない 1 件（登録の抜け 1）',
+    );
     expect(screen.getByTestId(`sync-out-cross-send-${M2}`)).toBeDisabled();
   });
 

@@ -46,6 +46,9 @@ describe('OfficeForm (Phase G-45)', () => {
     fireEvent.change(screen.getByRole('textbox', { name: /拠点名/ }) as HTMLInputElement, {
       target: { value: 'g45-test-office' },
     });
+    fireEvent.change(screen.getByRole('textbox', { name: /カイポケ上の事業所名/ }), {
+      target: { value: 'カイポケの事業所' },
+    });
     await act(async () => {
       fireEvent.submit(screen.getByRole('button', { name: '作成' }).closest('form')!);
     });
@@ -60,7 +63,11 @@ describe('OfficeForm (Phase G-45)', () => {
     const onSubmit = vi.fn();
     render(
       <OfficeForm
-        initial={{ name: 'tsuga', operating_weekdays: [0, 1, 2, 3, 4] }}
+        initial={{
+          name: 'tsuga',
+          kaipoke_name: 'カイポケの事業所',
+          operating_weekdays: [0, 1, 2, 3, 4],
+        }}
         onSubmit={onSubmit}
       />,
     );
@@ -85,7 +92,11 @@ describe('OfficeForm (Phase G-45)', () => {
     const onSubmit = vi.fn();
     render(
       <OfficeForm
-        initial={{ name: 'mut', operating_weekdays: [0, 1, 2, 3, 4, 5] }}
+        initial={{
+          name: 'mut',
+          kaipoke_name: 'カイポケの事業所',
+          operating_weekdays: [0, 1, 2, 3, 4, 5],
+        }}
         onSubmit={onSubmit}
       />,
     );
@@ -103,7 +114,12 @@ describe('OfficeForm (Phase G-45)', () => {
 
   it('blocks submit when operating_weekdays becomes empty (= 0 days)', async () => {
     const onSubmit = vi.fn();
-    render(<OfficeForm initial={{ name: 'empty', operating_weekdays: [0] }} onSubmit={onSubmit} />);
+    render(
+      <OfficeForm
+        initial={{ name: 'empty', kaipoke_name: 'カイポケの事業所', operating_weekdays: [0] }}
+        onSubmit={onSubmit}
+      />,
+    );
 
     // 唯一の 月 toggle を外して 0 個状態にする.
     fireEvent.click(screen.getByTestId('operating-weekdays-toggle-0'));
@@ -163,7 +179,7 @@ describe('OfficeForm — 略称・並び順・カイポケ上の事業所名 (�
     );
     expect(screen.getByRole('textbox', { name: '略称' })).toHaveValue('津');
     expect(screen.getByRole('spinbutton', { name: '並び順' })).toHaveValue(2);
-    expect(screen.getByRole('textbox', { name: 'カイポケ上の事業所名' })).toHaveValue(
+    expect(screen.getByRole('textbox', { name: /カイポケ上の事業所名/ })).toHaveValue(
       '(ST)よりより都賀支店',
     );
 
@@ -176,11 +192,16 @@ describe('OfficeForm — 略称・並び順・カイポケ上の事業所名 (�
     expect(arg.kaipoke_name).toBe('(ST)よりより都賀支店');
   });
 
-  it('空欄は null (略称は拠点名の 1 文字目・並び順は名前順・カイポケは拠点名に戻る)', async () => {
+  it('空欄は null (略称は拠点名の 1 文字目・並び順は名前順)', async () => {
     const onSubmit = vi.fn();
     render(
       <OfficeForm
-        initial={{ name: '幕張', short_label: '幕', sort_order: 3 }}
+        initial={{
+          name: '幕張',
+          kaipoke_name: 'カイポケの事業所',
+          short_label: '幕',
+          sort_order: 3,
+        }}
         onSubmit={onSubmit}
       />,
     );
@@ -202,12 +223,28 @@ describe('OfficeForm — 略称・並び順・カイポケ上の事業所名 (�
     const arg = onSubmit.mock.calls[0]![0];
     expect(arg.short_label).toBeNull();
     expect(arg.sort_order).toBeNull();
-    expect(arg.kaipoke_name).toBeNull();
+  });
+
+  it('カイポケ上の事業所名が空なら保存せず、欄のそばに出す', async () => {
+    const onSubmit = vi.fn();
+    render(<OfficeForm initial={{ name: '幕張', kaipoke_name: '' }} onSubmit={onSubmit} />);
+    await act(async () => {
+      fireEvent.submit(screen.getByRole('button', { name: '作成' }).closest('form')!);
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(
+      screen.getByText('カイポケ上の事業所名を入れてください（カイポケへの送信に要ります）'),
+    ).toBeInTheDocument();
   });
 
   it('使っている略称を変えて「やめる」と保存しない', async () => {
     const onSubmit = vi.fn();
-    render(<OfficeForm initial={{ name: '都賀', short_label: '津' }} onSubmit={onSubmit} />);
+    render(
+      <OfficeForm
+        initial={{ name: '都賀', kaipoke_name: 'カイポケの事業所', short_label: '津' }}
+        onSubmit={onSubmit}
+      />,
+    );
     fireEvent.change(screen.getByRole('textbox', { name: '略称' }), { target: { value: '都' } });
     await act(async () => {
       fireEvent.submit(screen.getByRole('button', { name: '作成' }).closest('form')!);
@@ -222,7 +259,12 @@ describe('OfficeForm — 略称・並び順・カイポケ上の事業所名 (�
 
   it('略称の無かった拠点に略称を入れるときは確認しない', async () => {
     const onSubmit = vi.fn();
-    render(<OfficeForm initial={{ name: '幕張' }} onSubmit={onSubmit} />);
+    render(
+      <OfficeForm
+        initial={{ name: '幕張', kaipoke_name: 'カイポケの事業所' }}
+        onSubmit={onSubmit}
+      />,
+    );
     fireEvent.change(screen.getByRole('textbox', { name: '略称' }), { target: { value: '幕' } });
     await act(async () => {
       fireEvent.submit(screen.getByRole('button', { name: '作成' }).closest('form')!);

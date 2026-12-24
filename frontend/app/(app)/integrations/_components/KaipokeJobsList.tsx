@@ -73,6 +73,16 @@ const REASON_TEXT: Record<string, string> = {
   unassigned: '担当がいないので、送っていません',
   rpa_unsupported: 'この区分の予定は送れないので、送っていません',
   month_boundary: '月をまたぐ日の移動なので、カイポケで手で動かしてください',
+  staff_qualification_missing:
+    '担当の資格が未登録なので、送っていません（職員の登録で資格を入れてください）',
+  staff_qualification_ambiguous:
+    '同じ名前の職員で資格が食い違うので、送っていません（職員の登録を合わせてください）',
+  patient_insurance_missing:
+    '保険が未登録なので、送っていません（患者の登録で保険を入れてください）',
+  patient_office_missing:
+    '主担当拠点が未登録なので、送っていません（患者の登録で拠点を入れてください）',
+  visit_time_invalid:
+    '開始と終了の時刻が逆か同じなので、送っていません（予定の時刻を合わせてください）',
   user_not_found: 'カイポケで利用者の名前が見つかりません',
   entry_not_found: 'カイポケで、その予定が見つかりません',
   delete_button_not_found: 'カイポケで予定を消せませんでした',

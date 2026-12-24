@@ -14,6 +14,7 @@
 import { z } from 'zod';
 
 import { CorrectionItemReadSchema } from '@/lib/schemas/integration';
+import { sendCheckSchema } from '@/lib/schemas/sendCheck';
 import { eventReadSchema } from '@/lib/schemas/staff-events';
 
 const isoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日付は YYYY-MM-DD 形式です');
@@ -398,6 +399,10 @@ export const unsentSummaryReadSchema = z.object({
    * 旧 BE 応答では欠けるので既定 0。
    */
   unassigned_count: z.number().int().default(0),
+  /** 登録の抜けなど (items[].blocked_code) で送れない件数。上のどれとも二重に数えない。 */
+  incomplete_count: z.number().int().catch(0),
+  /** 送る前の確認 (送れない予定・確かめてほしいこと)。旧 BE 応答では空。 */
+  send_check: sendCheckSchema,
   /**
    * 非稼働患者ごとの取消まとめ (§3-5)。旧 BE 応答では欠けるので既定 []。
    * 「◯◯様 入院中の取消 N 件」の 1 行に束ねて出す。

@@ -365,6 +365,11 @@ describe('PlacementSheet 赤警告 (容量超過) の強行', () => {
     fireEvent.change(screen.getByLabelText('強行理由'), {
       target: { value: '管理者判断で増枠' },
     });
+    // 保険・訪問看護区分が空のうちは申請されない (カイポケへの送信に要る)。
+    fireEvent.click(screen.getByText('警告を承知して配置を申請'));
+    expect(createMutate).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('保険'), { target: { value: 'medical' } });
+    fireEvent.change(screen.getByLabelText('訪問看護区分'), { target: { value: 'psychiatric' } });
     fireEvent.click(screen.getByText('警告を承知して配置を申請'));
     expect(createMutate).toHaveBeenCalledTimes(1);
     const arg = createMutate.mock.calls[0]![0] as {

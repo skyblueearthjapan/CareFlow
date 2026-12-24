@@ -96,6 +96,7 @@ describe('buildPatientCreatePayload', () => {
     kana: 'アオヤギ アイ',
     sex: 'female',
     insurance: 'medical',
+    visit_category: 'general',
     address: '千葉市稲毛区小仲台6-2-1',
     lat: 35.63,
     lng: 140.11,
@@ -122,6 +123,7 @@ describe('buildPatientCreatePayload', () => {
     expect(p.kana).toBe('アオヤギ アイ');
     expect(p.sex).toBe('female');
     expect(p.insurance).toBe('medical');
+    expect(p.visit_category).toBe('general');
     expect(p.address).toBe('千葉市稲毛区小仲台6-2-1');
     expect(p.lat).toBe(35.63);
     expect(p.lng).toBe(140.11);
@@ -147,6 +149,7 @@ describe('buildPatientCreatePayload', () => {
       kana: '',
       sex: '',
       insurance: '',
+      visit_category: '',
       address: '',
       lat: null,
       lng: null,
@@ -159,6 +162,7 @@ describe('buildPatientCreatePayload', () => {
     expect('kana' in p).toBe(false);
     expect('sex' in p).toBe(false);
     expect('insurance' in p).toBe(false);
+    expect('visit_category' in p).toBe(false);
     expect('address' in p).toBe(false);
     expect('lat' in p).toBe(false);
     expect('lng' in p).toBe(false);
@@ -173,6 +177,7 @@ describe('buildPatientCreatePayload', () => {
       kana: '',
       sex: '',
       insurance: '',
+      visit_category: '',
       address: '',
       lat: null,
       lng: null,

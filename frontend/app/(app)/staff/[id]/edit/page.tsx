@@ -34,6 +34,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/sonner';
 import { RecordNavigator, type NavigatorRecord } from '@/components/RecordNavigator';
+import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { useStaffOverrides, type OverrideRange } from '@/lib/queries/staff-overrides';
 import { useStaffShifts } from '@/lib/queries/staff-shifts';
 import {
@@ -63,6 +64,7 @@ import { DeleteConfirmModal } from '../../_components/DeleteConfirmModal';
 import {
   StaffFormFields,
   staffContactErrors,
+  staffRequiredErrors,
   type StaffFormState,
 } from '../../_components/StaffFormFields';
 import { EventsCard } from '../_components/EventsCard';
@@ -253,10 +255,11 @@ export default function StaffEditPage() {
   const onSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setErrors({});
+    const formErrors = { ...staffRequiredErrors(form), ...staffContactErrors(form) };
     const payload = toPayload(form);
     const parsed = staffUpdateSchema.safeParse(payload);
     if (!parsed.success) {
-      const fieldErrors: Record<string, string> = {};
+      const fieldErrors: Record<string, string> = { ...formErrors };
       for (const issue of parsed.error.issues) {
         const key = issue.path[0]?.toString() ?? '_';
         if (!fieldErrors[key]) fieldErrors[key] = issue.message;
@@ -264,9 +267,8 @@ export default function StaffEditPage() {
       setErrors(fieldErrors);
       return;
     }
-    const contactErrors = staffContactErrors(form);
-    if (Object.keys(contactErrors).length > 0) {
-      setErrors(contactErrors);
+    if (Object.keys(formErrors).length > 0) {
+      setErrors(formErrors);
       return;
     }
 
@@ -339,9 +341,7 @@ export default function StaffEditPage() {
       {update.isError && (
         <Alert variant="destructive">
           <AlertTitle>更新に失敗しました</AlertTitle>
-          <AlertDescription>
-            {update.error instanceof Error ? update.error.message : '不明なエラー'}
-          </AlertDescription>
+          <AlertDescription>{apiErrorMessage(update.error, '不明なエラー')}</AlertDescription>
         </Alert>
       )}
 

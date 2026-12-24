@@ -431,6 +431,8 @@ const optionalPatientCode = z
 /** Create: `code` は任意 (空欄で backend 自動採番)。他フィールドは base のまま。 */
 export const patientCreateSchema = patientBaseSchema.extend({
   code: optionalPatientCode,
+  /** 空のまま保存できる状態 (相談中など) では送らず、backend の既定に任せる。 */
+  visit_category: optionalEnum(VISIT_CATEGORY_OPTIONS),
 });
 
 /**
@@ -519,6 +521,29 @@ export const patientReadSchema = patientBaseSchema.extend({
   ng_staff_count: z.number().int().nonnegative().optional().default(0),
 });
 
+/** カイポケへの送信に要る患者の項目 (状態が「稼働中」のときだけ必須)。 */
+const PATIENT_REQUIRED_MESSAGES = {
+  insurance: '保険を選んでください（カイポケへの送信に要ります）',
+  visit_category: '訪問看護区分を選んでください（カイポケへの送信に要ります）',
+  primary_office_id: '主担当拠点を選んでください（カイポケへの送信に要ります）',
+} as const;
+export type PatientRequiredErrors = Partial<Record<keyof typeof PATIENT_REQUIRED_MESSAGES, string>>;
+
+/** 必須の抜け (欄名 → 日本語の誤り)。稼働中でなければ空のまま保存できる。 */
+export function patientRequiredErrors(v: {
+  status?: string;
+  insurance?: string;
+  visit_category?: string;
+  primary_office_id?: string;
+}): PatientRequiredErrors {
+  const out: PatientRequiredErrors = {};
+  if (!isSchedulableStatus(v.status)) return out;
+  for (const key of ['insurance', 'visit_category', 'primary_office_id'] as const) {
+    if (!v[key]) out[key] = PATIENT_REQUIRED_MESSAGES[key];
+  }
+  return out;
+}
+
 /**
  * Form-input schema — matches the actual shape that react-hook-form binds
  * to (`weekly_pattern` is a structured dict via WeeklyPatternEditor,
@@ -544,6 +569,13 @@ export const patientFormSchema = patientBaseSchema
     special_week: z.boolean().optional().default(false),
     /** Wave 18: フォームでは plain boolean でバインド。送信時に PATCH 経由で BE に渡す。 */
     requires_multiple_staff: z.boolean().optional().default(false),
+    /** 新規は未選択 ('') で始める (選び忘れに気づけるように)。 */
+    visit_category: optionalEnum(VISIT_CATEGORY_OPTIONS),
+  })
+  .superRefine((v, ctx) => {
+    for (const [key, message] of Object.entries(patientRequiredErrors(v))) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message });
+    }
   });
 
 export type PatientCreate = z.infer<typeof patientCreateSchema>;
@@ -562,8 +594,8 @@ export type PatientFormValues = {
   sex: '' | (typeof SEX_OPTIONS)[number];
   status: (typeof STATUS_OPTIONS)[number];
   insurance: '' | (typeof INSURANCE_OPTIONS)[number];
-  /** 訪問看護区分 (精神科/一般). 既定は精神科 */
-  visit_category: (typeof VISIT_CATEGORY_OPTIONS)[number];
+  /** 訪問看護区分 (精神科/一般)。新規は未選択 ('') で始める。 */
+  visit_category: '' | (typeof VISIT_CATEGORY_OPTIONS)[number];
   /** カイポケ「サービス内容」の上書き (空 = 自動判定) */
   kaipoke_service_content: string;
   /** 保険証の住所 (レセプト・カイポケと同じ)。 */
@@ -590,7 +622,7 @@ export const emptyPatientFormValues: PatientFormValues = {
   sex: '',
   status: 'active',
   insurance: '',
-  visit_category: 'psychiatric',
+  visit_category: '',
   kaipoke_service_content: '',
   insurance_address: '',
   visit_same_as_insurance: true,

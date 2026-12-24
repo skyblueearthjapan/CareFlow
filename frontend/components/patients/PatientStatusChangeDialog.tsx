@@ -32,6 +32,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { jstDateString, formatJstMonthDay } from '@/lib/format/patientStatus';
 import { useChangePatientStatus, usePatientStatusImpact } from '@/lib/queries/patients';
 import {
@@ -60,6 +61,8 @@ export interface PatientStatusChangeDialogProps {
   onCancel: () => void;
   /** status-change 成功。呼び出し元が残りのフォーム項目を PATCH する。 */
   onDone: (result: StatusChangeResult) => void;
+  /** 確定したとき、status-change の前に済ませる保存 (失敗したらステータスは変えない)。 */
+  beforeChange?: () => Promise<unknown>;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -102,6 +105,7 @@ export function PatientStatusChangeDialog({
   toStatus,
   onCancel,
   onDone,
+  beforeChange,
 }: PatientStatusChangeDialogProps) {
   const direction: StatusDirection = statusChangeDirection(fromStatus, toStatus);
 
@@ -111,6 +115,7 @@ export function PatientStatusChangeDialog({
   // 終了のときだけ表示。既定 ON（取消した予定と固定訪問の枠を消す）。
   const [removeSchedule, setRemoveSchedule] = React.useState(true);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  const [saving, setSaving] = React.useState(false);
 
   // 開き直すたびに既定へ戻す（前回「終了する」を選んだ状態が次の患者に残らない）。
   React.useEffect(() => {
@@ -155,15 +160,19 @@ export function PatientStatusChangeDialog({
           : endFromInactive
             ? { status: toStatus, from_date: fromDate, remove_schedule: removeSchedule }
             : { status: toStatus, from_date: fromDate };
+    setSaving(true);
     try {
+      await beforeChange?.();
       const result = await changeMut.mutateAsync(body);
       onDone(result);
     } catch (e) {
-      setErrorMessage(e instanceof Error ? e.message : '不明なエラー');
+      setErrorMessage(apiErrorMessage(e, '不明なエラー'));
+    } finally {
+      setSaving(false);
     }
   };
 
-  const busy = impactQuery.isLoading || changeMut.isPending;
+  const busy = impactQuery.isLoading || changeMut.isPending || saving;
 
   const headline =
     direction === 'reactivate'

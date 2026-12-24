@@ -80,6 +80,7 @@ vi.mock('@/components/master/OfficeCombobox', () => ({
       <option value="">-- 選択 --</option>
       <option value="office-uuid-1">稲毛拠点</option>
       <option value="office-uuid-2">都賀拠点</option>
+      <option value="11111111-1111-4111-8111-111111111111">保存できる拠点</option>
     </select>
   ),
 }));
@@ -157,6 +158,7 @@ import { useGeocode } from '@/lib/queries/geocoding';
 import { prepareFormPayload } from '@/lib/queries/patients';
 import {
   emptyPatientFormValues,
+  patientCreateSchema,
   patientReadToFormValues,
   type PatientFormValues,
   type PatientRead,
@@ -197,6 +199,18 @@ function setupMocks(mutateAsync: Mock = vi.fn().mockResolvedValue(null)) {
   (useAddOfficeAreaCity as Mock).mockReturnValue({ mutateAsync: addAreaCity, isPending: false });
   (useDismissAreaPrompt as Mock).mockReturnValue({ mutateAsync: dismissArea, isPending: false });
   return { addAreaCity, dismissArea };
+}
+
+/** 稼働中のときに必須の 3 つ (保険・訪問看護区分・主担当拠点) のうち、空の欄を選ぶ。 */
+function fillRequired() {
+  const fill = (el: HTMLElement, value: string) => {
+    if ((el as HTMLSelectElement).value === '') fireEvent.change(el, { target: { value } });
+  };
+  act(() => {
+    fill(screen.getByLabelText(/保険区分/), 'medical');
+    fill(screen.getByTestId('visit-category-select'), 'psychiatric');
+    fill(screen.getByTestId('office-combobox'), '11111111-1111-4111-8111-111111111111');
+  });
 }
 
 /** resolve 結果に W-7 の matched_city を含めたモック値を作る。 */
@@ -410,6 +424,7 @@ describe('PatientForm — W12-FE 住所→拠点自動判定', () => {
     expect(checkbox.checked).toBe(true);
 
     // submit
+    fillRequired();
     const submitBtn = screen.getByRole('button', { name: '保存' });
     await act(async () => {
       fireEvent.click(submitBtn);
@@ -432,16 +447,15 @@ describe('PatientForm — W12-FE 住所→拠点自動判定', () => {
   // 区分 (精神科/一般) はカイポケ「サービス内容」のベースを決めるため、
   // フォームから入力でき、保存 payload に載ることを固定する。
 
-  it('10. 訪問看護区分: 既定は精神科でレンダーされる', async () => {
+  it('10. 訪問看護区分: 新規は未選択で始まる (選び忘れに気づけるように)', async () => {
     setupMocks();
 
     render(<PatientForm onSubmit={vi.fn()} />);
 
     const select = screen.getByTestId('visit-category-select') as HTMLSelectElement;
     expect(select).toBeInTheDocument();
-    expect(select.value).toBe('psychiatric');
-    // 選択肢は 2 値 (精神科 / 一般) のみ。
-    expect(Array.from(select.options).map((o) => o.value)).toEqual(['psychiatric', 'general']);
+    expect(select.value).toBe('');
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(['', 'psychiatric', 'general']);
   });
 
   it('11. 訪問看護区分: 「一般」に変更すると submit ペイロードに載る', async () => {
@@ -458,6 +472,7 @@ describe('PatientForm — W12-FE 住所→拠点自動判定', () => {
     });
     expect(select.value).toBe('general');
 
+    fillRequired();
     const submitBtn = screen.getByRole('button', { name: '保存' });
     await act(async () => {
       fireEvent.click(submitBtn);
@@ -485,6 +500,7 @@ describe('PatientForm — W12-FE 住所→拠点自動判定', () => {
       fireEvent.change(override, { target: { value: '精神基本療養費Ⅲ・正看' } });
     });
 
+    fillRequired();
     const submitBtn = screen.getByRole('button', { name: '保存' });
     await act(async () => {
       fireEvent.click(submitBtn);
@@ -512,6 +528,7 @@ describe('PatientForm — W12-FE 住所→拠点自動判定', () => {
       fireEvent.change(nameInput, { target: { value: 'テスト患者' } });
     });
 
+    fillRequired();
     const submitBtn = screen.getByRole('button', { name: '保存' });
     await act(async () => {
       fireEvent.click(submitBtn);
@@ -547,6 +564,7 @@ describe('PatientForm — W12-FE 住所→拠点自動判定', () => {
     const codeInput = screen.getByLabelText(/患者コード/) as HTMLInputElement;
     expect(codeInput.value).toBe('');
 
+    fillRequired();
     const submitBtn = screen.getByRole('button', { name: '保存' });
     await act(async () => {
       fireEvent.click(submitBtn);
@@ -558,6 +576,54 @@ describe('PatientForm — W12-FE 住所→拠点自動判定', () => {
 
     // validation を通過し onSubmit が呼ばれる (code 空でブロックされない)。
     expect(onSubmit).toHaveBeenCalled();
+  });
+
+  // ─── カイポケへの送信に要る項目 (kaipoke-send-required-fields-design-2026-12-24 §A) ───
+
+  async function saveWithName() {
+    act(() => {
+      fireEvent.change(screen.getByLabelText(/氏名/), { target: { value: 'テスト患者' } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    });
+    await flushDebounceAndMutation(0);
+  }
+
+  it('必須: 稼働中で保険・訪問看護区分・主担当拠点が空なら保存せず、欄ごとに出す', async () => {
+    setupMocks();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(<PatientForm onSubmit={onSubmit} />);
+
+    await saveWithName();
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    for (const label of ['保険', '訪問看護区分', '主担当拠点']) {
+      expect(
+        screen.getByText(`${label}を選んでください（カイポケへの送信に要ります）`),
+      ).toBeInTheDocument();
+    }
+  });
+
+  it('必須: 相談中なら 3 つとも空のまま保存でき、訪問看護区分は送らない', async () => {
+    setupMocks();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(<PatientForm onSubmit={onSubmit} />);
+    act(() => {
+      fireEvent.change(screen.getByLabelText(/^(状態|ステータス)/), {
+        target: { value: 'pending' },
+      });
+    });
+
+    await saveWithName();
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const submitted = onSubmit.mock.calls[0]?.[0] as PatientFormValues;
+    const body = JSON.parse(
+      JSON.stringify(patientCreateSchema.parse(prepareFormPayload(submitted))),
+    ) as Record<string, unknown>;
+    expect(body.status).toBe('pending');
+    expect(body).not.toHaveProperty('visit_category');
   });
 
   it('5. ユーザー手動選択後は住所変更で auto-set されない', async () => {
@@ -820,6 +886,7 @@ describe('PatientForm — W12-FE 住所→拠点自動判定', () => {
       });
     }
     async function submitAndGetValues(onSubmit: Mock): Promise<PatientFormValues> {
+      fillRequired();
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: '保存' }));
       });
@@ -863,6 +930,7 @@ describe('PatientForm — W12-FE 住所→拠点自動判定', () => {
       return screen.getByTestId('visit-same-position').textContent ?? '';
     }
     async function clickSave() {
+      fillRequired();
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: '保存' }));
       });

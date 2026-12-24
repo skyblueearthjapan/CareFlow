@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { useCities } from '@/lib/queries/cities';
 import type { Office, OfficeCreate } from '@/lib/schemas/office';
 import { OfficeCreateSchema } from '@/lib/schemas/office';
@@ -58,6 +59,7 @@ export function OfficeForm({
   const [pendingShortChange, setPendingShortChange] = useState<OfficeCreate | null>(null);
   const [cityFilter, setCityFilter] = useState('');
   const [validationMsg, setValidationMsg] = useState<string | null>(null);
+  const [kaipokeNameError, setKaipokeNameError] = useState<string | null>(null);
   // Phase G-45: 拠点稼働曜日.
   const [operatingWeekdays, setOperatingWeekdays] = useState<number[]>(
     initial?.operating_weekdays ?? [...DEFAULT_OPERATING_WEEKDAYS],
@@ -160,6 +162,12 @@ export function OfficeForm({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setValidationMsg(null);
+    setKaipokeNameError(null);
+
+    if (kaipokeName.trim() === '') {
+      setKaipokeNameError('カイポケ上の事業所名を入れてください（カイポケへの送信に要ります）');
+      return;
+    }
 
     const sortOrderTrimmed = sortOrder.trim();
     if (sortOrderTrimmed !== '' && !/^-?\d+$/.test(sortOrderTrimmed)) {
@@ -260,7 +268,7 @@ export function OfficeForm({
           </p>
         </div>
         <div>
-          <Field label="カイポケ上の事業所名">
+          <Field label="カイポケ上の事業所名 *">
             <Input
               value={kaipokeName}
               onChange={(e) => setKaipokeName(e.target.value)}
@@ -268,9 +276,15 @@ export function OfficeForm({
               placeholder="例: 訪問看護ステーション ○○"
             />
           </Field>
-          <p className="mt-1 text-xs text-text-muted">
-            カイポケに送る予定の「事業所名」です。空欄なら拠点名を使います。
-          </p>
+          {kaipokeNameError ? (
+            <p className="mt-1 text-xs text-error" role="alert">
+              {kaipokeNameError}
+            </p>
+          ) : (
+            <p className="mt-1 text-xs text-text-muted">
+              カイポケに送る予定の「事業所名」です。カイポケの表記どおりに入れてください（送信に要ります）。
+            </p>
+          )}
         </div>
       </div>
 
@@ -381,7 +395,7 @@ export function OfficeForm({
       {error instanceof Error && (
         <Alert variant="destructive">
           <AlertTitle>送信に失敗しました</AlertTitle>
-          <AlertDescription>{error.message}</AlertDescription>
+          <AlertDescription>{apiErrorMessage(error)}</AlertDescription>
         </Alert>
       )}
 

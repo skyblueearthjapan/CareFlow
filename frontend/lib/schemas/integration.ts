@@ -326,6 +326,8 @@ export const CorrectionItemReadSchema = z.object({
    */
   rpa_unsupported: z.boolean().catch(false),
   unassigned: z.boolean().catch(false),
+  /** 登録の抜けなどで BE が送らない行の理由 (send_check の code)。送れる行・旧 BE は null。 */
+  blocked_code: z.string().nullable().catch(null),
 });
 export type CorrectionItem = z.infer<typeof CorrectionItemReadSchema>;
 

@@ -42,6 +42,7 @@ import {
   VISIT_CATEGORY_LABEL,
   VISIT_CATEGORY_OPTIONS,
   emptyPatientFormValues,
+  isSchedulableStatus,
   patientFormSchema,
   type PatientFormValues,
 } from '@/lib/schemas/patient';
@@ -161,6 +162,8 @@ export function PatientForm({
 
   const watchedAddress = watch('address');
   const watchedName = watch('name');
+  /** 保険・訪問看護区分・主担当拠点は、稼働中のときだけ必須 (カイポケへの送信に要る)。 */
+  const requiredForSend = isSchedulableStatus(watch('status'));
   const watchedInsuranceAddress = watch('insurance_address');
   const visitSame = watch('visit_same_as_insurance') !== false;
   const watchedLat = watch('lat');
@@ -575,8 +578,11 @@ export function PatientForm({
 
       <Card className="p-5 space-y-4">
         <h2 className="font-serif text-lg font-bold text-text-primary">保険・拠点</h2>
+        <p className="text-xs text-text-muted">
+          状態が「稼働中」のときは、3 つともカイポケへの送信に要ります。
+        </p>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <Field label="保険区分" error={errors.insurance?.message}>
+          <Field label="保険区分" required={requiredForSend} error={errors.insurance?.message}>
             <SelectInput
               {...register('insurance')}
               options={[
@@ -589,16 +595,24 @@ export function PatientForm({
               カイポケ「サービス内容」のベースを決める分岐キー。 */}
           <Field
             label="訪問看護区分"
+            required={requiredForSend}
             error={errors.visit_category?.message}
             hint="カイポケのサービス内容に反映されます"
           >
             <SelectInput
               {...register('visit_category')}
               data-testid="visit-category-select"
-              options={VISIT_CATEGORY_OPTIONS.map((v) => [v, VISIT_CATEGORY_LABEL[v]] as const)}
+              options={[
+                ...(defaultValues?.visit_category ? [] : [['', '選んでください'] as const]),
+                ...VISIT_CATEGORY_OPTIONS.map((v) => [v, VISIT_CATEGORY_LABEL[v]] as const),
+              ]}
             />
           </Field>
-          <Field label="主担当拠点" error={errors.primary_office_id?.message}>
+          <Field
+            label="主担当拠点"
+            required={requiredForSend}
+            error={errors.primary_office_id?.message}
+          >
             <Controller
               control={control}
               name="primary_office_id"

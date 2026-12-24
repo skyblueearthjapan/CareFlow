@@ -158,6 +158,30 @@ describe('MonthSendPanel', () => {
     expect(screen.getByTestId('month-send-tonight')).toHaveTextContent('今夜 22 時に送る');
   });
 
+  it('送る前の確認を送信ボタンの上に出し、送れない予定や注意があってもボタンは押せる', () => {
+    state.overview = overview({
+      send_check: {
+        blocked: [
+          {
+            code: 'patient_insurance_missing',
+            subject_type: 'patient',
+            subject_id: 'p-1',
+            name: '利用者B',
+            count: 2,
+            message: '利用者B様：保険が未登録です（2 件）',
+          },
+        ],
+        notices: [],
+      },
+    });
+    renderPanel();
+    const check = screen.getByTestId('send-check');
+    expect(check).toHaveTextContent('1月の予定に、送れない予定が 2 件あります');
+    const send = screen.getByTestId('month-send-now');
+    expect(send).toBeEnabled();
+    expect(check.compareDocumentPosition(send)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
   it('確かめの窓の件数の言い方 (めやす)', () => {
     renderPanel();
     fireEvent.click(screen.getByTestId('month-send-now'));

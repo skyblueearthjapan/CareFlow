@@ -21,6 +21,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { SendCheckNotice } from '@/components/integrations/SendCheckNotice';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { fmtWhen } from '@/lib/format/when';
 import {
@@ -351,6 +352,7 @@ export function MonthSendPanel({
               「まだ読んでいません」の週は、送るときにカイポケを読んで数えます。
             </p>
           )}
+          <SendCheckNotice check={data?.send_check} scopeLabel={`${label}の予定`} />
           <div className="flex flex-wrap items-center gap-3">
             <Button
               disabled={disabled || previewWeeks.length === 0}
@@ -534,6 +536,11 @@ const EXCLUDED_TEXT: Record<string, string> = {
   unassigned: '担当が決まっていない',
   rpa_unsupported: '自動で送れない種類（カイポケで手で入れます）',
   month_boundary: '月をまたいで日付を変えた（カイポケで手で合わせます）',
+  staff_qualification_missing: '担当の資格が未登録',
+  staff_qualification_ambiguous: '同じ名前の職員で資格が食い違う',
+  patient_insurance_missing: '患者様の保険が未登録',
+  patient_office_missing: '患者様の主担当拠点が未登録',
+  visit_time_invalid: '開始と終了の時刻が逆か同じ',
 };
 
 export function excludedText(excluded: Record<string, number>): string {

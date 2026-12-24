@@ -207,6 +207,16 @@ describe('PatientStatusChangeDialog — 非稼働化 (deactivate)', () => {
     await waitFor(() => expect(props.onDone).toHaveBeenCalledWith(changeResult));
   });
 
+  it('先に済ませる保存 (beforeChange) が失敗したら、ステータスは変えずに理由を出す', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const beforeChange = vi.fn().mockRejectedValue(new Error('保存できませんでした'));
+    const props = renderDialog({ beforeChange });
+    await user.click(screen.getByTestId('patient-status-confirm'));
+    expect(await screen.findByText(/保存できませんでした/)).toBeInTheDocument();
+    expect(mutateAsync).not.toHaveBeenCalled();
+    expect(props.onDone).not.toHaveBeenCalled();
+  });
+
   it('「明日から」を選ぶと from_date が翌日になる', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     renderDialog();

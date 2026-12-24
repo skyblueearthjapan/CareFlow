@@ -25,6 +25,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 
 import { WeekDiffView } from './WeekDiffView';
+import { MonthSendCheck } from '@/components/integrations/SendCheckNotice';
 import { ReconcileReportButton } from '@/components/integrations/ReconcileReportButton';
 import { type WeeklyApplyVm, nextWeekMonday } from './useWeeklyApply';
 
@@ -193,6 +194,11 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
         </Step>
 
         <Step title="⇧ カイポケへ送る">
+          {sheetId && total > 0 && (
+            <MonthSendCheck
+              months={targetMonth ? [targetMonth] : monthGroups.map((g) => g.month)}
+            />
+          )}
           {!sheetId || total === 0 ? (
             <p className="text-xs text-text-muted">
               違いがあるときに、試しに流す → 送る、の順で押せます。
@@ -216,12 +222,14 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
                 const done = g.pending === 0;
                 const notExpanded = !monthExpanded(g.month);
                 // 送れない理由の内訳 (スケジュールの帯と同じ書き方)。
-                const pastBlocked = g.blocked - g.boundaryMoves - g.unsupported - g.unassigned;
+                const pastBlocked =
+                  g.blocked - g.boundaryMoves - g.unsupported - g.unassigned - g.incomplete;
                 const blockedReasons = [
                   pastBlocked > 0 ? `今日と過去の日 ${pastBlocked}` : '',
                   g.boundaryMoves > 0 ? `月の境をまたぐ日の移動 ${g.boundaryMoves}` : '',
                   g.unsupported > 0 ? `准看・一般 ${g.unsupported}` : '',
                   g.unassigned > 0 ? `担当なし ${g.unassigned}` : '',
+                  g.incomplete > 0 ? `登録の抜け ${g.incomplete}` : '',
                 ]
                   .filter(Boolean)
                   .join('・');

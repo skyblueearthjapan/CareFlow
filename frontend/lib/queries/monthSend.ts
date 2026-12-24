@@ -11,6 +11,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSession } from 'next-auth/react';
 
 import { fetcher } from '@/lib/api/fetcher';
+import type { SendCheck } from '@/lib/schemas/sendCheck';
 
 export type MonthSendState =
   | 'scheduled'
@@ -128,6 +129,8 @@ export interface MonthSendOverview {
   /** 月の締め (月の実績) の夜の予約。 */
   actual_schedules: { month: string; scheduled_at: string | null }[];
   evening_warning: string | null;
+  /** 送る前の確認 (送れない予定・確かめてほしいこと)。旧 BE では無い。 */
+  send_check?: SendCheck;
 }
 
 export interface MonthStatusWeek {
@@ -157,6 +160,8 @@ export interface MonthStatus {
   unread_week_starts?: string[];
   read_at: string | null;
   weeks: MonthStatusWeek[];
+  /** 送る前の確認 (その月の明日からの予定)。旧 BE では無い。 */
+  send_check?: SendCheck;
 }
 
 export const MONTH_SEND_KEY = ['integrations', 'month-send'] as const;

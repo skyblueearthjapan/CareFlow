@@ -16,6 +16,7 @@ import { useSession } from 'next-auth/react';
 import { RakusukeTitle } from '@/components/brand/Rakusuke';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { toast } from '@/components/ui/sonner';
+import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { useCreatePatient, useUpdatePatient } from '@/lib/queries/patients';
 import type { PatientFormValues } from '@/lib/schemas/patient';
 
@@ -50,7 +51,7 @@ export default function NewPatientPage() {
           await updateMutation.mutateAsync(values);
           setCreated({ id: createdId, values });
         } catch (e) {
-          const msg = e instanceof Error ? e.message : '不明なエラー';
+          const msg = apiErrorMessage(e, '不明なエラー');
           setErrorMessage(msg);
           toast.error(`保存に失敗しました: ${msg}`);
           return;
@@ -65,7 +66,7 @@ export default function NewPatientPage() {
         if (!(await contacts.saveTo(res.id))) return;
         router.push(`/patients/${res.id}`);
       } catch (e) {
-        const msg = e instanceof Error ? e.message : '不明なエラー';
+        const msg = apiErrorMessage(e, '不明なエラー');
         setErrorMessage(msg);
         toast.error(`登録に失敗しました: ${msg}`);
       }

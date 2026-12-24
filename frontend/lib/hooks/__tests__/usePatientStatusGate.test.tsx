@@ -111,6 +111,46 @@ describe('usePatientStatusGate — 終了への変更は元が非稼働でも確
   });
 });
 
+describe('usePatientStatusGate — 空の欄を埋めながら稼働中にする', () => {
+  function setupPending(initial: PatientFormValues) {
+    const save = vi.fn().mockResolvedValue(undefined);
+    const { result: hook } = renderHook(() =>
+      usePatientStatusGate({
+        patientId: PID,
+        patientName: '利用者B',
+        initialStatus: 'pending',
+        saveFieldsFirst: { initial, save },
+      }),
+    );
+    return { hook, save };
+  }
+
+  it('保存済みの保険などが空なら、状態を変える前に入れた欄を保存する', async () => {
+    const { hook, save } = setupPending(values('pending'));
+    const next = { ...values('active'), insurance: 'medical' as const };
+    act(() => {
+      void hook.current.wrapSubmit(vi.fn())(next);
+    });
+    await waitFor(() => expect(hook.current.dialogProps.open).toBe(true));
+    await hook.current.dialogProps.beforeChange?.();
+    expect(save).toHaveBeenCalledWith(next);
+  });
+
+  it('保存済みの値がそろっていれば、先の保存はしない (今までどおり)', async () => {
+    const { hook } = setupPending({
+      ...values('pending'),
+      insurance: 'medical',
+      visit_category: 'general',
+      primary_office_id: 'office-1',
+    });
+    act(() => {
+      void hook.current.wrapSubmit(vi.fn())(values('active'));
+    });
+    await waitFor(() => expect(hook.current.dialogProps.open).toBe(true));
+    expect(hook.current.dialogProps.beforeChange).toBeUndefined();
+  });
+});
+
 describe('usePatientStatusGate — 確認ダイアログ', () => {
   it('稼働中 → 入院中 はダイアログを開き、確定後に omitStatus:true で保存する', async () => {
     const { result: hook } = setup('active');

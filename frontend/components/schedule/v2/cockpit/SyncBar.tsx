@@ -43,6 +43,7 @@ import {
   OfficePicker,
   useDailySyncBand,
 } from '@/components/daily-sync/DailySyncBar';
+import { MonthSendCheck, SendCheckNotice } from '@/components/integrations/SendCheckNotice';
 import { ApiError } from '@/lib/api-client';
 import { fmtWhen } from '@/lib/format/when';
 import { buildMonthGroups, looksUnexpanded } from '@/lib/kaipoke/monthGroups';
@@ -142,6 +143,10 @@ const RENKEI_SYSTEM_HREF = '/integrations/kaipoke?view=new#system';
  */
 const UNASSIGNED_NOTE = '担当が付いていない予定はカイポケへ送れません。先に担当を付けてください';
 
+/** 登録の抜けなどで送れない行の理由 (判定は BE の `blocked_code`・相手ごとの理由は上の案内)。 */
+const INCOMPLETE_NOTE =
+  '登録の抜けか時刻の食い違いがあるため、カイポケへ送れません。上の「送れない予定」で理由を確かめてください';
+
 /**
  * 非稼働患者の行 (患者ステータス連動・design 2026-09-09 §3-5)。判定は BE
  * (`correction_items.inactive_patient`) が持ち、FE は表示だけ。
@@ -235,6 +240,8 @@ interface UnsentRow {
    * カイポケへ送っても現況CSVに出てこないため送信対象から外す。
    */
   unassigned: boolean;
+  /** 登録の抜けなどで BE が送らない行 (blocked_code)。送信対象から外す。 */
+  incomplete: boolean;
   /** 非稼働患者の行 (§3-5・BE 判定)。カイポケ側の削除候補として色分けする。 */
   inactivePatient: boolean;
   /** らく助側の患者ステータス ('admitted' 等)。バッジのラベル解決に使う。 */
@@ -497,6 +504,7 @@ export function SyncBar({
         marker,
         rpaUnsupported: it.rpa_unsupported === true,
         unassigned: it.unassigned === true,
+        incomplete: it.blocked_code != null,
         inactivePatient: it.inactive_patient === true,
         patientStatus: it.patient_status ?? null,
         headline: `${who} 様 ${startTime}`.trim(),
@@ -516,6 +524,8 @@ export function SyncBar({
         rpaUnsupported: false,
         // イベントは職員に紐づく = 担当なしになりようがない。
         unassigned: false,
+        // 送る前の確認は訪問の行だけを見る。
+        incomplete: false,
         // イベントは患者に紐づかない = 非稼働患者の行にはならない。
         inactivePatient: false,
         patientStatus: null,
@@ -645,17 +655,20 @@ export function SyncBar({
       setAdoptedStaffIds((prev) => new Set(prev).add(staffId));
       toast.success(`${q.name} の資格を「${q.kaipokeQualification}」にしました`);
     } catch (err) {
-      toast.error(`資格の更新に失敗しました: ${err instanceof Error ? err.message : String(err)}`);
+      toast.error(`資格の更新に失敗しました: ${apiErrorMessage(err)}`);
     } finally {
       setAdoptingStaffId(null);
     }
   };
 
   /** BE の sendable 判定と同じ式 (date 不明は送信可・past = 当日以前のみ)。
-   *  RPA 未対応 (准看/一般) と担当なしの行は BE が apply でも弾くのでここでも外す
+   *  RPA 未対応 (准看/一般)・担当なし・登録の抜けの行は BE が apply でも弾くのでここでも外す
    *  = 「送れると見えたのに BE がスキップした」ズレを作らない。 */
   const isSendable = (r: UnsentRow) =>
-    !r.rpaUnsupported && !r.unassigned && (r.dateIso == null || r.dateIso > todayIso);
+    !r.rpaUnsupported &&
+    !r.unassigned &&
+    !r.incomplete &&
+    (r.dateIso == null || r.dateIso > todayIso);
   const sendableRows = unsentRows.filter(isSendable);
   /** 当日以前は実績保護のため一覧に出さない (件数だけ注記する)。 */
   const pastRows = unsentRows.filter((r) => r.dateIso != null && r.dateIso <= todayIso);
@@ -815,10 +828,14 @@ export function SyncBar({
   }, [crossSheetId, crossItems, weekStartIso, todayIso]);
   const crossRead = monthCross && crossSheetId != null && crossItems != null;
   const crossPending = crossGroups.reduce((n, g) => n + g.pending, 0);
-  /** 送れない行のうち、カイポケで手で合わせるもの (月の境の移動・准看／一般・担当なし)。 */
+  /** 送れない行のうち、手で合わせるもの (月の境の移動・准看／一般・担当なし・登録の抜け)。 */
   const crossManual = crossRead
-    ? crossGroups.reduce((n, g) => n + g.boundaryMoves + g.unsupported + g.unassigned, 0)
+    ? crossGroups.reduce(
+        (n, g) => n + g.boundaryMoves + g.unsupported + g.unassigned + g.incomplete,
+        0,
+      )
     : 0;
+  const crossIncomplete = crossGroups.reduce((n, g) => n + g.incomplete, 0);
   // その月の展開が済んでいるか (連携の画面 ④ の「展開を忘れていませんか」と同じ見方)。
   const startExpand = useExpandStatus(crossRead ? weekMonth : null);
   const endExpand = useExpandStatus(crossRead ? weekEndMonth : null);
@@ -983,12 +1000,16 @@ export function SyncBar({
     cross: '? 月をまたぐ週です',
     unknown: '? まだ読んでいません',
     diff: '⚠ 違いがあります',
-    manual: `⚠ カイポケで手で合わせる予定が ${crossManual} 件あります`,
+    manual:
+      crossIncomplete > 0
+        ? `⚠ らく助から送れない予定が ${crossManual} 件あります`
+        : `⚠ カイポケで手で合わせる予定が ${crossManual} 件あります`,
     same: '✓ カイポケと同じ',
   }[statusKind];
   const statusTitle =
     statusKind === 'manual'
-      ? '月の境をまたぐ日の移動・准看護師／一般・担当なしの予定は、らく助から送れません。［⇧ カイポケへ送る］の欄で中身を見て、カイポケで手で合わせてください'
+      ? '月の境をまたぐ日の移動・准看護師／一般・担当なしの予定は、らく助から送れません。［⇧ カイポケへ送る］の欄で中身を見て、カイポケで手で合わせてください' +
+        (crossIncomplete > 0 ? '。登録の抜けは、らく助の登録を合わせると送れます' : '')
       : statusKind === 'diffCross'
         ? 'カイポケから取り込む違いがあります。送る分は、月をまたぐ週のため［⇧ カイポケへ送る］の欄で読むまで分かりません'
         : undefined;
@@ -1467,6 +1488,7 @@ export function SyncBar({
               {crossSheetId && !crossItems ? (
                 <p className="text-[12px] text-text-muted">読んだ結果を数えています…</p>
               ) : null}
+              {crossRead ? <MonthSendCheck months={[weekMonth, weekEndMonth]} /> : null}
               {crossRead ? (
                 <ul className="space-y-1.5">
                   {crossGroups.map((g) => {
@@ -1478,12 +1500,14 @@ export function SyncBar({
                     ]
                       .filter(Boolean)
                       .join('・');
-                    const pastBlocked = g.blocked - g.boundaryMoves - g.unsupported - g.unassigned;
+                    const pastBlocked =
+                      g.blocked - g.boundaryMoves - g.unsupported - g.unassigned - g.incomplete;
                     const blockedReasons = [
                       pastBlocked > 0 ? `今日と過去の日 ${pastBlocked}` : '',
                       g.boundaryMoves > 0 ? `月の境をまたぐ日の移動 ${g.boundaryMoves}` : '',
                       g.unsupported > 0 ? `准看・一般 ${g.unsupported}` : '',
                       g.unassigned > 0 ? `担当なし ${g.unassigned}` : '',
+                      g.incomplete > 0 ? `登録の抜け ${g.incomplete}` : '',
                     ]
                       .filter(Boolean)
                       .join('・');
@@ -1521,6 +1545,9 @@ export function SyncBar({
                         {g.blocked > 0 ? (
                           <small className="w-full text-[12px] text-text-muted">
                             送れない行（{blockedReasons}）は、カイポケで手で合わせてください。
+                            {g.incomplete > 0
+                              ? '登録の抜けは、らく助の登録を合わせてからもう一度読むと送れます。'
+                              : ''}
                           </small>
                         ) : null}
                         {unexpanded ? (
@@ -1585,6 +1612,12 @@ export function SyncBar({
             </p>
           ) : null}
 
+          {summary ? (
+            <div className="mt-2 empty:hidden">
+              <SendCheckNotice check={summary.send_check} blockedCount={summary.incomplete_count} />
+            </div>
+          ) : null}
+
           {running && outRows.length === 0 ? (
             monthCross ? null : (
               workingBlock
@@ -1615,7 +1648,9 @@ export function SyncBar({
                         ? { label: '送れない', tone: 'na' }
                         : r.unassigned
                           ? { label: '担当なし', tone: 'na' }
-                          : ACTION_TAG[r.action]
+                          : r.incomplete
+                            ? { label: '登録の抜け', tone: 'na' }
+                            : ACTION_TAG[r.action]
                     }
                     extraTag={
                       r.inactivePatient
@@ -1629,18 +1664,20 @@ export function SyncBar({
                         ? RPA_UNSUPPORTED_NOTE
                         : r.unassigned
                           ? UNASSIGNED_NOTE
-                          : r.inactivePatient
-                            ? INACTIVE_PATIENT_NOTE[r.action]
-                            : OUT_NOTE[r.action]
+                          : r.incomplete
+                            ? INCOMPLETE_NOTE
+                            : r.inactivePatient
+                              ? INACTIVE_PATIENT_NOTE[r.action]
+                              : OUT_NOTE[r.action]
                     }
-                    muted={r.rpaUnsupported || r.unassigned}
+                    muted={r.rpaUnsupported || r.unassigned || r.incomplete}
                     selected={selected}
                     onSelect={() => setUnsentId(selected ? null : r.id)}
                     actions={[
                       {
                         label: '送る',
                         primary: true,
-                        disabled: sendDisabled || r.rpaUnsupported || r.unassigned,
+                        disabled: sendDisabled || r.rpaUnsupported || r.unassigned || r.incomplete,
                         testId: 'sync-out-send',
                         onClick: () => void sendUnsent([r], r.id),
                       },

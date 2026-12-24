@@ -9,7 +9,7 @@
  *   1. 「資格」セレクトが描画され、既定は未設定 (空)
  *   2. 選択肢は 未設定 + 5 資格
  *   3. 選択して登録すると POST payload に qualification が載る
- *   4. 未設定のまま登録すると qualification: null で送る (空文字を送らない)
+ *   4. 資格・主担当拠点が未選択なら送らず、欄のそばに誤りを出す (カイポケへの送信に要る)
  * 連絡先 (contacts-phone-email-design-2026-11-05 §7): 電話・連絡用メール・お知らせ
  */
 import * as React from 'react';
@@ -34,6 +34,7 @@ vi.mock('@/components/master/OfficeCombobox', () => ({
   OfficeCombobox: ({ value, onChange }: { value: string; onChange: (v: string) => void }) => (
     <select data-testid="office-combobox" value={value} onChange={(e) => onChange(e.target.value)}>
       <option value="">-- 選択 --</option>
+      <option value="11111111-1111-4111-8111-111111111111">稲毛拠点</option>
     </select>
   ),
 }));
@@ -44,6 +45,7 @@ vi.mock('@/components/brand/Rakusuke', () => ({
 
 // ─── Imports after mocks ──────────────────────────────────────────────────────
 import { useSession } from 'next-auth/react';
+import { ApiError } from '@/lib/api-client';
 import { useCreateStaff } from '@/lib/queries/staff';
 import StaffNewPage from '../page';
 
@@ -62,7 +64,17 @@ function setupMocks() {
   return { mutate };
 }
 
-/** 氏名だけ埋めて登録ボタンを押す (氏名以外は任意)。 */
+/** 必須の資格・主担当拠点を選ぶ。 */
+function fillRequired(qualification = '看護師') {
+  fireEvent.change(screen.getByTestId('staff-qualification-select'), {
+    target: { value: qualification },
+  });
+  fireEvent.change(screen.getByTestId('office-combobox'), {
+    target: { value: '11111111-1111-4111-8111-111111111111' },
+  });
+}
+
+/** 氏名を埋めて登録ボタンを押す。 */
 async function submitWithName(name = 'テスト 花子') {
   fireEvent.change(screen.getByPlaceholderText('例: 山田 花子'), { target: { value: name } });
   await act(async () => {
@@ -108,6 +120,7 @@ describe('StaffNewPage — 資格 (カイポケ職種)', () => {
     const select = screen.getByTestId('staff-qualification-select') as HTMLSelectElement;
     fireEvent.change(select, { target: { value: '准看護師' } });
     expect(select.value).toBe('准看護師');
+    fillRequired('准看護師');
 
     await submitWithName();
 
@@ -116,15 +129,35 @@ describe('StaffNewPage — 資格 (カイポケ職種)', () => {
     expect(payload.qualification).toBe('准看護師');
   });
 
-  it('4. 未設定のままなら qualification: null で送る', async () => {
+  it('4. 資格・主担当拠点が未選択なら送らず、欄のそばに誤りを出す', async () => {
     const { mutate } = setupMocks();
     render(<StaffNewPage />);
 
     await submitWithName();
 
-    expect(mutate).toHaveBeenCalledTimes(1);
-    const payload = mutate.mock.calls[0]?.[0] as { qualification?: string | null };
-    expect(payload.qualification).toBeNull();
+    expect(mutate).not.toHaveBeenCalled();
+    expect(
+      screen.getByText('資格（職種）を選んでください（カイポケへの送信に要ります）'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('主担当拠点を選んでください（カイポケへの送信に要ります）'),
+    ).toBeInTheDocument();
+  });
+
+  it('5. サーバーの 422 の文をそのまま日本語で出す', () => {
+    setupMocks();
+    (useCreateStaff as Mock).mockReturnValue({
+      mutate: vi.fn(),
+      isPending: false,
+      isError: true,
+      error: new ApiError('API 422', 422, {
+        detail: '職員の資格を入れてください（カイポケの送信に使います）',
+      }),
+    });
+    render(<StaffNewPage />);
+    expect(
+      screen.getByText('職員の資格を入れてください（カイポケの送信に使います）'),
+    ).toBeInTheDocument();
   });
 });
 
@@ -141,6 +174,7 @@ describe('StaffNewPage — 連絡先', () => {
     expect(section).toHaveTextContent('今は使いません');
     expect(screen.getByTestId('staff-notify-none')).toHaveAttribute('aria-pressed', 'true');
 
+    fillRequired();
     await submitWithName();
     const payload = mutate.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(payload).toMatchObject({ phone: null, contact_email: null, notify_channel: 'none' });
@@ -158,6 +192,7 @@ describe('StaffNewPage — 連絡先', () => {
     fireEvent.click(screen.getByTestId('staff-notify-sms'));
     expect(screen.getByTestId('phone-judge')).toHaveTextContent('携帯');
 
+    fillRequired();
     await submitWithName();
     const payload = mutate.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(payload).toMatchObject({

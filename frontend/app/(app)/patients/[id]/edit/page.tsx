@@ -30,6 +30,7 @@ import { toast } from '@/components/ui/sonner';
 import { EditPageStickyBar } from '@/components/EditPageStickyBar';
 import { RecordNavigator, type NavigatorRecord } from '@/components/RecordNavigator';
 import { PatientStatusChangeDialog } from '@/components/patients/PatientStatusChangeDialog';
+import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { usePatientStatusGate } from '@/lib/hooks/usePatientStatusGate';
 import {
   useDeletePatient,
@@ -111,6 +112,10 @@ export default function EditPatientPage() {
     patientId: id,
     patientName: patient?.name ?? '',
     initialStatus: patient?.status as string | null | undefined,
+    saveFieldsFirst: {
+      initial: initialFormValues,
+      save: (values) => updateMutation.mutateAsync({ ...values, __omitStatus: true }),
+    },
   });
 
   const handleSubmit = useMemo(() => {
@@ -120,7 +125,7 @@ export default function EditPatientPage() {
         await updateMutation.mutateAsync(omitStatus ? { ...values, __omitStatus: true } : values);
         toast.success('患者情報を更新しました');
       } catch (e) {
-        const msg = e instanceof Error ? e.message : '不明なエラー';
+        const msg = apiErrorMessage(e, '不明なエラー');
         setErrorMessage(msg);
         toast.error(`更新に失敗しました: ${msg}`);
         return;

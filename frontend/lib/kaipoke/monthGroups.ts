@@ -5,7 +5,7 @@
  *   - 行の「日」は週の中の実日付に解決する (resolve_item_date と同じ)。
  *   - 今日と過去の日は送らない (実績保護)。
  *   - 月の境をまたぐ日の移動 (date_change) は送らない (カイポケで手で動かす)。
- *   - 准看・一般 (rpa_unsupported) と担当なし (unassigned) は送らない
+ *   - 准看・一般 (rpa_unsupported) と担当なし (unassigned)、登録の抜け (blocked_code) は送らない
  *     (印は BE が付ける・ペアの道連れを含む)。
  */
 import type { CorrectionItem } from '@/lib/schemas/integration';
@@ -67,6 +67,8 @@ export interface ApplyMonthGroup {
   unsupported: number;
   /** 送れない行のうち、担当なしの数 (今日と過去の日・准看／一般を除く) */
   unassigned: number;
+  /** 送れない行のうち、登録の抜けなど (blocked_code) の数 (上の理由の行を除く) */
+  incomplete: number;
   /** まだ送っていない行 (送れる・送れない) のうち「追加」の数 (展開忘れの見張りに使う) */
   unsentAdds: number;
 }
@@ -102,6 +104,7 @@ export function buildMonthGroups(
     let deletes = 0;
     let unsupported = 0;
     let unassigned = 0;
+    let incomplete = 0;
     let unsentAdds = 0;
     for (const it of items) {
       const d = resolveItemDate(it, weekStart);
@@ -114,7 +117,7 @@ export function buildMonthGroups(
       const after = it.action === 'date_change' ? resolveItemDate(it, weekStart, 'after') : null;
       const crosses = after !== null && fmtMonth(after) !== m;
       // 送れない理由は BE の apply と同じ順に 1 つだけ数える
-      // (今日と過去の日 → 准看・一般 → 担当なし → 月の境)。
+      // (今日と過去の日 → 准看・一般 → 担当なし → 登録の抜け → 月の境)。
       if (fmtDate(d) <= todayKey) {
         blocked += 1;
       } else if (it.rpa_unsupported) {
@@ -123,6 +126,9 @@ export function buildMonthGroups(
       } else if (it.unassigned) {
         blocked += 1;
         unassigned += 1;
+      } else if (it.blocked_code) {
+        blocked += 1;
+        incomplete += 1;
       } else if (crosses) {
         blocked += 1;
         boundaryMoves += 1;
@@ -145,6 +151,7 @@ export function buildMonthGroups(
       deletes,
       unsupported,
       unassigned,
+      incomplete,
       unsentAdds,
     };
   });

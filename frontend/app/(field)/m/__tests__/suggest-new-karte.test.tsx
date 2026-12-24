@@ -198,6 +198,7 @@ describe('StageB 新規カルテ登録', () => {
     fireEvent.change(screen.getByLabelText('フリガナ'), { target: { value: 'アオヤギ アイ' } });
     fireEvent.change(screen.getByLabelText('性別'), { target: { value: 'female' } });
     fireEvent.change(screen.getByLabelText('保険'), { target: { value: 'medical' } });
+    fireEvent.change(screen.getByLabelText('訪問看護区分'), { target: { value: 'general' } });
     // 住所 (既存欄)。
     fireEvent.change(screen.getByPlaceholderText(/千葉市稲毛区小仲台/), {
       target: { value: '千葉市稲毛区小仲台6-2-1' },
@@ -223,6 +224,9 @@ describe('StageB 新規カルテ登録', () => {
     expect(p.kana).toBe('アオヤギ アイ');
     expect(p.sex).toBe('female');
     expect(p.insurance).toBe('medical');
+    expect(p.visit_category).toBe('general');
+    // 住所から拠点が決まらないときは、採用した枠の拠点。
+    expect(p.primary_office_id).toBe(OFFICE_ID);
     expect(p.address).toBe('千葉市稲毛区小仲台6-2-1');
     expect(p.status).toBe('active');
 
@@ -241,6 +245,19 @@ describe('StageB 新規カルテ登録', () => {
     expect(pv[1]!.weekday).toBe(4);
     expect(pv[1]!.start_time).toBe('14:00');
     expect(pv[1]!.course_code).toBe('B');
+  });
+
+  it('保険・訪問看護区分が空なら作成せず、欄のそばに出す', () => {
+    renderSheet();
+    fireEvent.change(screen.getByLabelText('氏名'), { target: { value: '利用者A あい' } });
+    fireEvent.change(screen.getByLabelText('患者コード'), { target: { value: 'P-1042' } });
+    fireEvent.click(screen.getByText('月曜 この枠を採用'));
+    fireEvent.click(screen.getByText('提案を作成（承認へ）'));
+    expect(createMutate).not.toHaveBeenCalled();
+    expect(screen.getAllByRole('alert').map((e) => e.textContent)).toEqual([
+      '保険を選んでください（カイポケへの送信に要ります）',
+      '訪問看護区分を選んでください（カイポケへの送信に要ります）',
+    ]);
   });
 
   it('採用枠ゼロでは作成しない (ボタン無効でクリックしても mutate されない)', () => {

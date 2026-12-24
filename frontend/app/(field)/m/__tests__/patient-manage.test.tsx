@@ -48,6 +48,7 @@ vi.mock('@/lib/queries/geocoding', () => ({
 }));
 
 vi.mock('@/lib/queries/offices', () => ({
+  useOffices: () => ({ allOffices: [{ id: 'office-1', name: '稲毛' }] }),
   useResolveOffice: vi.fn(),
 }));
 
@@ -177,11 +178,14 @@ describe('PatientManageSheet 新規登録フロー (create)', () => {
     expect((screen.getByLabelText('氏名') as HTMLInputElement).value).toBe('');
   });
 
-  it('氏名のみ入力 → 登録で useCreatePatient が code 空文字で呼ばれる', () => {
+  it('氏名と必須の 3 つを入力 → 登録で useCreatePatient が code 空文字で呼ばれる', () => {
     renderSheet();
     fireEvent.click(screen.getByText('＋ 新規患者を登録'));
-    // 氏名のみ入力 (コードは空のまま = 自動採番)。
+    // コードは空のまま = 自動採番。
     fireEvent.change(screen.getByLabelText('氏名'), { target: { value: '新患 太郎' } });
+    fireEvent.change(screen.getByLabelText('保険'), { target: { value: 'medical' } });
+    fireEvent.change(screen.getByLabelText('訪問看護区分'), { target: { value: 'general' } });
+    fireEvent.change(screen.getByLabelText('主担当拠点'), { target: { value: 'office-1' } });
     fireEvent.click(screen.getByRole('button', { name: '登録' }));
 
     expect(createMutate).toHaveBeenCalledTimes(1);
@@ -191,6 +195,34 @@ describe('PatientManageSheet 新規登録フロー (create)', () => {
     // コードは空文字で送る (useCreatePatient 内の schema が空 → undefined に畳んで自動採番)。
     expect(values.code).toBe('');
     expect(values.status).toBe('active');
+    expect(values).toMatchObject({
+      insurance: 'medical',
+      visit_category: 'general',
+      primary_office_id: 'office-1',
+    });
+  });
+
+  it('稼働中で保険・訪問看護区分・主担当拠点が空なら登録せず、欄のそばに出す', () => {
+    renderSheet();
+    fireEvent.click(screen.getByText('＋ 新規患者を登録'));
+    fireEvent.change(screen.getByLabelText('氏名'), { target: { value: '新患 太郎' } });
+    fireEvent.click(screen.getByRole('button', { name: '登録' }));
+    expect(createMutate).not.toHaveBeenCalled();
+    expect(screen.getAllByRole('alert').map((e) => e.textContent)).toEqual([
+      '保険を選んでください（カイポケへの送信に要ります）',
+      '訪問看護区分を選んでください（カイポケへの送信に要ります）',
+      '主担当拠点を選んでください（カイポケへの送信に要ります）',
+    ]);
+  });
+
+  it('相談中なら空のまま登録できる', () => {
+    renderSheet();
+    fireEvent.click(screen.getByText('＋ 新規患者を登録'));
+    fireEvent.change(screen.getByLabelText('氏名'), { target: { value: '新患 太郎' } });
+    fireEvent.change(screen.getByLabelText('ステータス'), { target: { value: 'pending' } });
+    fireEvent.click(screen.getByRole('button', { name: '登録' }));
+    expect(createMutate).toHaveBeenCalledTimes(1);
+    expect(createMutate.mock.calls[0]![0]).toMatchObject({ insurance: '', visit_category: '' });
   });
 
   it('氏名空欄では登録せず、トーストで弾く', () => {

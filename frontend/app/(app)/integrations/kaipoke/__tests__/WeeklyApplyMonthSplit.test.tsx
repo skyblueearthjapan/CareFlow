@@ -7,6 +7,13 @@ vi.mock('@/components/integrations/ReconcileReportButton', () => ({
   ReconcileReportButton: () => null,
 }));
 // ① 月の展開は自前で問い合わせる。ここでは ④ だけを見る。
+const monthStatus = vi.hoisted(() => ({ months: [] as unknown[], asked: [] as string[][] }));
+vi.mock('@/lib/queries/monthSend', () => ({
+  useMonthStatus: (months: string[]) => {
+    monthStatus.asked.push(months);
+    return { data: { months: monthStatus.months } };
+  },
+}));
 vi.mock('../_components/ExpandMonthPanel', () => ({
   ExpandMonthPanel: () => null,
 }));
@@ -102,10 +109,10 @@ describe('buildMonthGroups', () => {
     expect(groups[1]).toMatchObject({ pending: 1, blocked: 0 });
   });
 
-  it('送れない理由は BE の apply と同じ順に 1 つだけ数える (過去 → 准看・一般 → 担当なし → 月の境)', () => {
+  it('送れない理由は BE の apply と同じ順に 1 つだけ数える (過去 → 准看・一般 → 担当なし → 登録の抜け → 月の境)', () => {
     const flagged = (
       it: CorrectionItem,
-      flags: { rpa_unsupported?: boolean; unassigned?: boolean },
+      flags: { rpa_unsupported?: boolean; unassigned?: boolean; blocked_code?: string },
     ): CorrectionItem => ({ ...it, ...flags });
     const groups = buildMonthGroups(
       [
@@ -115,6 +122,10 @@ describe('buildMonthGroups', () => {
         flagged(item('add', null, { date: '2' }), { rpa_unsupported: true, unassigned: true }),
         // 担当なしで月の境をまたぐ移動 → 担当なし (12/1 → 11/30 は 12 月の行)
         flagged(item('date_change', { date: '1' }, { date: '30' }), { unassigned: true }),
+        // 登録の抜けで月の境をまたぐ移動 → 登録の抜け
+        flagged(item('date_change', { date: '2' }, { date: '30' }), {
+          blocked_code: 'staff_qualification_missing',
+        }),
         // 月の境をまたぐ移動だけ → 月の境
         item('date_change', { date: '3' }, { date: '30' }),
       ],
@@ -129,9 +140,10 @@ describe('buildMonthGroups', () => {
     });
     expect(groups[1]).toMatchObject({
       pending: 0,
-      blocked: 3,
+      blocked: 4,
       unsupported: 1,
       unassigned: 1,
+      incomplete: 1,
       boundaryMoves: 1,
     });
   });
@@ -233,7 +245,7 @@ describe('WeeklyApplyControls の送る行', () => {
               month: '2026-12',
               label: '12 月分（12/1〜12/6）',
               pending: 0,
-              blocked: 5,
+              blocked: 6,
               sent: 0,
               boundaryMoves: 1,
               adds: 0,
@@ -241,6 +253,7 @@ describe('WeeklyApplyControls の送る行', () => {
               deletes: 0,
               unsupported: 2,
               unassigned: 1,
+              incomplete: 1,
               unsentAdds: 0,
             },
           ],
@@ -248,7 +261,7 @@ describe('WeeklyApplyControls の送る行', () => {
       />,
     );
     expect(screen.getByTestId('apply-month-2026-12')).toHaveTextContent(
-      '送れる行なし（送れない 5 件：今日と過去の日 1・月の境をまたぐ日の移動 1・准看・一般 2・担当なし 1）',
+      '送れる行なし（送れない 6 件：今日と過去の日 1・月の境をまたぐ日の移動 1・准看・一般 2・担当なし 1・登録の抜け 1）',
     );
     expect(screen.getByText('⇧ 12 月分を送る')).toBeDisabled();
   });
@@ -292,6 +305,59 @@ describe('WeeklyApplyControls の送る行', () => {
     );
     // 月を選んでいるときは、月の外へ出る［翌週］を出さない
     expect(screen.queryByRole('button', { name: '翌週' })).not.toBeInTheDocument();
+  });
+
+  it('送る前の確認を、選んでいる月の分だけ送信ボタンの上に出す (注意では止めない)', () => {
+    monthStatus.asked.length = 0;
+    monthStatus.months = [
+      {
+        month: '2026-12',
+        send_check: {
+          blocked: [],
+          notices: [
+            {
+              code: 'staff_not_seen_in_kaipoke',
+              subject_type: 'staff',
+              subject_id: null,
+              name: '職員A',
+              count: 2,
+              message: '職員Aさん（2 件）',
+            },
+          ],
+        },
+      },
+    ];
+    render(
+      <WeeklyApplyControls
+        vm={vmStub({
+          targetMonth: '2026-12',
+          monthGroups: [
+            {
+              month: '2026-12',
+              label: '12 月分（12/1〜12/6）',
+              pending: 3,
+              blocked: 0,
+              sent: 0,
+              boundaryMoves: 0,
+              adds: 0,
+              updates: 3,
+              deletes: 0,
+              unsupported: 0,
+              unassigned: 0,
+              incomplete: 0,
+              unsentAdds: 0,
+            },
+          ],
+        })}
+      />,
+    );
+    monthStatus.months = [];
+    expect(monthStatus.asked[0]).toEqual(['2026-12']);
+    const notice = screen.getByTestId('send-check');
+    expect(notice).toHaveTextContent('12月の予定：カイポケに登録があるか確かめてください');
+    const send = screen.getByText('⇧ 12 月分を送る');
+    expect(send).toBeEnabled();
+    expect(notice.compareDocumentPosition(send)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
   it('月の外の週へは進めない', () => {

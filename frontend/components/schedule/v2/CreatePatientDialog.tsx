@@ -36,6 +36,7 @@ import {
 import { toast } from '@/components/ui/sonner';
 
 import { PatientForm } from '@/app/(app)/patients/_components/PatientForm';
+import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { useCreatePatient } from '@/lib/queries/patients';
 import type { PatientFormValues, PatientRead } from '@/lib/schemas/patient';
 
@@ -76,8 +77,7 @@ export function CreatePatientDialog({
         // usePatients 由来の保留プール (poolPatients) は自動で再計算される。
         const created = await createMutation.mutateAsync(values);
         toast.success('患者を登録しました', {
-          description:
-            '希望訪問スケジュール（週間パターン）を登録すると保留プールに表示されます。',
+          description: '希望訪問スケジュール（週間パターン）を登録すると保留プールに表示されます。',
           action: {
             label: '患者詳細を開く',
             onClick: () => router.push(`/patients/${created.id}`),
@@ -86,7 +86,7 @@ export function CreatePatientDialog({
         onCreated?.(created);
         onClose();
       } catch (e) {
-        const msg = e instanceof Error ? e.message : '不明なエラー';
+        const msg = apiErrorMessage(e, '不明なエラー');
         setErrorMessage(msg);
         toast.error(`登録に失敗しました: ${msg}`);
       }

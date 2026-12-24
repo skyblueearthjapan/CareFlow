@@ -63,6 +63,19 @@ export function staffContactErrors(form: StaffFormState): Record<string, string>
   return out;
 }
 
+/** カイポケへの送信に要る項目の抜け (保存の前に止める・退職者は見ない)。key は StaffFormState の欄名。 */
+export function staffRequiredErrors(form: StaffFormState): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (form.status === 'retired') return out;
+  if (form.qualification === '') {
+    out.qualification = '資格（職種）を選んでください（カイポケへの送信に要ります）';
+  }
+  if (!form.primary_office_id.trim()) {
+    out.primary_office_id = '主担当拠点を選んでください（カイポケへの送信に要ります）';
+  }
+  return out;
+}
+
 const NOTIFY_OPTIONS: ReadonlyArray<readonly [StaffNotifyChannel, string]> = [
   ['sms', 'SMS'],
   ['email', 'メール'],
@@ -165,9 +178,10 @@ export function StaffFormFields({
         {/* 資格 (K-1b カイポケ「職種」列)。准看護師のときだけカイポケの
             サービス内容が「・准看」になる (kaipoke-service-content-design.md §1-2)。 */}
         <Field
-          label="資格"
+          label="資格（職種）"
+          required
           error={errors.qualification}
-          hint="カイポケの職種・サービス内容（正看/准看）に反映されます"
+          hint="カイポケへの送信に要ります。職種・サービス内容（正看/准看）に反映されます"
         >
           <SelectInput
             value={form.qualification}
@@ -183,7 +197,12 @@ export function StaffFormFields({
           />
         </Field>
 
-        <Field label="主担当拠点" error={errors.primary_office_id}>
+        <Field
+          label="主担当拠点"
+          required
+          error={errors.primary_office_id}
+          hint="カイポケへの送信に要ります"
+        >
           <OfficeCombobox
             value={form.primary_office_id}
             onChange={(v) => set('primary_office_id', v)}

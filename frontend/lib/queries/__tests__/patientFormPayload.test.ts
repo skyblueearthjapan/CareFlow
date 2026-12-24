@@ -70,8 +70,7 @@ describe('prepareFormPayload — kaipoke_service_content (上書き)', () => {
 });
 
 describe('prepareFormPayload — visit_category (訪問看護区分)', () => {
-  it('区分は常に送る (NOT NULL・既定 psychiatric)', () => {
-    expect(prepareFormPayload(values()).visit_category).toBe('psychiatric');
+  it('選んだ区分を送る', () => {
     expect(prepareFormPayload(values({ visit_category: 'general' })).visit_category).toBe(
       'general',
     );

@@ -58,6 +58,7 @@ vi.mock('@/lib/queries/integrations', () => ({
 
 vi.mock('@/lib/queries/monthSend', () => ({
   useMonthSend: () => ({ data: state.monthSend }),
+  useMonthStatus: () => ({ data: undefined }),
   useStopMonthSend: () => ({ mutate: state.stopMonthSend, isPending: false }),
 }));
 

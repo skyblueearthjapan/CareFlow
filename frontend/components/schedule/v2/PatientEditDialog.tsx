@@ -43,6 +43,7 @@ import { PatientForm } from '@/app/(app)/patients/_components/PatientForm';
 import { PatientFixedVisitsPanel } from '@/app/(app)/patients/_components/PatientFixedVisitsPanel';
 import { PatientStatusChangeDialog } from '@/components/patients/PatientStatusChangeDialog';
 import { usePatientStatusGate } from '@/lib/hooks/usePatientStatusGate';
+import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { usePatient, useUpdatePatient } from '@/lib/queries/patients';
 import {
   patientReadToFormValues,
@@ -103,6 +104,10 @@ export function PatientEditDialog({
     patientId: patientId ?? '',
     patientName: patient?.name ?? '',
     initialStatus: patient?.status as string | null | undefined,
+    saveFieldsFirst: {
+      initial: initialFormValues,
+      save: (values) => updateMutation.mutateAsync({ ...values, __omitStatus: true }),
+    },
   });
 
   const rawSubmit = React.useCallback(
@@ -120,7 +125,7 @@ export function PatientEditDialog({
         toast.success('患者情報を更新しました');
         onClose();
       } catch (e) {
-        const msg = e instanceof Error ? e.message : '不明なエラー';
+        const msg = apiErrorMessage(e, '不明なエラー');
         setErrorMessage(msg);
         toast.error(`更新に失敗しました: ${msg}`);
       }

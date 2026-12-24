@@ -36,6 +36,8 @@ export interface KarteInput {
   kana: string;
   sex: '' | 'male' | 'female' | 'unknown';
   insurance: '' | 'medical' | 'care';
+  /** 訪問看護区分。カイポケへの送信に要る (未選択のままでは申請しない)。 */
+  visit_category: '' | 'psychiatric' | 'general';
   address: string;
   lat: number | null;
   lng: number | null;
@@ -149,6 +151,7 @@ export function buildPatientCreatePayload(
   if (kana) payload.kana = kana;
   if (karte.sex) payload.sex = karte.sex;
   if (karte.insurance) payload.insurance = karte.insurance;
+  if (karte.visit_category) payload.visit_category = karte.visit_category;
   const address = karte.address.trim();
   if (address) payload.address = address;
   if (karte.lat !== null) payload.lat = karte.lat;

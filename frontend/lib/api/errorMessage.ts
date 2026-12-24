@@ -65,7 +65,10 @@ export function apiErrorMessage(error: unknown, fallback: string = DEFAULT_FALLB
 
   // 3. pydantic 検証エラー (配列).
   if (Array.isArray(detail)) {
-    const msgs = collectMessages(detail, ['msg', 'message']);
+    // pydantic は自前の検証の文の頭に "Value error, " を付けるので外す。
+    const msgs = collectMessages(detail, ['msg', 'message']).map((m) =>
+      m.replace(/^Value error, /, ''),
+    );
     if (msgs.length > 0) return msgs.join('\n');
   }
 
