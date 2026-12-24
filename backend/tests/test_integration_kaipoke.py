@@ -344,6 +344,8 @@ async def test_apply_sends_staff_qualifications(client, db, stub_kaipoke) -> Non
             Staff(name="削除　五郎", role="staff", qualification="看護師", deleted_at=func.now()),
             Staff(name="同名　六子", role="staff", qualification="看護師"),
             Staff(name="同名　六子", role="staff", qualification="准看護師"),
+            Staff(name="髙橋　七子", role="staff", qualification="看護師"),
+            Staff(name="高橋七子", role="staff", qualification=None),
         ]
     )
     sheet = CorrectionSheet(target_month="2026-07", status="draft")

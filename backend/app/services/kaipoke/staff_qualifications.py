@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.staff import Staff
+from app.services.kaipoke.master_reconcile import normalize_person_name
 
 #: カイポケの職種の欄と同じ書き方のものだけを渡す。
 SENDABLE_QUALIFICATIONS: Final = ("看護師", "准看護師")
@@ -22,15 +23,16 @@ async def staff_qualifications_payload(db: AsyncSession) -> dict[str, str]:
 
     職種が未登録の職員は入れない。同姓同名で職種が食い違うときも、どちらか
     分からないので入れない (送信側はカイポケの既定を見て、無ければ登録せずに止める)。
+    異体字・空白だけが違う氏名も、送信側では同じ人に見えるので同姓同名として扱う。
     """
     rows = await db.execute(
         select(Staff.name, Staff.qualification).where(Staff.deleted_at.is_(None))
     )
-    found: dict[str, set[str | None]] = {}
+    found: dict[str, tuple[str, set[str | None]]] = {}
     for name, qualification in rows:
-        found.setdefault(name, set()).add(qualification)
+        found.setdefault(normalize_person_name(name), (name, set()))[1].add(qualification)
     out: dict[str, str] = {}
-    for name, quals in found.items():
+    for name, quals in found.values():
         if len(quals) != 1:
             continue
         (qual,) = quals

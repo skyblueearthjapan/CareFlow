@@ -80,6 +80,12 @@ const REASON_TEXT: Record<string, string> = {
   delete_not_verified: '予定を消せたか、確かめられませんでした',
   staff_select_not_shown: 'カイポケで職員の欄が出ませんでした',
   register_failed: 'カイポケで登録が終わりませんでした',
+  job_division_unset:
+    '担当の職種が分かりません（何も変えていません。職員の登録で職種を確かめてください）',
+  job_division_mismatch:
+    '担当の職種が、らく助とカイポケで違います（何も変えていません。両方の職員の登録を確かめてください）',
+  staff_not_found:
+    'カイポケの職員の一覧に、担当が見つかりません（職員の登録や名前の書き方を確かめてください）',
   add_failed_nothing_deleted: '足せませんでした（前の予定はそのままです）',
   old_row_remains_duplicate:
     '足せましたが、前の予定が残っています（二重なのでカイポケで消してください）',
