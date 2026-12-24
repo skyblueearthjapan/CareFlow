@@ -671,6 +671,21 @@ describe('SyncBar — ⇧ カイポケへ送る', () => {
     expect(within(ok).getByTestId('sync-out-send')).toBeEnabled();
   });
 
+  it('送れない追加と一緒に待たせる取消には、待っている理由を出す', async () => {
+    unsentMutateAsync.mockResolvedValue({
+      ...EMPTY_SUMMARY,
+      items: [{ ...unassignedItem(ITEM_NA, FUTURE_DAY), action: 'delete' }],
+      sendable_count: 0,
+      unassigned_count: 1,
+    });
+    renderBar();
+    await openOutPanel();
+    const row = screen.getByTestId('sync-out-row');
+    expect(row).toHaveTextContent('この取消も待っています');
+    expect(row).not.toHaveTextContent('先に担当を付けてください');
+    expect(within(row).getByTestId('sync-out-send')).toBeDisabled();
+  });
+
   it('担当なしの行は薄く出して送れない (2026-09-03 の二重登録事故)', async () => {
     unsentMutateAsync.mockResolvedValue({
       ...EMPTY_SUMMARY,

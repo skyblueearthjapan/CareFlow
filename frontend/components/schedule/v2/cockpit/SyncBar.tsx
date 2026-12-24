@@ -143,6 +143,10 @@ const RENKEI_SYSTEM_HREF = '/integrations/kaipoke?view=new#system';
  */
 const UNASSIGNED_NOTE = '担当が付いていない予定はカイポケへ送れません。先に担当を付けてください';
 
+/** 送れない追加と一緒に待たせる取消の理由。取消そのものに抜けは無い (BE の `partner_deletes`)。 */
+const WAITING_DELETE_NOTE =
+  '同じ患者様に、カイポケへ送れない追加の予定があるため、この取消も待っています。先にその予定を合わせてください';
+
 /** 登録の抜けなどで送れない行の理由 (判定は BE の `blocked_code`・相手ごとの理由は上の案内)。 */
 const INCOMPLETE_NOTE =
   '登録の抜けか時刻の食い違いがあるため、カイポケへ送れません。上の「送れない予定」で理由を確かめてください';
@@ -1660,15 +1664,17 @@ export function SyncBar({
                     headline={r.headline}
                     change={r.change}
                     note={
-                      r.rpaUnsupported
-                        ? RPA_UNSUPPORTED_NOTE
-                        : r.unassigned
-                          ? UNASSIGNED_NOTE
-                          : r.incomplete
-                            ? INCOMPLETE_NOTE
-                            : r.inactivePatient
-                              ? INACTIVE_PATIENT_NOTE[r.action]
-                              : OUT_NOTE[r.action]
+                      r.action === 'delete' && (r.rpaUnsupported || r.unassigned || r.incomplete)
+                        ? WAITING_DELETE_NOTE
+                        : r.rpaUnsupported
+                          ? RPA_UNSUPPORTED_NOTE
+                          : r.unassigned
+                            ? UNASSIGNED_NOTE
+                            : r.incomplete
+                              ? INCOMPLETE_NOTE
+                              : r.inactivePatient
+                                ? INACTIVE_PATIENT_NOTE[r.action]
+                                : OUT_NOTE[r.action]
                     }
                     muted={r.rpaUnsupported || r.unassigned || r.incomplete}
                     selected={selected}
