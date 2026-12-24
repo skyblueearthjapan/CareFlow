@@ -30,6 +30,7 @@ from app.schemas.staff import StaffCreate, StaffRead, StaffUpdate
 from app.services.accompaniment import delete_future_accompaniments
 from app.services.contacts import classify_phone
 from app.services.manager_course_sync import sync_manager_course_templates
+from app.services.required_fields import STAFF_REQUIRED, staff_required_error
 
 router = APIRouter()
 
@@ -83,6 +84,13 @@ def _to_read(staff: Staff, user: User) -> StaffRead:
     if normalize_user_role(user.role) == "admin" or user.staff_id == staff.id:
         return read
     return read.masked_contacts()
+
+
+def _ensure_required(staff: Staff) -> None:
+    """カイポケ送信に要る項目が空なら 422。"""
+    message = staff_required_error(lambda key: getattr(staff, key))
+    if message is not None:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=message)
 
 
 async def _commit_or_409(db) -> None:
@@ -197,6 +205,8 @@ async def create_staff(
 
         data["code"] = await generate_next_staff_code(db)
     staff = Staff(**data)
+    if staff.status != "retired":
+        _ensure_required(staff)
     db.add(staff)
     await db.flush()
 
@@ -230,6 +240,10 @@ async def update_staff(
         updates.update(_phone_columns(updates.pop("phone")))
     for field, value in updates.items():
         setattr(staff, field, value)
+    # 合わせた後の姿で確かめる。関係ない項目だけの変更と、退職者の変更は止めない。
+    reactivated = staff.status == "active" and prev_status != "active"
+    if staff.status != "retired" and (reactivated or STAFF_REQUIRED.keys() & updates.keys()):
+        _ensure_required(staff)
     await db.flush()
 
     # W16-A-4: manager 関連の状態変化に応じて M course_templates を sync

@@ -1677,7 +1677,7 @@ async def _seed_unassigned_outbound_sheet(db, user: User, week_start: date) -> C
             "user_name": PATIENT_NAME,
             "date": str((week_start + timedelta(days=offset)).day),
             "start_time": start,
-            "end_time": "10:35",
+            "end_time": f"{start[:2]}:35",
             "staff1": staff1,
             "staff2": "",
             "service_type": "精神基本療養費Ⅰ・正看",

@@ -39,6 +39,7 @@ from app.services.scheduling.visit_frequency import (
     upcoming_visit_dates,
     validate_biweekly_anchor,
 )
+from tests.required_data import PATIENT_REQUIRED_DATA
 
 # 起点 = 2026-11-02 (月) = ISO 2026-W45
 ANCHOR = date(2026, 11, 2)
@@ -716,6 +717,7 @@ async def test_patient_create_prunes_fields_not_for_frequency(client, db) -> Non
     res = await client.post(
         "/api/v1/patients",
         json={
+            **PATIENT_REQUIRED_DATA,
             "code": "VF-CREATE",
             "name": "頻度 作成",
             "weekly_pattern": {

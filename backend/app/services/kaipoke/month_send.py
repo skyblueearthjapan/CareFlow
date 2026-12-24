@@ -36,6 +36,7 @@ from app.models.kaipoke_job import KaipokeJob, KaipokeJobItem
 from app.models.kaipoke_month_send import KaipokeMonthSend
 from app.models.user import User
 from app.models.visit import Visit
+from app.services.kaipoke.send_check import INCOMPLETE_REASON, empty_send_check
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -114,6 +115,11 @@ EXCLUDED_LABELS: Final = {
     "unassigned": "担当が決まっていない予定",
     "rpa_unsupported": "自動で送れない種類の予定（カイポケで手で入れます）",
     "month_boundary": "月をまたいで日付を変えた予定（カイポケで手で合わせます）",
+    "staff_qualification_missing": "担当の資格が未登録の予定",
+    "staff_qualification_ambiguous": "同じ名前の職員で資格が食い違う予定",
+    "patient_insurance_missing": "患者様の保険が未登録の予定",
+    "patient_office_missing": "患者様の主担当拠点が未登録の予定",
+    "visit_time_invalid": "開始と終了の時刻が逆か同じ予定",
 }
 
 MSG_BUSY: Final = "カイポケのほかの送信・取り込みが動いていたため、送れませんでした"
@@ -543,6 +549,7 @@ async def actual_schedules(db: AsyncSession) -> list[dict[str, Any]]:
 
 async def overview(db: AsyncSession, month: str, now: datetime | None = None) -> dict[str, Any]:
     """``GET /integrations/month-send``: 動いている 1 回・その月の最後の 1 回・2 の札の状態。"""
+    from app.services.kaipoke.month_status import month_status
     from app.services.kaipoke.sources import evening_warning
 
     await settle_stale(db, now)
@@ -554,6 +561,10 @@ async def overview(db: AsyncSession, month: str, now: datetime | None = None) ->
     if active is not None and active.month == month and active.state == "scheduled":
         # 予約中でも、前に送った結果 (最後に送った日時・残り) はそのまま返す。
         step = {**step, "state": "scheduled"}
+    # 送っている途中は出さない (控えが動き続けるため)。
+    send_check = empty_send_check()
+    if active is None or active.state != "running":
+        send_check = (await month_status(db, month, now))["send_check"]
     return {
         "month": month,
         "active": run_view(active, by_name=await _by_name(db, active)) if active else None,
@@ -565,6 +576,7 @@ async def overview(db: AsyncSession, month: str, now: datetime | None = None) ->
         "step": step,
         "actual_schedules": await actual_schedules(db),
         "evening_warning": evening_warning(now),
+        "send_check": send_check,
     }
 
 
@@ -933,6 +945,11 @@ def _nothing_from_detail(detail: str) -> StepNothingError:
     if "担当なし" in detail:
         return StepNothingError(
             "担当が決まっていない予定だけでした。担当を決めてから送ります", attention=True
+        )
+    if INCOMPLETE_REASON in detail:
+        return StepNothingError(
+            "登録に抜けがある予定だけでした。職員・患者様の登録と時刻を合わせてから送ります",
+            attention=True,
         )
     if "月境界" in detail:
         return StepNothingError(

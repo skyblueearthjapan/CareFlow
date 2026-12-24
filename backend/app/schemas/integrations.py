@@ -577,6 +577,8 @@ class CorrectionItemRead(BaseModel):
     # 除外 (准看・一般 / 担当なし・ペアの道連れを含む) とそろえるために使う。
     rpa_unsupported: bool = False
     unassigned: bool = False
+    # 登録の抜けなどで送らない理由 (``send_check``)。送れる行は None。
+    blocked_code: str | None = None
 
 
 class CorrectionSheetRead(BaseModel):
@@ -972,6 +974,29 @@ class UnsentSnapshotRead(BaseModel):
     row_count: int
 
 
+class SendCheckEntry(BaseModel):
+    """送信の前の確認の 1 行 (同じ相手・同じ理由をまとめたもの)。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: str
+    subject_type: Literal["staff", "patient", "office", "visit"]
+    subject_id: UUID | None = None
+    name: str
+    count: int
+    # 画面にそのまま出す文 (名前と件数を含む)。
+    message: str
+
+
+class SendCheckRead(BaseModel):
+    """送信の前の確認。blocked = 送らない / notices = 送れるが確かめてほしい。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    blocked: list[SendCheckEntry] = Field(default_factory=list)
+    notices: list[SendCheckEntry] = Field(default_factory=list)
+
+
 class UnsentItemRead(CorrectionItemRead):
     """CorrectionItemRead + 実日付 + RPA 未対応フラグ。
 
@@ -1051,8 +1076,11 @@ class UnsentSummaryRead(BaseModel):
     # FE が引き算で負数を出さない。
     rpa_unsupported_count: int = 0
     # 担当なし (職員1が空/'-') で送れない件数。past / rpa_unsupported とも
-    # 二重に数えない = sendable = 全体 - past - rpa_unsupported - unassigned。
+    # 二重に数えない = sendable = 全体 - past - rpa_unsupported - unassigned - incomplete。
     unassigned_count: int = 0
+    # 登録の抜けなどで送らない件数 (上のどれとも二重に数えない)。
+    incomplete_count: int = 0
+    send_check: SendCheckRead = Field(default_factory=SendCheckRead)
     # 患者ステータス連動 Phase 3 §3-5 (非破壊追加・既定 空/0)。
     # ``inactive_groups`` = 未送信 delete のうち非稼働患者ぶんを患者単位でまとめた
     # もの (「◯◯様 入院中の取消 N 件」)。sendable_count 等の既存の数え方は変えない

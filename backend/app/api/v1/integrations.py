@@ -2362,6 +2362,24 @@ async def trigger_apply(
             detail=f"選択された修正はすべて送信対象外です（{UNASSIGNED_REASON}）",
         )
 
+    # 登録の抜けガード (2026-12-24): 資格・保険・主担当拠点の抜けや、時刻の逆の行は送らない。
+    # 同じ訪問の delete も一緒に外す。判定は send_check に一本化する (●未送信と同じ)。
+    from app.services.kaipoke.send_check import (
+        INCOMPLETE_REASON,
+        blocked_item_codes,
+        load_masters,
+    )
+
+    _incomplete = blocked_item_codes(sheet.items, await load_masters(db))
+    excluded_items.extend((it, _incomplete[it.id]) for it in selected if it.id in _incomplete)
+    skipped_incomplete = sum(1 for it in selected if it.id in _incomplete)
+    selected = [it for it in selected if it.id not in _incomplete]
+    if not selected:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"選択された修正はすべて送信対象外です（{INCOMPLETE_REASON}）",
+        )
+
     # 月跨ぎ週ガード / 送信月の決定 (2026-09-11 レビュー指摘) -------------------
     # correction は「日」(1-31) しか持たず、RPA は body["month"] の月画面を開いて
     # その日で行を探す。``sheet.target_month`` は **週開始の月** なので、
@@ -2429,6 +2447,7 @@ async def trigger_apply(
             "skipped_rpa_unsupported": skipped_rpa_unsupported,
             "skipped_month_boundary": skipped_month_boundary,
             "skipped_unassigned": skipped_unassigned,
+            "skipped_incomplete": skipped_incomplete,
             # apply実績ゲート (逆反映・real_apply_record) の判定キー。
             "week_start": sheet.week_start.isoformat() if sheet.week_start else None,
         },
@@ -2517,6 +2536,8 @@ async def trigger_apply(
         # 担当なしで送らなかった件数と理由 (2026-09-03 の事故を追えるように常に返す)。
         "skipped_unassigned": skipped_unassigned,
         "skipped_unassigned_reason": UNASSIGNED_REASON,
+        # 登録の抜けなどで送らなかった件数 (理由は行ごとの明細に残す)。
+        "skipped_incomplete": skipped_incomplete,
         "dry_run": payload.dry_run,
         # レポート表紙 (向き・op ラベル・実行者)。
         "report_meta": build_report_meta("apply", user=user),
@@ -3463,9 +3484,12 @@ async def _read_correction_items(
     return reads
 
 
-def _mark_send_blocks(
+async def _mark_send_blocks(
+    db: AsyncSession,
     reads: Sequence[CorrectionItemRead],
     all_rows: Sequence[CorrectionSheetItem],
+    *,
+    direction: str,
 ) -> None:
     """送れない印 (apply と同じ判定) を付ける。
 
@@ -3482,6 +3506,14 @@ def _mark_send_blocks(
     for read in reads:
         read.rpa_unsupported = read.id in rpa_skip
         read.unassigned = read.id in unassigned_skip
+    # 取り込みのシートは after がカイポケの姿なので、登録の抜けは送信のシートだけで見る。
+    if direction != "outbound":
+        return
+    from app.services.kaipoke.send_check import blocked_item_codes, load_masters
+
+    blocked = blocked_item_codes(all_rows, await load_masters(db))
+    for read in reads:
+        read.blocked_code = blocked.get(read.id)
 
 
 @router.get(
@@ -3504,7 +3536,7 @@ async def get_latest_correction_sheet(
     out = CorrectionSheetRead.model_validate(sheet, from_attributes=True)
     # Phase 2: 患者ステータスを読み出し時に補完する (items も同じ形で返す)。
     out.items = await _read_correction_items(db, list(sheet.items))
-    _mark_send_blocks(out.items, list(sheet.items))
+    await _mark_send_blocks(db, out.items, list(sheet.items), direction=sheet.direction)
     return out
 
 
@@ -3550,7 +3582,7 @@ async def list_correction_items(
                 select(CorrectionSheetItem).where(CorrectionSheetItem.sheet_id == sheet_id)
             )
         ).all()
-    _mark_send_blocks(reads, all_rows)
+    await _mark_send_blocks(db, reads, all_rows, direction=sheet.direction)
     return Paginated[CorrectionItemRead](
         items=reads,
         total=int(total),
@@ -3587,7 +3619,8 @@ async def update_correction_item(
             select(CorrectionSheetItem).where(CorrectionSheetItem.sheet_id == item.sheet_id)
         )
     ).all()
-    _mark_send_blocks([read], all_rows)
+    sheet = await db.get(CorrectionSheet, item.sheet_id)
+    await _mark_send_blocks(db, [read], all_rows, direction=sheet.direction)
     return read
 
 
@@ -3745,6 +3778,12 @@ async def unsent_summary(
     from app.services.kaipoke.local_diff import build_local_diff, correction_before_after
     from app.services.kaipoke.name_match import build_name_index, match_name
     from app.services.kaipoke.rpa_capability import rpa_unsupported_item_ids, unassigned_item_ids
+    from app.services.kaipoke.send_check import (
+        SendRow,
+        blocked_item_codes,
+        build_send_check,
+        load_masters,
+    )
     from app.services.patient_status_sync import PATIENT_STATUS_ACTIVE
 
     week_start = payload.week_start
@@ -3863,6 +3902,8 @@ async def unsent_summary(
     items_read: list[UnsentItemRead] = []
     inactive_groups: list[InactiveGroup] = []
     sheet_id: UUID | None = None
+    send_masters = await load_masters(db)
+    send_rows: list[SendRow] = []
     if corrections:
         # 名寄せ (id→氏名) と 非稼働まとめ (§3-5) の両方をこの 1 クエリで賄う。
         # ORM エンティティは要らないので列だけ引く (全患者ぶんの hydrate を避ける)。
@@ -3910,6 +3951,8 @@ async def unsent_summary(
         rpa_skip_ids = rpa_unsupported_item_ids(rows)
         # 担当なし (職員1が空/'-') も apply と同じ関数で判定する。
         unassigned_ids = unassigned_item_ids(rows)
+        # 登録の抜けも apply と同じ関数で判定する。
+        incomplete = blocked_item_codes(rows, send_masters)
         for r in rows:
             base = CorrectionItemRead.model_validate(r).model_dump()
             # 患者ステータス (Phase 3 §3-5) は ``_read_correction_items`` と **同じ規則**
@@ -3934,12 +3977,16 @@ async def unsent_summary(
             # 送れない印は CorrectionItemRead にもある (シート一覧と同じ名前) ので上書きする。
             base["rpa_unsupported"] = r.id in rpa_skip_ids
             base["unassigned"] = r.id in unassigned_ids
-            items_read.append(
-                UnsentItemRead(
-                    **base,
-                    date_iso=resolve_item_date(r.action, r.before, r.after, week_start),
-                )
-            )
+            base["blocked_code"] = incomplete.get(r.id)
+            date_iso = resolve_item_date(r.action, r.before, r.after, week_start)
+            items_read.append(UnsentItemRead(**base, date_iso=date_iso))
+            if not (
+                r.id in rpa_skip_ids
+                or r.id in unassigned_ids
+                or (date_iso is not None and date_iso <= today)
+            ):
+                after_date = resolve_item_date("add", r.before, r.after, week_start)
+                send_rows.append(SendRow(r, after_date, r.id in incomplete))
 
         # 「◯◯様 入院中の取消 N 件」(§3-5)。未送信 **delete** のうち、らく助側の
         # 患者が非稼働のものを患者単位で束ねる。``count`` は総数、``sendable_count``
@@ -3975,6 +4022,17 @@ async def unsent_summary(
                 ),
             )
         ]
+
+    # 送信の前の確認。控えの職種の空きは差分に出ないので、違いが無い週でも見る。
+    week_days = [week_start + timedelta(days=i) for i in range(7)]
+    send_check = await build_send_check(
+        db,
+        send_masters,
+        send_rows,
+        today=today,
+        snapshots=[(snapshot.csv_text, {d.day: d for d in week_days if d > today})],
+    )
+    incomplete_count = sum(1 for r in send_rows if r.blocked)
 
     await _commit_or_409(db)
 
@@ -4034,10 +4092,14 @@ async def unsent_summary(
         sheet_id=sheet_id,
         items=items_read,
         events=events,
-        sendable_count=len(due) - past_count - rpa_unsupported_count - unassigned_count,
+        sendable_count=(
+            len(due) - past_count - rpa_unsupported_count - unassigned_count - incomplete_count
+        ),
         past_count=past_count,
         rpa_unsupported_count=rpa_unsupported_count,
         unassigned_count=unassigned_count,
+        incomplete_count=incomplete_count,
+        send_check=send_check,
         inactive_groups=inactive_groups,
         inactive_residue=inactive_residue,
         warnings=[],

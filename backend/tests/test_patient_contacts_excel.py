@@ -14,7 +14,7 @@ from openpyxl import load_workbook
 from sqlalchemy import select
 
 from app.core.security import create_access_token, hash_password
-from app.models import Patient, User
+from app.models import Office, Patient, User
 from app.models.patient_contact import PatientContact
 from app.services.patient_excel.schema import CONTACT_COL_INDEX, CONTACT_COLUMNS, SHEET_CONTACTS
 
@@ -339,6 +339,11 @@ async def test_errors_go_to_preview_and_skip_that_patient(client, db) -> None:
 async def test_new_patient_linked_by_code(client, db) -> None:
     admin = await _admin(db)
     existing = await _patient(db, "X-7")
+    office = Office(code="REQ", name="拠点")
+    db.add(office)
+    await db.flush()
+    existing.insurance, existing.primary_office_id = "medical", office.id
+    await db.commit()
     content = await _export(client, admin)
     wb = load_workbook(BytesIO(content))
     ws = wb["患者マスタ"]

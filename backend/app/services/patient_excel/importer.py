@@ -114,6 +114,7 @@ from app.services.patient_excel.schema import (
     weekday_yesno_cells_to_en,
     weekdays_cell_to_en,
 )
+from app.services.required_fields import PATIENT_REQUIRED, patient_required_error
 from app.services.scheduling.visit_frequency import (
     FREQ_BIWEEKLY,
     monday_of,
@@ -2648,6 +2649,34 @@ def apply_weekly_check_to_row(
     return op
 
 
+def apply_required_check_to_row(
+    diff_row: PatientExcelImportRow, op: dict[str, Any] | None, current: Patient | None
+) -> dict[str, Any] | None:
+    """稼働中の患者の行に、カイポケ送信に要る項目の抜けがあればエラーにする. 返り値は積む op.
+
+    ``current`` は今の登録 (復活なら消えている行・新規は None)。合わせた後の姿で見るが、
+    この項目も状態も変えない更新は止めない。訪問看護区分は Excel に列が無いので見ない。
+    """
+    if op is None or op["_op"] == "delete":
+        return op
+    values = op["_updates"] if op["_op"] == "resurrect" else op
+
+    def value_of(key: str) -> Any:
+        return values[key] if key in values else getattr(current, key, None)
+
+    if value_of("status") != "active":
+        return op
+    if op["_op"] == "update" and not (PATIENT_REQUIRED.keys() | {"status"}) & values.keys():
+        return op
+    message = patient_required_error(value_of)
+    if message is None:
+        return op
+    diff_row.operation = "error"
+    diff_row.error_message = message
+    diff_row.changes = []
+    return None
+
+
 def _parse_weekly_from_patient_cells(cells: dict[str, Any]) -> dict[str, Any] | None:
     """Phase G-48: 統合「患者マスタ」シート 1 行の cells → weekly_pattern dict.
 
@@ -2847,6 +2876,12 @@ async def parse_and_diff(
             ng_staff_by_patient=ng_staff_by_patient,
             staff_code_by_id=staff_code_by_id,
             has_address_cols=has_address_cols,
+        )
+        op = apply_required_check_to_row(
+            diff_row,
+            op,
+            existing_patients.get(diff_row.patient_id)
+            or deleted_patients_by_code.get(diff_row.patient_code),
         )
         # Phase G-48: 統合シートの weekly_pattern を抽出.
         # error 行 / patient 未解決行 (patient_id None) は対象外.

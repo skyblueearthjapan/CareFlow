@@ -8,6 +8,7 @@ import pytest
 
 from app.core.security import create_access_token, hash_password
 from app.models import Patient, User
+from tests.required_data import PATIENT_REQUIRED_DATA
 
 
 async def _make_user(db, email: str, role: str) -> User:
@@ -77,7 +78,7 @@ async def test_create_patient_autonumbers_when_code_omitted(client, db) -> None:
     res = await client.post(
         "/api/v1/patients",
         headers=_bearer(admin),
-        json={"name": "自動 太郎", "status": "active"},
+        json={**PATIENT_REQUIRED_DATA, "name": "自動 太郎", "status": "active"},
     )
     assert res.status_code == 201, res.text
     assert res.json()["code"] == "P095"
@@ -90,7 +91,7 @@ async def test_create_patient_autonumbers_when_code_empty(client, db) -> None:
     res = await client.post(
         "/api/v1/patients",
         headers=_bearer(admin),
-        json={"code": "", "name": "採番 花子", "status": "active"},
+        json={**PATIENT_REQUIRED_DATA, "code": "", "name": "採番 花子", "status": "active"},
     )
     assert res.status_code == 201, res.text
     assert res.json()["code"] == "P001"
@@ -103,7 +104,12 @@ async def test_create_patient_keeps_manual_code(client, db) -> None:
     res = await client.post(
         "/api/v1/patients",
         headers=_bearer(admin),
-        json={"code": "P-MANUAL-9", "name": "手入力 次郎", "status": "active"},
+        json={
+            **PATIENT_REQUIRED_DATA,
+            "code": "P-MANUAL-9",
+            "name": "手入力 次郎",
+            "status": "active",
+        },
     )
     assert res.status_code == 201, res.text
     assert res.json()["code"] == "P-MANUAL-9"

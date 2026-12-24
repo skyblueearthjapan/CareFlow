@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
 from app.core.security import create_access_token, hash_password
 from app.models import Staff, User
+from tests.required_data import OFFICE_ID, STAFF_REQUIRED_DATA
 
 
 async def _make_user(db, email: str, role: str, staff_id=None) -> User:
@@ -73,7 +74,7 @@ async def test_staff_create_auto_assigns_code_when_blank(client, db) -> None:
     res = await client.post(
         "/api/v1/staff",
         headers=_bearer(admin),
-        json={"name": "採番 一号"},
+        json={**STAFF_REQUIRED_DATA, "name": "採番 一号"},
     )
     assert res.status_code == 201, res.text
     assert res.json()["code"] == "S001"
@@ -82,7 +83,7 @@ async def test_staff_create_auto_assigns_code_when_blank(client, db) -> None:
     res = await client.post(
         "/api/v1/staff",
         headers=_bearer(admin),
-        json={"name": "採番 二号", "code": ""},
+        json={**STAFF_REQUIRED_DATA, "name": "採番 二号", "code": ""},
     )
     assert res.status_code == 201, res.text
     assert res.json()["code"] == "S002"
@@ -95,7 +96,7 @@ async def test_staff_create_respects_manual_code(client, db) -> None:
     res = await client.post(
         "/api/v1/staff",
         headers=_bearer(admin),
-        json={"name": "手入力 花子", "code": "S-TMP-1"},
+        json={**STAFF_REQUIRED_DATA, "name": "手入力 花子", "code": "S-TMP-1"},
     )
     assert res.status_code == 201, res.text
     assert res.json()["code"] == "S-TMP-1"
@@ -114,7 +115,7 @@ async def test_staff_code_autonumber_skips_deleted_and_gaps(client, db) -> None:
     res = await client.post(
         "/api/v1/staff",
         headers=_bearer(admin),
-        json={"name": "採番 十一号"},
+        json={**STAFF_REQUIRED_DATA, "name": "採番 十一号"},
     )
     assert res.status_code == 201, res.text
     assert res.json()["code"] == "S011"
@@ -139,7 +140,7 @@ async def test_staff_list_and_get_include_qualification(client, db) -> None:
 @pytest.mark.asyncio
 async def test_staff_patch_accepts_qualification(client, db) -> None:
     """編集フォームが送る qualification を PATCH が受理・保存する (2026-08-31: 422 extra_forbidden の是正)。"""
-    s = Staff(name="職員C テスト", is_trainee=True)
+    s = Staff(name="職員C テスト", is_trainee=True, primary_office_id=UUID(OFFICE_ID))
     db.add(s)
     await db.commit()
     await db.refresh(s)
@@ -153,7 +154,7 @@ async def test_staff_patch_accepts_qualification(client, db) -> None:
     assert res.json()["qualification"] == "看護師"
     await db.refresh(s)
     assert s.qualification == "看護師"
-    # 未知の値は弾く / null で未設定に戻せる
+    # 未知の値は弾く / 必須なので null には戻せない
     bad = await client.patch(
         f"/api/v1/staff/{s.id}", headers=_bearer(admin), json={"qualification": "医師"}
     )
@@ -161,7 +162,7 @@ async def test_staff_patch_accepts_qualification(client, db) -> None:
     clr = await client.patch(
         f"/api/v1/staff/{s.id}", headers=_bearer(admin), json={"qualification": None}
     )
-    assert clr.status_code == 200 and clr.json()["qualification"] is None
+    assert clr.status_code == 422
 
 
 @pytest.mark.asyncio
@@ -170,7 +171,7 @@ async def test_staff_create_accepts_qualification(client, db) -> None:
     res = await client.post(
         "/api/v1/staff",
         headers=_bearer(admin),
-        json={"name": "准看 花子", "qualification": "准看護師"},
+        json={"primary_office_id": OFFICE_ID, "name": "准看 花子", "qualification": "准看護師"},
     )
     assert res.status_code == 201, res.text
     assert res.json()["qualification"] == "准看護師"

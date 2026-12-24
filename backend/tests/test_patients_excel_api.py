@@ -303,9 +303,13 @@ async def test_export_pfv_links_to_patient_code(client, db) -> None:
 @pytest.mark.asyncio
 async def test_import_dry_run_detects_new_patient(client, db) -> None:
     admin = await _make_user(db, "im-new@example.com", "admin")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
     content = _build_workbook_bytes(
         patient_rows=[
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-NEW-001",
                 "name": "新規 太郎",
                 "sex": "male",
@@ -511,12 +515,16 @@ async def test_import_dry_run_does_not_modify_db(client, db) -> None:
 @pytest.mark.asyncio
 async def test_import_apply_mixed_operations(client, db) -> None:
     admin = await _make_user(db, "im-apply@example.com", "admin")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
     p_upd = await _make_patient(db, code="P-AP-UPD", name="旧", sex="male", status="active")
     p_del = await _make_patient(db, code="P-AP-DEL", name="消す", sex="male", status="active")
 
     content = _build_workbook_bytes(
         patient_rows=[
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-AP-NEW",
                 "name": "新規",
                 "sex": "female",
@@ -524,6 +532,8 @@ async def test_import_apply_mixed_operations(client, db) -> None:
                 "address": "addr-new",
             },
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_id": str(p_upd.id),
                 "patient_code": "P-AP-UPD",
                 "name": "新",
@@ -696,6 +706,7 @@ async def test_import_apply_resolves_office_code(client, db) -> None:
     content = _build_workbook_bytes(
         patient_rows=[
             {
+                "insurance": "medical",
                 "patient_code": "P-OFF-001",
                 "name": "拠点指定",
                 "sex": "male",
@@ -760,10 +771,14 @@ async def test_import_existing_code_without_id_updates(client, db) -> None:
 @pytest.mark.asyncio
 async def test_import_in_file_duplicate_code_errors(client, db) -> None:
     admin = await _make_user(db, "im-dup-infile@example.com", "admin")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
 
     content = _build_workbook_bytes(
         patient_rows=[
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-INFILE-DUP",
                 "name": "1行目",
                 "sex": "male",
@@ -771,6 +786,8 @@ async def test_import_in_file_duplicate_code_errors(client, db) -> None:
                 "address": "addr",
             },
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-INFILE-DUP",  # 同ファイル内重複!
                 "name": "2行目",
                 "sex": "female",
@@ -825,9 +842,13 @@ async def test_import_export_requires_admin_or_manager(client, db) -> None:
 @pytest.mark.asyncio
 async def test_import_allows_manager_role(client, db) -> None:
     manager = await _make_user(db, "im-mgr@example.com", "manager")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
     content = _build_workbook_bytes(
         patient_rows=[
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-MGR-OK",
                 "name": "manager OK",
                 "sex": "male",
@@ -981,10 +1002,14 @@ async def test_unknown_patient_id_errors(client, db) -> None:
 async def test_pfv_links_to_new_patient_via_code(client, db) -> None:
     """新規患者 (patient_id 空) + 同 import 内の PFV を patient_code でリンクできる."""
     admin = await _make_user(db, "im-pfvlink-new@example.com", "admin")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
 
     content = _build_workbook_bytes(
         patient_rows=[
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-LINK-NEW",
                 "name": "リンク新規",
                 "sex": "male",
@@ -1192,10 +1217,14 @@ async def test_pfv_id_and_code_consistent_ok(client, db) -> None:
 async def test_import_apply_partial_commit_new_rows_with_one_error(client, db) -> None:
     """error 1 件 + new 2 件 で apply → DB に new 2 件のみ反映、error 1 件は skip."""
     admin = await _make_user(db, "im-partial-mix@example.com", "admin")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
 
     content = _build_workbook_bytes(
         patient_rows=[
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-PC-OK-1",
                 "name": "正常 1",
                 "sex": "male",
@@ -1203,6 +1232,8 @@ async def test_import_apply_partial_commit_new_rows_with_one_error(client, db) -
                 "address": "addr1",
             },
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-PC-ERR",
                 "name": "エラー (enum 違反)",
                 "sex": "INVALID",
@@ -1210,6 +1241,8 @@ async def test_import_apply_partial_commit_new_rows_with_one_error(client, db) -
                 "address": "addr-err",
             },
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-PC-OK-2",
                 "name": "正常 2",
                 "sex": "female",
@@ -1279,10 +1312,14 @@ async def test_import_apply_partial_commit_mixed_patient_and_pfv_errors(client, 
     """patient シートに正常 new 2 件、pfv シートに error 1 件 + 正常 new 1 件.
     → patient 2 件 + pfv 1 件 が commit される (pfv error 1 件は skip)."""
     admin = await _make_user(db, "im-partial-pfv@example.com", "admin")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
 
     content = _build_workbook_bytes(
         patient_rows=[
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-MIX-A",
                 "name": "患者 A",
                 "sex": "male",
@@ -1290,6 +1327,8 @@ async def test_import_apply_partial_commit_mixed_patient_and_pfv_errors(client, 
                 "address": "addr-a",
             },
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-MIX-B",
                 "name": "患者 B",
                 "sex": "female",
@@ -1362,12 +1401,16 @@ async def test_import_apply_new_patient_special_week_active_defaults_to_empty_li
     Pydantic の default_factory に頼れない. importer 側で必ず [] を埋める必要がある.
     """
     admin = await _make_user(db, "im-swa@example.com", "admin")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
     # bearer headers は expire_all 前に capture しておく (expire_all 後に
     # admin.id を触ると async greenlet 越しの lazy load が走って fail する).
     headers = _bearer(admin)
     content = _build_workbook_bytes(
         patient_rows=[
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-SWA-001",
                 "name": "swa新規",
                 "sex": "male",
@@ -1475,6 +1518,8 @@ async def test_resurrection_via_code_for_soft_deleted_patient(client, db) -> Non
     importer は INSERT ではなく既存行の deleted_at=NULL + 内容更新で復活させる.
     """
     admin = await _make_user(db, "im-resurrect@example.com", "admin")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
     patient = await _make_patient(
         db,
         code="P-RES-001",
@@ -1491,6 +1536,8 @@ async def test_resurrection_via_code_for_soft_deleted_patient(client, db) -> Non
         patient_rows=[
             {
                 # patient_id 空 + 同じ code で再 import (新規行のつもりで書く)
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-RES-001",
                 "name": "復活後の名前",
                 "sex": "female",
@@ -1536,6 +1583,8 @@ async def test_resurrection_preserves_id(client, db) -> None:
     これにより audit log 等の外部参照が断絶しない.
     """
     admin = await _make_user(db, "im-resurrect-id@example.com", "admin")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
     patient = await _make_patient(db, code="P-RES-ID", name="UUID 継続テスト")
     original_id = patient.id
     patient.deleted_at = datetime.now(UTC)
@@ -1544,6 +1593,8 @@ async def test_resurrection_preserves_id(client, db) -> None:
     content = _build_workbook_bytes(
         patient_rows=[
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-RES-ID",
                 "name": "復活した",
                 "sex": "male",
@@ -1919,9 +1970,13 @@ async def test_export_writes_requires_multiple_staff_false(client, db) -> None:
 async def test_import_new_patient_with_requires_multiple_staff_true(client, db) -> None:
     """新規患者の requires_multiple_staff=TRUE が DB に保存される."""
     admin = await _make_user(db, "im-rms-new@example.com", "admin")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
     content = _build_workbook_bytes(
         patient_rows=[
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-NEW-RMS",
                 "name": "新規複数必須",
                 "sex": "female",
@@ -2394,9 +2449,12 @@ async def test_import_japanese_enum_labels_new_patient(client, db) -> None:
 async def test_import_english_enum_values_still_accepted(client, db) -> None:
     """後方互換: 英語 enum 値 (旧 export) でも import が壊れない."""
     admin = await _make_user(db, "g48-im-en@example.com", "admin")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
     content = _build_workbook_bytes(
         patient_rows=[
             {
+                "office_code": "REQ",
                 "patient_code": "P-G48-EN-NEW",
                 "name": "英語値互換",
                 "sex": "male",
@@ -2807,6 +2865,7 @@ async def test_import_new_patient_office_auto_assigned_from_address(client, db) 
         patient_rows=[
             {
                 # patient_id / office_code は空欄. 住所だけから拠点を解決させる.
+                "insurance": "medical",
                 "patient_code": "P-G49-AUTO",
                 "name": "自動割当",
                 "sex": "男性",
@@ -2835,6 +2894,7 @@ async def test_import_explicit_office_code_respected_over_auto(client, db) -> No
     content = _build_workbook_bytes(
         patient_rows=[
             {
+                "insurance": "medical",
                 "patient_code": "P-G49-EXP",
                 "name": "明示尊重",
                 "sex": "男性",
@@ -3859,11 +3919,15 @@ async def test_import_ng_staff_keeps_note_on_surviving_row(client, db) -> None:
 async def test_import_new_patient_with_ng_staff(client, db) -> None:
     """新規患者行でも NG スタッフを設定できる (仮 UUID で INSERT 後に紐付け)."""
     admin = await _make_user(db, "ng-im-9@example.com", "admin")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
     s1 = await _make_staff_for_ng(db, code="NG-S1", name="S1")
 
     content = _build_workbook_bytes(
         patient_rows=[
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-NG-NEW",
                 "name": "新規NGあり",
                 "sex": "female",

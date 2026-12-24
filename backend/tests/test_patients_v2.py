@@ -12,6 +12,7 @@ import pytest
 
 from app.core.security import create_access_token, hash_password
 from app.models import Patient, User
+from tests.required_data import OFFICE_ID
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -44,6 +45,8 @@ def _v2_payload(**overrides) -> dict:
         "sex": "male",
         "status": "active",
         "insurance": "medical",
+        "visit_category": "psychiatric",
+        "primary_office_id": OFFICE_ID,
         "address": "千葉市稲毛区xxx",
         "lat": 35.65,
         "lng": 140.10,
@@ -167,12 +170,14 @@ async def test_patch_patient_v2_partial_update(client, db) -> None:
 
 @pytest.mark.asyncio
 async def test_create_patient_visit_category_defaults_to_psychiatric(client, db) -> None:
-    """未指定なら既定 = 精神科 (既存 101 名がそのまま移行できること)。"""
+    """未指定なら既定 = 精神科 (選ばずに作れるのは、稼働中でない方だけ)。"""
     admin = await _make_user(db, "v2-vc-default@example.com", "admin")
+    payload = _v2_payload(code="P-V2-VC-DEF", status="pending")
+    del payload["visit_category"]
     res = await client.post(
         "/api/v1/patients",
         headers=_bearer(admin),
-        json=_v2_payload(code="P-V2-VC-DEF"),
+        json=payload,
     )
     assert res.status_code == 201, res.text
     assert res.json()["visit_category"] == "psychiatric"

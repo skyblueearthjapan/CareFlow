@@ -1491,6 +1491,8 @@ async def test_defaults_of_inactive_staff_are_not_expanded(client, db) -> None:
     admin = await _make_user(db, "acc-inactive-def@example.com", "admin")
     staff = await _make_staff(db, "休職既定", is_trainee=False)
     office = await _make_office(db)
+    staff.qualification, staff.primary_office_id = "看護師", office.id
+    await db.commit()
     tmpl = await _make_template(db, office, "A")
 
     res = await client.put(

@@ -50,7 +50,8 @@ class OfficeBase(BaseModel):
     # short_label=短縮バッジ (NULL は name 先頭 1 文字).
     sort_order: int | None = None
     short_label: str | None = Field(default=None, max_length=8)
-    # K-1b: カイポケ CSV「事業所名」列の正式名 (NULL は name)。拠点の編集画面から変えられる。
+    # K-1b: カイポケ CSV「事業所名」列の正式名。拠点の編集画面から変えられる。
+    # 登録では必須 (API が確かめる)。過去の行のために NULL も読める (NULL は name)。
     kaipoke_name: str | None = Field(default=None, max_length=120)
     # Phase G-45: 稼働曜日 (0=月..6=日 の int 配列).
     operating_weekdays: list[int] = Field(default_factory=lambda: list(DEFAULT_OPERATING_WEEKDAYS))
@@ -80,7 +81,7 @@ class OfficeUpdate(BaseModel):
     # operating_weekdays (NOT NULL 列) と違い None ガードは意図的に置かない。
     sort_order: int | None = None
     short_label: str | None = Field(default=None, max_length=8)
-    # K-1b: カイポケ上の事業所名 (明示的な null で name に戻す)。
+    # K-1b: カイポケ上の事業所名 (空・null にする変更は API が 422)。
     kaipoke_name: str | None = Field(default=None, max_length=120)
     # Phase G-45: 稼働曜日 — PATCH では未指定 (None) で「触らない」.
     operating_weekdays: list[int] | None = None

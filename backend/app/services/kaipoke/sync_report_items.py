@@ -37,6 +37,11 @@ REASON_LABELS: dict[str, str] = {
     "unassigned": "担当なし（先に担当を付ける）",
     "rpa_unsupported": "RPA が准看/一般の登録に未対応",
     "month_boundary": "月境界をまたぐ日付変更（カイポケで手動対応）",
+    "staff_qualification_missing": "担当の資格が未登録（職員の登録で資格を入れる）",
+    "staff_qualification_ambiguous": "同じ名前の職員で資格が食い違う（職員の登録を合わせる）",
+    "patient_insurance_missing": "利用者の保険が未登録（患者の登録で保険を入れる）",
+    "patient_office_missing": "利用者の主担当拠点が未登録（患者の登録で拠点を入れる）",
+    "visit_time_invalid": "開始と終了の時刻が逆か同じ（予定の時刻を合わせる）",
     # RPA が返す失敗理由 (GAS_APPLY_COMPLETION_SPEC.md)
     "user_not_found": "カイポケに利用者が見つからない（氏名表記の違い等）",
     "entry_not_found": "カイポケ上で対象の予定が見つからない",

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time
+from uuid import UUID
 
 import pytest
 from sqlalchemy import select
@@ -24,6 +25,7 @@ from app.services.pending_request_applier import (
     PendingRequestApplier,
     PendingRequestApplyError,
 )
+from tests.required_data import OFFICE_ID, PATIENT_REQUIRED_DATA, STAFF_REQUIRED_DATA
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -205,6 +207,7 @@ async def test_apply_staff_create_inserts_staff(db) -> None:
         requester=user,
         request_type="staff_create",
         payload={
+            **STAFF_REQUIRED_DATA,
             "name": "新人 一郎",
             "kana": "シンジン イチロウ",
             "role": "staff",
@@ -234,6 +237,7 @@ async def test_apply_patient_create_inserts_patient(db) -> None:
         requester=user,
         request_type="patient_create",
         payload={
+            **PATIENT_REQUIRED_DATA,
             "code": "P-NEW-001",
             "name": "田中 太郎",
             "kana": "タナカ タロウ",
@@ -268,6 +272,7 @@ async def test_apply_patient_create_saves_requires_multiple_staff(db) -> None:
         requester=user,
         request_type="patient_create",
         payload={
+            **PATIENT_REQUIRED_DATA,
             "code": "P-RMS-001",
             "name": "複数 太郎",
             "status": "active",
@@ -310,6 +315,7 @@ async def test_apply_patient_create_geocodes_when_lat_lng_missing(db, monkeypatc
         requester=user,
         request_type="patient_create",
         payload={
+            **PATIENT_REQUIRED_DATA,
             "code": "P-GEO-001",
             "name": "ジオ 太郎",
             "status": "active",
@@ -344,6 +350,7 @@ async def test_apply_patient_create_geocode_failure_still_creates_patient(db, mo
         requester=user,
         request_type="patient_create",
         payload={
+            **PATIENT_REQUIRED_DATA,
             "code": "P-GEOFAIL-001",
             "name": "失敗 太郎",
             "status": "active",
@@ -380,6 +387,7 @@ async def test_apply_patient_create_does_not_regeocode_when_lat_lng_present(
         requester=user,
         request_type="patient_create",
         payload={
+            **PATIENT_REQUIRED_DATA,
             "code": "P-NOGEO-001",
             "name": "座標 太郎",
             "status": "active",
@@ -416,6 +424,7 @@ async def test_apply_patient_create_with_proposed_visits_sets_normal_pfv(db) -> 
         requester=user,
         request_type="patient_create",
         payload={
+            **PATIENT_REQUIRED_DATA,
             "code": "P-PV-001",
             "name": "確定 太郎",
             "status": "active",
@@ -462,6 +471,7 @@ async def test_apply_patient_create_without_proposed_visits_creates_patient_only
         requester=user,
         request_type="patient_create",
         payload={
+            **PATIENT_REQUIRED_DATA,
             "code": "P-NOPV-001",
             "name": "通常 花子",
             "status": "active",
@@ -556,6 +566,7 @@ async def test_apply_patient_create_proposed_visits_does_not_touch_other_patient
         requester=user,
         request_type="patient_create",
         payload={
+            **PATIENT_REQUIRED_DATA,
             "code": "P-NEWISO-001",
             "name": "隔離 太郎",
             "status": "active",
@@ -608,6 +619,7 @@ async def test_apply_patient_create_autonumbers_when_code_empty(db) -> None:
         requester=user,
         request_type="patient_create",
         payload={
+            **PATIENT_REQUIRED_DATA,
             "code": "",  # 空文字 → 自動採番
             "name": "自動 太郎",
             "status": "active",
@@ -631,7 +643,7 @@ async def test_apply_patient_create_autonumbers_when_code_missing(db) -> None:
         db,
         requester=user,
         request_type="patient_create",
-        payload={"name": "採番 花子", "status": "active"},
+        payload={**PATIENT_REQUIRED_DATA, "name": "採番 花子", "status": "active"},
     )
 
     applier = PendingRequestApplier()
@@ -651,7 +663,12 @@ async def test_apply_patient_create_keeps_manual_code(db) -> None:
         db,
         requester=user,
         request_type="patient_create",
-        payload={"code": "P-MANUAL-001", "name": "手入力 次郎", "status": "active"},
+        payload={
+            **PATIENT_REQUIRED_DATA,
+            "code": "P-MANUAL-001",
+            "name": "手入力 次郎",
+            "status": "active",
+        },
     )
 
     applier = PendingRequestApplier()
@@ -692,7 +709,12 @@ async def test_apply_patient_create_autonumber_retries_on_conflict(db, monkeypat
         db,
         requester=user,
         request_type="patient_create",
-        payload={"code": None, "name": "リトライ 三郎", "status": "active"},
+        payload={
+            **PATIENT_REQUIRED_DATA,
+            "code": None,
+            "name": "リトライ 三郎",
+            "status": "active",
+        },
     )
 
     applier = PendingRequestApplier()
@@ -1166,7 +1188,12 @@ async def test_all_request_types_have_handlers() -> None:
 async def test_apply_staff_status_update_active(db) -> None:
     """staff_status_update: on_leave → active に戻す。"""
     user = await _make_user(db, "apl-sstatus-active@example.com")
-    staff = Staff(name="休職中スタッフ", status="on_leave")
+    staff = Staff(
+        name="休職中スタッフ",
+        status="on_leave",
+        qualification="看護師",
+        primary_office_id=UUID(OFFICE_ID),
+    )
     db.add(staff)
     await db.commit()
     await db.refresh(staff)
@@ -1864,6 +1891,7 @@ async def test_apply_patient_create_placement_meta_does_not_affect_business(db) 
         requester=user,
         request_type="patient_create",
         payload={
+            **PATIENT_REQUIRED_DATA,
             "code": "P-PLACE-001",
             "name": "配置 太郎",
             "status": "active",

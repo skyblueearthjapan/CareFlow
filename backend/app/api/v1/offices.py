@@ -25,6 +25,7 @@ from app.models.office_area_prompt_dismissal import OfficeAreaPromptDismissal
 from app.models.user import User
 from app.schemas.office import OfficeCreate, OfficeRead, OfficeUpdate
 from app.services.office_assigner import OfficeAssigner
+from app.services.required_fields import OFFICE_KAIPOKE_NAME_MESSAGE
 
 router = APIRouter()
 
@@ -312,6 +313,14 @@ async def get_office(
     return _to_read(office)
 
 
+def _ensure_kaipoke_name(value: str | None) -> None:
+    """カイポケの事業所名が空なら 422 (差分がカイポケと合わなくなるため)。"""
+    if not (value or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=OFFICE_KAIPOKE_NAME_MESSAGE
+        )
+
+
 async def _replace_office_cities(db, office_id: UUID, city_ids: list[UUID]) -> None:
     """Delete existing M2M rows then re-add the given city ids."""
     await db.execute(delete(OfficeCity).where(OfficeCity.office_id == office_id))
@@ -330,6 +339,7 @@ async def create_office(
     db: DbDep,
     _user: Annotated[User, Depends(require_role("admin"))],
 ) -> OfficeRead:
+    _ensure_kaipoke_name(payload.kaipoke_name)
     data = payload.model_dump(exclude={"allowed_cities"})
     office = Office(**data)
     db.add(office)
@@ -364,6 +374,8 @@ async def update_office(
 
     update_data = payload.model_dump(exclude_unset=True)
     allowed_cities = update_data.pop("allowed_cities", None)
+    if "kaipoke_name" in update_data:
+        _ensure_kaipoke_name(update_data["kaipoke_name"])
     # Phase G-45: ``operating_weekdays`` は NOT NULL カラムなので、 明示的に
     # None で送られても無視する (= 既存値を保護). 同様に他カラムも None で送られた
     # 場合は触らない方が安全な振る舞いだが、後方互換のため operating_weekdays のみ

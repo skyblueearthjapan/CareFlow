@@ -21,6 +21,7 @@ from sqlalchemy import select
 
 from app.core.security import create_access_token, hash_password
 from app.models import Patient, Staff, User, Visit
+from app.models.office import Office
 from app.models.pending_request import PendingRequest
 from app.services.patient_address import PatientAddresses, normalize_patient_addresses
 from app.services.patient_excel.importer import excel_address_updates, has_address_columns
@@ -32,6 +33,7 @@ from app.services.patient_excel.schema import (
     SHEET_PFV,
 )
 from app.services.pending_request_applier import PendingRequestApplier
+from tests.required_data import PATIENT_REQUIRED_DATA
 
 # 訪問先が変わると、座標が無ければサーバーが位置を求める → 試験では偽物 (conftest)。
 pytestmark = pytest.mark.usefixtures("fake_visit_geocode")
@@ -170,6 +172,7 @@ async def test_create_same_uses_insurance_address_and_request_coords(client, db)
         "/api/v1/patients",
         headers=_bearer(admin),
         json={
+            **PATIENT_REQUIRED_DATA,
             "name": "作成 花子",
             "insurance_address": "千葉市稲毛区1-1",
             "visit_same_as_insurance": True,
@@ -192,6 +195,7 @@ async def test_create_different_keeps_visit_address(client, db) -> None:
         "/api/v1/patients",
         headers=_bearer(admin),
         json={
+            **PATIENT_REQUIRED_DATA,
             "name": "作成 次郎",
             "insurance_address": "千葉市稲毛区1-1",
             "visit_same_as_insurance": False,
@@ -214,7 +218,7 @@ async def test_create_visit_only_leaves_insurance_empty(client, db) -> None:
     res = await client.post(
         "/api/v1/patients",
         headers=_bearer(admin),
-        json={"name": "作成 三郎", "address": "千葉市中央区2-2"},
+        json={**PATIENT_REQUIRED_DATA, "name": "作成 三郎", "address": "千葉市中央区2-2"},
     )
     assert res.status_code == 201, res.text
     body = res.json()
@@ -397,6 +401,7 @@ async def test_pending_patient_create_uses_input_as_insurance_address(db) -> Non
         requester_user_id=user.id,
         request_type="patient_create",
         payload={
+            **PATIENT_REQUIRED_DATA,
             "code": "P-ADDR-PR",
             "name": "申請 太郎",
             "status": "active",
@@ -521,10 +526,14 @@ async def test_excel_export_and_roundtrip(client, db) -> None:
 @pytest.mark.asyncio
 async def test_excel_new_format_new_patient_with_insurance_only(client, db) -> None:
     admin = await _make_user(db, "addr-xl-new@example.com")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
     content = _xlsx(
         PATIENT_COLUMNS,
         [
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-XL-NEW",
                 "name": "新規 花子",
                 "sex": "女性",
@@ -825,7 +834,7 @@ async def test_create_without_coords_geocodes_and_not_found_is_422(
     res = await client.post(
         "/api/v1/patients",
         headers=_bearer(admin),
-        json={"name": "座標 なし", "insurance_address": "千葉市稲毛区9-9"},
+        json={**PATIENT_REQUIRED_DATA, "name": "座標 なし", "insurance_address": "千葉市稲毛区9-9"},
     )
     assert res.status_code == 201, res.text
     assert (res.json()["lat"], res.json()["lng"]) == (35.6, 140.1)
@@ -834,7 +843,7 @@ async def test_create_without_coords_geocodes_and_not_found_is_422(
     res = await client.post(
         "/api/v1/patients",
         headers=_bearer(admin),
-        json={"name": "見つからない", "insurance_address": "どこにもない"},
+        json={**PATIENT_REQUIRED_DATA, "name": "見つからない", "insurance_address": "どこにもない"},
     )
     assert res.status_code == 422, res.text
     assert res.json()["detail"] == _NOT_FOUND
@@ -858,6 +867,7 @@ async def test_pending_create_geocodes_visit_address_not_insurance(db, monkeypat
         requester_user_id=user.id,
         request_type="patient_create",
         payload={
+            **PATIENT_REQUIRED_DATA,
             "code": "P-GEO-PR",
             "name": "申請 次郎",
             "status": "active",
@@ -916,10 +926,14 @@ async def test_excel_same_mark_with_different_visit_is_row_error(client, db) -> 
 @pytest.mark.asyncio
 async def test_excel_blank_mark_with_same_text_is_same(client, db) -> None:
     admin = await _make_user(db, "geo-xl2@example.com")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
     content = _xlsx(
         PATIENT_COLUMNS,
         [
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-GEO-XL2",
                 "name": "同じ文字",
                 "sex": "女性",

@@ -27,7 +27,7 @@ async def test_office_create_operating_weekdays_default(client, db) -> None:
     admin = await _make_admin(db)
     res = await client.post(
         "/api/v1/offices",
-        json={"name": "g45-api-default"},
+        json={"kaipoke_name": "稲毛", "name": "g45-api-default"},
         headers=_bearer(admin),
     )
     assert res.status_code == 201, res.text
@@ -41,7 +41,11 @@ async def test_office_patch_operating_weekdays_round_trip(client, db) -> None:
     admin = await _make_admin(db, "g45-admin-patch@example.com")
     res = await client.post(
         "/api/v1/offices",
-        json={"name": "g45-api-patch", "operating_weekdays": [0, 1, 2, 3, 4]},
+        json={
+            "kaipoke_name": "稲毛",
+            "name": "g45-api-patch",
+            "operating_weekdays": [0, 1, 2, 3, 4],
+        },
         headers=_bearer(admin),
     )
     assert res.status_code == 201, res.text
@@ -67,13 +71,20 @@ async def test_office_patch_operating_weekdays_none_preserves_existing(client, d
     admin = await _make_admin(db, "g45-admin-preserve@example.com")
     res = await client.post(
         "/api/v1/offices",
-        json={"name": "g45-api-preserve", "operating_weekdays": [0, 1, 2, 3, 4]},
+        json={
+            "kaipoke_name": "稲毛",
+            "name": "g45-api-preserve",
+            "operating_weekdays": [0, 1, 2, 3, 4],
+        },
         headers=_bearer(admin),
     )
     office_id = res.json()["id"]
     res2 = await client.patch(
         f"/api/v1/offices/{office_id}",
-        json={"name": "g45-api-preserve-renamed"},  # operating_weekdays 省略.
+        json={
+            "kaipoke_name": "稲毛",
+            "name": "g45-api-preserve-renamed",
+        },  # operating_weekdays 省略.
         headers=_bearer(admin),
     )
     assert res2.status_code == 200, res2.text

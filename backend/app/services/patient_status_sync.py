@@ -78,6 +78,7 @@ from app.schemas.patient_status import (
 from app.schemas.v2.enums import RequestStatus
 from app.schemas.v2.patient import PatientV2Read
 from app.services.op_log_service import record_op
+from app.services.required_fields import patient_required_error
 
 logger = logging.getLogger(__name__)
 
@@ -655,6 +656,13 @@ async def apply_status_change(
     resolved_from = _validate_from_date(from_date)
     direction = direction_for(patient.status, to_status)
     remove = resolve_remove_schedule(to_status, remove_schedule)
+    if direction == "reactivate":
+        # カイポケ送信に要る項目の抜けは、稼働中にする前に止める。
+        message = patient_required_error(lambda key: getattr(patient, key))
+        if message is not None:
+            raise HTTPException(
+                status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY, detail=message
+            )
 
     try:
         if direction == "deactivate":

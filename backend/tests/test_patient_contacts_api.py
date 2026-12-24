@@ -24,6 +24,7 @@ from app.core.security import create_access_token, hash_password
 from app.models import AuditLog, Patient, User
 from app.models.patient_contact import PatientContact
 from app.models.staff import Staff
+from tests.required_data import STAFF_REQUIRED_DATA
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -388,6 +389,7 @@ async def test_staff_contacts_create_update_and_mask(client, db) -> None:
         "/api/v1/staff",
         headers=h,
         json={
+            **STAFF_REQUIRED_DATA,
             "name": "見本 職員",
             "phone": "０９０－００００－００００",
             "contact_email": "Staff@Docomo.ne.jp",
@@ -406,7 +408,9 @@ async def test_staff_contacts_create_update_and_mask(client, db) -> None:
     assert body["notify_channel"] == "sms"
 
     # 既定は none・連絡先なし。
-    res = await client.post("/api/v1/staff", headers=h, json={"name": "見本 二郎"})
+    res = await client.post(
+        "/api/v1/staff", headers=h, json={**STAFF_REQUIRED_DATA, "name": "見本 二郎"}
+    )
     assert res.status_code == 201
     assert res.json()["notify_channel"] == "none"
     assert res.json()["phone"] is None

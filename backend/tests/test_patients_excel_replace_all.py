@@ -444,6 +444,8 @@ async def test_replace_all_apply_error_rolls_back_everything(client, db) -> None
 @pytest.mark.asyncio
 async def test_replace_all_apply_mix_new_update_delete(client, db) -> None:
     admin = await _make_user(db, "ra-mix@example.com", "admin")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
     p_upd = await _make_patient(db, code="P-RA-U", name="旧", sex="male", status="active")
     p_upd_id = p_upd.id
     p_del = await _make_patient(db, code="P-RA-X", name="消える", sex="male", status="active")
@@ -453,6 +455,8 @@ async def test_replace_all_apply_mix_new_update_delete(client, db) -> None:
         patient_rows=[
             # update 行
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_id": str(p_upd_id),
                 "patient_code": "P-RA-U",
                 "name": "新",
@@ -462,6 +466,8 @@ async def test_replace_all_apply_mix_new_update_delete(client, db) -> None:
             },
             # new 行
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-RA-N",
                 "name": "新規",
                 "sex": "female",
@@ -499,6 +505,8 @@ async def test_replace_all_apply_mix_new_update_delete(client, db) -> None:
 @pytest.mark.asyncio
 async def test_replace_all_resurrects_soft_deleted_patient(client, db) -> None:
     admin = await _make_user(db, "ra-res@example.com", "admin")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
     patient = await _make_patient(db, code="P-RA-RES", name="削除前")
     patient.deleted_at = datetime.now(UTC)
     await db.commit()
@@ -507,6 +515,8 @@ async def test_replace_all_resurrects_soft_deleted_patient(client, db) -> None:
     content = _build_workbook_bytes(
         patient_rows=[
             {
+                "insurance": "medical",
+                "office_code": "REQ",
                 "patient_code": "P-RA-RES",
                 "name": "復活後",
                 "sex": "male",
@@ -875,9 +885,12 @@ async def test_export_crossoffice_roundtrip_zero_error(client, db) -> None:
 async def test_replace_all_japanese_enum_new_patient(client, db) -> None:
     """完全置換でも日本語 enum ラベルで新規患者を登録できる (DB は英語値)."""
     admin = await _make_user(db, "ra-g48-ja@example.com", "admin")
+    db.add(Office(code="REQ", name="拠点"))
+    await db.commit()
     content = _build_workbook_bytes(
         patient_rows=[
             {
+                "office_code": "REQ",
                 "patient_code": "P-RA-G48-JA",
                 "name": "日本語完全置換",
                 "sex": "女性",
@@ -987,6 +1000,7 @@ async def test_replace_all_new_patient_office_auto_assigned(client, db) -> None:
     content = _build_workbook_bytes(
         patient_rows=[
             {
+                "insurance": "medical",
                 "patient_code": "P-RA-G49-AUTO",
                 "name": "完全置換自動割当",
                 "sex": "男性",

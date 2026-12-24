@@ -1067,13 +1067,13 @@ async def test_karte_import_blank_and_known_office_unchanged(client, db) -> None
     admin = await _make_user(db, "k-known-office@example.com", "admin")
     office = await _make_office(db, code="INAGE", name="稲毛")
 
-    # 空欄: 今までどおり (拠点のエラーにならない = 住所からの自動割当に回る)。
+    # 空欄: 住所からの自動割当に回る (決まらなければ、稼働中の方は拠点の抜けのエラー)。
     res = await _upload_karte(
         client, admin, content=_new_karte_bytes(office, office_cell=None), dry_run=True
     )
     assert res.status_code == 200, res.text
     row = res.json()["patient_rows"][0]
-    assert "拠点" not in (row["error_message"] or "")
+    assert "、主担当拠点を入れてください" in row["error_message"]
 
     # 既知の拠点名: 新規として通る。
     res = await _upload_karte(

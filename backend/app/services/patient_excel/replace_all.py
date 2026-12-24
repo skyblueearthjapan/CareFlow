@@ -59,6 +59,7 @@ from app.services.patient_excel.importer import (
     _parse_ng_staff_cell,
     _read_visit_same_mark,
     apply_ng_staff_updates,
+    apply_required_check_to_row,
     apply_weekly_check_to_row,
     cleanup_soft_deleted_patient_links,
     excel_address_updates,
@@ -1425,6 +1426,13 @@ async def parse_and_diff_replace_all(
         # (訪問頻度の検査でエラーになっても、Excel に居る患者は消さない)。
         if diff_row.operation in ("update", "noop") and diff_row.patient_id is not None:
             excel_patient_ids_seen.add(diff_row.patient_id)
+        # カイポケ送信に要る項目の抜け (稼働中の方) もエラー (= 全体を止める)。
+        op = apply_required_check_to_row(
+            diff_row,
+            op,
+            existing_patients.get(diff_row.patient_id)
+            or deleted_patients_by_code.get(diff_row.patient_code),
+        )
         # Phase G-48: 統合シートの weekly_pattern を抽出 (new/update/noop 行のみ).
         # 2026-10-30: 訪問頻度・起点の週・第何週が読めない行はエラー (= 全体を止める)。
         if diff_row.operation in ("new", "update", "noop") and diff_row.patient_id is not None:

@@ -9,6 +9,7 @@
   カイポケとの違い = 選んだ月の今日までの違い (送れないので、取り込むかカイポケで合わせる)。
 * 月をまたぐ週は、その週を読んだ写し (週の写し) があるときだけ、選んだ月の日で数える。
   月まるごとの写しでは片方の月しか見えず、偽の違いが出るため数えない (``unsent-summary`` と同じ考え)。
+* 登録の抜けで送らない行も未送信から除き、理由は ``send_check`` で返す (月で 1 つにまとめる)。
 * 職員の予定 (イベント) は帯の ●未送信と同じ ``build_outbound_plan`` の送れる行を、選んだ月の
   明日以降の日で数える (``unsent_events``)。カイポケの写しを使わないので、読んでいない週でも数える。
 * 同じ写し・同じ訪問・同じ職員／コース／利用者様／職員の予定の更新時刻なら、10 分は前の答えを使う
@@ -34,6 +35,14 @@ from app.models.staff import Staff, StaffEvent
 from app.models.visit import Visit
 from app.services.kaipoke.csv_snapshot import get_latest
 from app.services.kaipoke.month_send import jst_today, month_bounds
+from app.services.kaipoke.send_check import (
+    SendMasters,
+    SendRow,
+    blocked_item_codes,
+    build_send_check,
+    empty_send_check,
+    load_masters,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -126,9 +135,19 @@ def _mondays(month: str) -> list[date]:
 
 
 async def _count_week(
-    db: AsyncSession, monday: date, snap: KaipokeCsvSnapshot, month: str, today: date
+    db: AsyncSession,
+    monday: date,
+    snap: KaipokeCsvSnapshot,
+    month: str,
+    today: date,
+    masters: SendMasters | None,
+    send_rows: list[SendRow],
 ) -> tuple[int, int, int]:
-    """(未送信, 送れない違い (担当なしなど・明日以降), カイポケとの違い (今日まで))。"""
+    """(未送信, 送れない違い (担当なしなど・明日以降), カイポケとの違い (今日まで))。
+
+    送る候補の行を ``send_rows`` に足す (送信の前の確認は、呼び出し側が月で 1 度だけする)。
+    ``masters`` が None = 明日以降の日が無い週。
+    """
     from app.api.v1.integrations import resolve_item_date
     from app.services.kaipoke.local_diff import build_local_diff, correction_before_after
     from app.services.kaipoke.rpa_capability import rpa_unsupported_item_ids, unassigned_item_ids
@@ -147,6 +166,7 @@ async def _count_week(
         before, after = correction_before_after(c)
         rows.append(SimpleNamespace(id=i, action=c.action, before=before, after=after))
     skip = rpa_unsupported_item_ids(rows) | unassigned_item_ids(rows)
+    incomplete = blocked_item_codes(rows, masters) if masters is not None else {}
     y, m = int(month[:4]), int(month[5:7])
     unsent = blocked = past = 0
     for r in rows:
@@ -158,7 +178,12 @@ async def _count_week(
         elif r.id in skip:
             blocked += 1
         else:
-            unsent += 1
+            after_date = resolve_item_date("add", r.before, r.after, monday)
+            send_rows.append(SendRow(r, after_date, r.id in incomplete))
+            if r.id in incomplete:
+                blocked += 1
+            else:
+                unsent += 1
     return unsent, blocked, past
 
 
@@ -207,6 +232,10 @@ async def month_status(db: AsyncSession, month: str, now: datetime | None = None
 
     # 職員の対応表は、まだ先の日がある週に来て初めて読む (過ぎた月では読まない)。
     staff_maps: tuple[dict[UUID, str], dict[UUID, str]] | None = None
+    send_masters: SendMasters | None = None
+    send_rows: list[SendRow] = []
+    # 控えごとの、送る範囲の「日」→ 実日付 (月の控えは複数の週で共有する)。
+    snap_days: dict[UUID, tuple[str, dict[int, date]]] = {}
     weeks: list[dict[str, Any]] = []
     unsent = blocked = past = events = 0
     unread_starts: list[str] = []
@@ -234,12 +263,27 @@ async def month_status(db: AsyncSession, month: str, now: datetime | None = None
             if hi > today:
                 unread_starts.append(monday.isoformat())
         else:
-            u, b, p = await _count_week(db, monday, snap, month, today)
+            if hi > today:
+                if send_masters is None:
+                    send_masters = await load_masters(db)
+                days = snap_days.setdefault(snap.id, (snap.csv_text, {}))[1]
+                d = max(lo, today + timedelta(days=1))
+                while d <= hi:
+                    days[d.day] = d
+                    d += timedelta(days=1)
+            u, b, p = await _count_week(
+                db, monday, snap, month, today, send_masters if hi > today else None, send_rows
+            )
             entry.update(unsent=u, blocked=b, past_diff=p, read_at=snap.fetched_at.isoformat())
             unsent, blocked, past = unsent + u, blocked + b, past + p
             if read_at is None or snap.fetched_at > read_at:
                 read_at = snap.fetched_at
         weeks.append(entry)
+    send_check = empty_send_check()
+    if send_masters is not None:
+        send_check = await build_send_check(
+            db, send_masters, send_rows, today=today, snapshots=snap_days.values()
+        )
     result = {
         "month": month,
         "unsent": unsent,
@@ -250,6 +294,7 @@ async def month_status(db: AsyncSession, month: str, now: datetime | None = None
         "unread_week_starts": unread_starts,
         "read_at": read_at.isoformat() if read_at is not None else None,
         "weeks": weeks,
+        "send_check": send_check,
     }
     if len(_CACHE) >= _CACHE_MAX:
         _CACHE.clear()

@@ -23,6 +23,7 @@ import pytest
 
 from app.core.security import create_access_token, hash_password
 from app.models import Staff, User
+from tests.required_data import STAFF_REQUIRED_DATA
 
 # ---------------------------------------------------------------------------
 # テストヘルパ
@@ -68,7 +69,7 @@ _REMOVED_FIELDS: tuple[str, ...] = (
 async def test_v2_staff_create_response_excludes_removed_fields(client, db) -> None:
     """POST /staff の 201 レスポンスに削除カラムが出てこない."""
     admin = await _make_user(db, "v2-staff-admin@example.com", "admin")
-    payload = {"name": "山田 花子", "kana": "ヤマダ ハナコ"}
+    payload = {**STAFF_REQUIRED_DATA, "name": "山田 花子", "kana": "ヤマダ ハナコ"}
     res = await client.post("/api/v1/staff", json=payload, headers=_bearer(admin))
     assert res.status_code == 201, res.text
 
@@ -160,7 +161,7 @@ async def test_v2_staff_create_accepts_valid_status(client, db, valid_status: st
     admin = await _make_user(db, f"v2-st-ok-{valid_status}@example.com", "admin")
     res = await client.post(
         "/api/v1/staff",
-        json={"name": f"STATUS_{valid_status}", "status": valid_status},
+        json={**STAFF_REQUIRED_DATA, "name": f"STATUS_{valid_status}", "status": valid_status},
         headers=_bearer(admin),
     )
     assert res.status_code == 201, res.text
@@ -191,7 +192,9 @@ async def test_v2_staff_create_rejects_invalid_status(client, db, invalid_status
 async def test_v2_staff_default_status_is_active(client, db) -> None:
     """status を省略すると active になる."""
     admin = await _make_user(db, "v2-st-default@example.com", "admin")
-    res = await client.post("/api/v1/staff", json={"name": "デフォルト"}, headers=_bearer(admin))
+    res = await client.post(
+        "/api/v1/staff", json={**STAFF_REQUIRED_DATA, "name": "デフォルト"}, headers=_bearer(admin)
+    )
     assert res.status_code == 201, res.text
     assert res.json()["status"] == "active"
 
@@ -224,7 +227,7 @@ async def test_v2_staff_is_trainee_default_false(client, db) -> None:
     admin = await _make_user(db, "v2-trainee-default@example.com", "admin")
     res = await client.post(
         "/api/v1/staff",
-        json={"name": "デフォルト新人フラグ"},
+        json={**STAFF_REQUIRED_DATA, "name": "デフォルト新人フラグ"},
         headers=_bearer(admin),
     )
     assert res.status_code == 201, res.text
@@ -238,7 +241,7 @@ async def test_v2_staff_is_trainee_set_and_get(client, db) -> None:
 
     res_new = await client.post(
         "/api/v1/staff",
-        json={"name": "新人 一郎", "is_trainee": True},
+        json={**STAFF_REQUIRED_DATA, "name": "新人 一郎", "is_trainee": True},
         headers=_bearer(admin),
     )
     assert res_new.status_code == 201, res_new.text
@@ -278,7 +281,7 @@ async def test_v2_staff_mentor_id_not_in_response(client, db) -> None:
     admin = await _make_user(db, "v2-mentor-gone@example.com", "admin")
     res = await client.post(
         "/api/v1/staff",
-        json={"name": "mentor_id 削除確認"},
+        json={**STAFF_REQUIRED_DATA, "name": "mentor_id 削除確認"},
         headers=_bearer(admin),
     )
     assert res.status_code == 201, res.text

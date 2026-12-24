@@ -508,11 +508,15 @@ async def test_office_edit_accepts_short_label_sort_order_kaipoke_name(client, d
     res = await client.patch(
         f"/api/v1/offices/{body['id']}",
         headers=_bearer(admin),
-        json={"short_label": "張", "sort_order": None, "kaipoke_name": None},
+        json={"short_label": "張", "sort_order": None, "kaipoke_name": "幕張 2"},
     )
     assert res.status_code == 200, res.text
     body = res.json()
-    assert (body["short_label"], body["sort_order"], body["kaipoke_name"]) == ("張", None, None)
+    assert (body["short_label"], body["sort_order"], body["kaipoke_name"]) == (
+        "張",
+        None,
+        "幕張 2",
+    )
 
     res = await client.get("/api/v1/offices", headers=_bearer(admin))
     assert res.status_code == 200

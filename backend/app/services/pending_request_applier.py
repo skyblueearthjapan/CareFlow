@@ -64,6 +64,7 @@ from app.services.proposed_visits_pfv import (
     _resolve_course_template_id,
     apply_proposed_visits_as_normal_pfv,
 )
+from app.services.required_fields import patient_required_error, staff_required_error
 from app.services.scheduling.config import load_scheduling_config
 from app.services.scheduling.ng_weekdays import ng_weekday_detail, patient_ng_weekdays
 from app.services.scheduling.visit_frequency import prune_frequency_fields
@@ -103,6 +104,12 @@ class PendingRequestApplyError(Exception):
     @property
     def http_detail(self) -> Any:
         return self.detail if self.detail is not None else str(self)
+
+
+def _ensure_required(request_type: str, message: str | None) -> None:
+    """カイポケ送信に要る項目の抜けがあれば 422 (承認も反映もしない)。"""
+    if message is not None:
+        raise PendingRequestApplyError(f"{request_type}: {message}", http_status=422)
 
 
 def _ensure_not_ng_weekday(patient: Patient, weekday: int) -> None:
@@ -424,8 +431,11 @@ async def _apply_staff_create(db: AsyncSession, request: PendingRequest, payload
         role=str(payload.get("role") or "staff"),
         primary_office_id=primary_office_id,
         is_trainee=is_trainee,
+        qualification=payload.get("qualification"),
         note=payload.get("note"),
     )
+    if row.status != "retired":
+        _ensure_required("staff_create", staff_required_error(lambda key: getattr(row, key)))
     db.add(row)
     await db.flush()
 
@@ -466,6 +476,9 @@ async def _apply_patient_create(
     _validate_override_reason_for_red(payload)
 
     primary_office_id = _coerce_uuid(payload.get("primary_office_id"))
+    if str(payload.get("status") or "active") == "active":
+        required = {**payload, "primary_office_id": primary_office_id}
+        _ensure_required("patient_create", patient_required_error(required.get, new=True))
 
     # 2 つの住所 (設計 2026-10-22 §4-4): 入力の住所を保険証の住所とし、訪問先は同じにする。
     # 保険証の住所が別に来て、入力の住所と違うときだけ訪問先は「別」。
@@ -503,6 +516,7 @@ async def _apply_patient_create(
             sex=payload.get("sex"),
             status=str(payload.get("status") or "active"),
             insurance=payload.get("insurance"),
+            visit_category=payload.get("visit_category") or "psychiatric",
             insurance_address=addresses.insurance_address,
             visit_same_as_insurance=addresses.visit_same_as_insurance,
             address=addresses.address,
@@ -1186,6 +1200,10 @@ async def _apply_staff_status_update(
             http_status=404,
         )
     prev_status = staff.status
+    if new_status == "active" and prev_status != "active":
+        _ensure_required(
+            "staff_status_update", staff_required_error(lambda key: getattr(staff, key))
+        )
     staff.status = new_status
     await db.flush()
 

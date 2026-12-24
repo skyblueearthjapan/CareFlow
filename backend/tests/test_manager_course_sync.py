@@ -250,6 +250,7 @@ async def test_post_staff_manager_creates_m_template(client, db) -> None:
         "/api/v1/staff",
         headers=_bearer(admin),
         json={
+            "qualification": "看護師",
             "code": "MGR-01",
             "name": "職員A 千恵",
             "role": "manager",
@@ -273,6 +274,7 @@ async def test_post_staff_role_staff_does_not_create_m(client, db) -> None:
         "/api/v1/staff",
         headers=_bearer(admin),
         json={
+            "qualification": "看護師",
             "code": "S-01",
             "name": "一般スタッフ",
             "role": "staff",
@@ -301,6 +303,7 @@ async def test_pending_applier_staff_create_manager_syncs_m(db) -> None:
         scope="permanent",
         status="pending",
         payload={
+            "qualification": "看護師",
             "name": "職員A 千恵",
             "role": "manager",
             "status": "active",

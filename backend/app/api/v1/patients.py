@@ -60,7 +60,13 @@ from app.services.patient_status_sync import (
     apply_status_change,
     build_patient_read,
     compute_impact,
+    is_schedulable_status,
     today_jst,
+)
+from app.services.required_fields import (
+    PATIENT_REQUIRED,
+    PATIENT_REQUIRED_NEW,
+    patient_required_error,
 )
 from app.services.scheduling.auto_allocator_v2 import SAME_ADDRESS_TOLERANCE, _address_bucket
 from app.services.scheduling.visit_frequency import (
@@ -241,6 +247,11 @@ async def _settle_visit_address(
         ) from exc
 
 
+def _raise_if_missing(message: str | None) -> None:
+    if message is not None:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=message)
+
+
 def _escape_like(text: str) -> str:
     """LIKE のワイルドカード (% / _) を文字として検索させる (staff_events.py と同じ)."""
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -343,6 +354,10 @@ async def create_patient(
     _user: Annotated[User, Depends(require_role("admin"))],
 ) -> Patient:
     data = _model_dump_for_orm(payload, partial=False)
+    if is_schedulable_status(payload.status):
+        # 訪問看護区分は既定が精神科なので、送られたかどうかで選び忘れを見る。
+        given = {k: data[k] for k in PATIENT_REQUIRED_NEW if k in payload.model_fields_set}
+        _raise_if_missing(patient_required_error(given.get, new=True))
     # 2 つの住所のきまりと訪問先の位置を先に決める (自動採番のやり直しで求め直さない)。
     probe = Patient(**data)
     await _settle_visit_address(db, probe, data, old_address=None, old_lat=None, old_lng=None)
@@ -424,6 +439,12 @@ async def update_patient(
     old_address, old_lat, old_lng = patient.address, patient.lat, patient.lng
     for field, value in data.items():
         setattr(patient, field, value)
+    # 合わせた後の姿で、カイポケ送信に要る項目を確かめる (稼働中だけ)。
+    # 関係ない項目だけの変更と、稼働中でなくする変更は止めない。
+    if is_schedulable_status(new_status or patient.status) and (
+        status_changes or PATIENT_REQUIRED.keys() & data.keys()
+    ):
+        _raise_if_missing(patient_required_error(lambda key: getattr(patient, key)))
     # 保存後の値で 2 つの住所のきまりを当て、訪問先の位置をそろえる (部分更新でも同じ)。
     await _settle_visit_address(
         db, patient, data, old_address=old_address, old_lat=old_lat, old_lng=old_lng

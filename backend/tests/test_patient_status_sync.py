@@ -81,6 +81,7 @@ async def _patient(db, office: Office, *, code: str = "PS-001", status: str = "a
         code=code,
         name="利用者B 花子",
         status=status,
+        insurance="medical",
         lat=35.65,
         lng=140.10,
         primary_office_id=office.id,
