@@ -115,7 +115,7 @@ Claude Code は `CLAUDE.md`（この文書を読み込むだけ）、Codex は�
 | 患者の削除・ユーザーの削除・パスワードの再発行・QR の再発行 | 取り返しがつかない・統一パスワードが崩れる・掲示カードが使えなくなる |
 | 職員の編集画面の全項目保存 | 退職者が稼働中に戻る事故あり |
 | カイポケのログイン情報を読む・答える | 秘密情報 |
-| カイポケのロボットを動かす読み取り（`diff-local`・`diff`・`export`・`smart-inbound-preview/start`・`plan-actual-compare` など） | カイポケにログインして画面を操作する。了承を取ってから |
+| カイポケのロボットを動かす読み取り（`diff-local`・`diff`・`export`・`smart-inbound-preview/start`・`plan-actual-compare` など） | カイポケにログインして画面を操作する。了承を取ってから。らく助の画面の会話では、`rk get`／`rk post-read` からは動かない。送る前の違い（`diff-local`）と取り込みの下見（`smart-inbound-preview`）だけ、読む案（`rk.ops.kaipoke_read`）を出して画面の了承を取ると読める（`rakusuke-kaipoke` の §0-2）。ほかは会話からは動かせない |
 
 ### 4-3. 書く前の注意（よくある落とし穴）
 - 「今回だけ／今後ずっと」を必ず確かめる（今回だけ＝今週だけの操作、今後ずっと＝固定訪問の枠）。
