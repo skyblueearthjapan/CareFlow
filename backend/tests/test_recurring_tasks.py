@@ -779,3 +779,50 @@ def test_migration_0106_upgrade_downgrade(tmp_path: Path) -> None:
     with engine.begin() as conn:
         assert conn.execute(sa.text("SELECT COUNT(*) FROM patient_tasks")).scalar() == 1
         assert conn.execute(sa.text("SELECT COUNT(*) FROM recurring_task_rules")).scalar() == 3
+
+
+# --- 毎日の処理の入口 (cron) ------------------------------------------------------------
+
+
+@pytest.fixture
+def _keep_engine(monkeypatch):
+    from app.db import session as db_session
+
+    async def keep() -> None:
+        return None
+
+    monkeypatch.setattr(db_session, "dispose_engine", keep)
+
+
+@pytest.mark.asyncio
+async def test_main_also_purges_unused_kaipoke_csv(db, _keep_engine, monkeypatch) -> None:
+    from app.services.kaipoke import manual_csv
+
+    async def purge(_db) -> int:
+        return 2
+
+    monkeypatch.setattr(manual_csv, "purge_uploads", purge)
+    assert (await svc._main(None))["purged_csv"] == 2
+
+
+@pytest.mark.asyncio
+async def test_main_failure_of_one_does_not_stop_the_other(db, _keep_engine, monkeypatch) -> None:
+    from app.services.kaipoke import manual_csv
+
+    calls: list[str] = []
+
+    async def purge(_db) -> int:
+        calls.append("purge")
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(manual_csv, "purge_uploads", purge)
+    result = await svc._main(None)
+    assert calls == ["purge"] and result["purged_csv"] is None and len(result) > 1
+
+    async def run_due(_db, today=None):
+        raise RuntimeError("tasks")
+
+    monkeypatch.setattr(svc, "run_due", run_due)
+    with pytest.raises(RuntimeError, match="tasks"):
+        await svc._main(None)
+    assert calls == ["purge", "purge"]

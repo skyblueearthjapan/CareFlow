@@ -615,6 +615,13 @@ _NOT_ATTEMPTED = "not_attempted_page_broken"
 _NOT_ATTEMPTED_AFTER_UNKNOWN = "not_attempted_after_unknown"
 
 
+def stop_reason(reason: str | None, message: str) -> str | None:
+    """送っていない行の理由を、RPA の文で分ける (確認画面で止まったときも reason は同じため)。"""
+    if reason == _NOT_ATTEMPTED and "確認画面が出たため" in message:
+        return "human_check"
+    return reason
+
+
 def classify_apply_detail(detail: dict[str, Any]) -> tuple[str, str | None, str | None]:
     """RPA / 直接送信の ``details[]`` 1 行 → (outcome, reason, reason_label)。
 
@@ -624,7 +631,8 @@ def classify_apply_detail(detail: dict[str, Any]) -> tuple[str, str | None, str 
     - status=error → unknown (書けたか分からない・要目視)。
     - reason=not_attempted_page_broken (status=skipped) → failed。止めたために
       送っていない (書いていない) 行で、安全なスキップではない。直接送信の
-      message が「前の行が書いたか分からない…」なら not_attempted_after_unknown。
+      message が「前の行が書いたか分からない…」なら not_attempted_after_unknown、
+      「確認画面が出たため…」なら human_check。
     - reason が空で message=already_applied → reason already_applied (スキップ)。
     """
     status = str(detail.get("status") or "")
@@ -638,6 +646,7 @@ def classify_apply_detail(detail: dict[str, Any]) -> tuple[str, str | None, str 
         outcome = "failed"
         if "書いたか分からない" in message:
             reason = _NOT_ATTEMPTED_AFTER_UNKNOWN
+        reason = stop_reason(reason, message)
     if outcome == "unknown":
         # 古い RPA は例外の文を reason に入れる — ラベルは言い換え、原文は reason に残す
         return outcome, reason, _UNKNOWN_LABELS.get(reason or "", _UNKNOWN_NOTE)
@@ -753,6 +762,7 @@ async def finalize_event_items(db, job: KaipokeJob, results: list[dict[str, Any]
         raw = str(result.get("outcome") or "")
         outcome = _EVENT_OUTCOME.get(raw, "failed")
         reason = str(result.get("reason") or result.get("error") or "") or None
+        reason = stop_reason(reason, str(result.get("error") or ""))
         if outcome == "skipped" and reason is None:
             reason = raw or None
         item.content = {

@@ -161,6 +161,37 @@ async def test_old_rpa_is_not_blocked_and_clear_explains(client, db, rpa) -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reply", "code", "text"),
+    [
+        (httpx.Response(409, json={"error": "別のタスクが実行中です"}), 409, "まだ動いている"),
+        (httpx.Response(500, json={"error": "消せません"}), 502, "開発の担当"),
+        (httpx.ConnectError("x"), 502, "つながらず"),
+        (httpx.ReadTimeout("x"), 502, "解けたか分かりません"),
+    ],
+)
+async def test_clear_failure_reasons_are_separate(client, db, reply, code, text) -> None:
+    def handle(_req: httpx.Request) -> httpx.Response:
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    kc.set_test_client(
+        kc.KaipokeClient(
+            base_url="http://rpa.test",
+            token="t",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
+        )
+    )
+    try:
+        admin = await _make_admin(db)
+        res = await client.post(f"{BASE}/human-check/clear", headers=_bearer(admin))
+    finally:
+        kc.set_test_client(None)
+    assert res.status_code == code and text in res.json()["detail"], res.text
+
+
+@pytest.mark.asyncio
 async def test_clear_is_admin_only(client, db, rpa) -> None:
     from app.models.user import User
 
@@ -309,6 +340,40 @@ async def test_month_send_stops_and_leaves_the_rest_unsent(db) -> None:
     states = [w["state"] for w in done.weeks]
     assert states[0] == ms.W_DONE
     assert set(states[1:]) == {ms.W_NOT_SENT}
+
+
+@pytest.mark.asyncio
+async def test_month_send_stopped_inside_the_last_week_is_not_completed(db) -> None:
+    user = await _make_admin(db)
+    run = await ms.start(db, month=_next_month(), mode="now", user_id=user.id)
+    last = run.weeks[-1]["week_start"]
+    steps = FakeSteps(db, {last: [("success", None), ("failed", "human_check")]})
+
+    async def on_poll(db_, job_id: uuid.UUID) -> None:
+        job = await db_.get(KaipokeJob, job_id)
+        if job.week_start.isoformat() == last:
+            job.status = "failed"
+            job.result_summary = {"error": REASON, "error_code": "human_check"}
+            await db_.commit()
+
+    steps.on_poll = on_poll
+    ms_poll, ms.POLL_SECONDS = ms.POLL_SECONDS, 0.0
+    try:
+        done = await ms.run_month_send(db, run.id, steps)  # type: ignore[arg-type]
+        assert done is not None and (done.state, done.error) == ("failed", kc.HUMAN_CHECK_MESSAGE)
+        week = done.weeks[-1]
+        assert week["state"] == ms.W_FAILED and week["counts"]["failed"] == 1
+        assert "確認画面" in week["failures"][0]["reason"]
+
+        # 送り直しは、止まったシートを使わず、カイポケを読み直した新しいシートから作る。
+        assert ms.retry_weeks(done) == [last]
+        steps.on_poll, steps.calls, steps.outcomes = None, [], {}
+        again = await ms.retry(db, run_id=run.id, mode="now", user_id=user.id)
+        done = await ms.run_month_send(db, again.id, steps)  # type: ignore[arg-type]
+        assert done is not None and done.state == "completed"
+        assert [c[0] for c in steps.calls] == ["diff", "apply"]
+    finally:
+        ms.POLL_SECONDS = ms_poll
 
 
 # --- 予約 ------------------------------------------------------------------------------

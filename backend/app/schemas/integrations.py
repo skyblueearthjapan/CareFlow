@@ -915,9 +915,11 @@ class RakusukeAdjustedReplacedRead(BaseModel):
 class ManualCsvMonthRead(BaseModel):
     """確かめた 1 か月分のファイル (件数はその月の全部の行)。"""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
     month: str
     rows: int
+    #: ファイルを保存した時刻 (ブラウザの申告。分からなければ None)。
+    saved_at: datetime | None = Field(default=None, alias="savedAt")
 
 
 class ManualCsvWarningRead(BaseModel):
@@ -934,7 +936,7 @@ class ManualCsvRead(BaseModel):
     preview_job_id: UUID = Field(alias="previewJobId")
     months: list[ManualCsvMonthRead]
     week_rows: int = Field(alias="weekRows")
-    #: 前回の控え・今のらく助の予定から大きく減るところ。あれば人が確かめてから反映する。
+    #: 大きく減る・別の月らしい・古いなど。あれば人が確かめてから反映する。
     warnings: list[ManualCsvWarningRead] = Field(default_factory=list)
 
 
@@ -981,7 +983,7 @@ class SmartInboundApplyRequest(BaseModel):
     dry_run: bool = Field(default=True, alias="dryRun")
     # 職員が選んだ CSV のプレビューを反映するとき (無ければ今までどおり RPA で読み直す)。
     preview_job_id: UUID | None = Field(default=None, alias="previewJobId")
-    # 大きく減る警告を人が確かめた印。警告があるのに無ければ反映しない。
+    # CSV の警告 (大きく減る・別の月らしい・古い) を人が確かめた印。警告があるのに無ければ反映しない。
     confirm_shrink: bool = Field(default=False, alias="confirmShrink")
 
 

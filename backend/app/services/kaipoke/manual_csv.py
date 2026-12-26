@@ -8,7 +8,9 @@ RPA が止まっている間の取り込みに使う。ここは確かめるだ�
   その月と合うか** でしか確かめられない (平年の 2 月と 3 月のように曜日の並びが同じ月は
   見分けられない。画面に読んだ月と件数を出し、人が確かめる)。
 * 週の一部だけの CSV・担当などで絞った CSV は、列も事業所も合ってしまう。前回の控えと
-  今のらく助の予定から大きく減っていないかを ``shrink_warnings`` で見る。
+  今のらく助の予定から大きく減っていないかを ``csv_warnings`` で見る。曜日の並びが同じ
+  別の月・保存してから時間のたった CSV も、同じ所で警告する。警告は断らない
+  (週を作り替えた正当な場合もあるため、人が印を付けて通す)。
 * 患者様の氏名は、断る理由にもログにも出さない。
 """
 
@@ -22,10 +24,12 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, select
 
 from app.models.kaipoke_csv_snapshot import KaipokeCsvSnapshot
+from app.models.kaipoke_job import KaipokeJob
 from app.models.office import Office
 from app.services.kaipoke.csv_builder import (
     _WEEKDAY_JA,
@@ -58,7 +62,10 @@ SOURCE_OP_APPLY: Final = "manual-csv"
 #: 反映しなかった中身を残しておく時間。
 _UPLOAD_KEEP: Final = timedelta(days=1)
 
+_JST: Final = ZoneInfo("Asia/Tokyo")
 _WEEKDAY_COL: Final = 10
+_USER_COL: Final = 11
+_START_COL: Final = 14
 _STAFF_COL: Final = 0
 _NO_STAFF: Final = ("", "-", "－")
 #: 全体がこの割合を下回ったら「大きく減る」とみなす。
@@ -67,6 +74,19 @@ _SHRINK_RATIO: Final = 0.8
 _SHRINK_MIN_TOTAL: Final = 5
 #: 1 日・1 人の予定がこの件数以上あったのに 0 件なら警告する。
 _GONE_MIN: Final = 3
+#: 1 日・1 人の予定がこの件数以上あって半分を下回ったら警告する。1 日の取消が 2〜3 件出る
+#: ことはふつうにあるので、全体 (8 割) よりゆるくし、件数の少ない日・人は割合で見ない。
+_PART_MIN: Final = 5
+_PART_RATIO: Final = 0.5
+#: 日・利用者・開始時刻が同じ行の割合がこれを下回ったら「別の月ではないか」と警告する。
+#: 9 月と 12 月のように曜日の並びが同じ月は、毎週同じ時刻の訪問が多く重なるため、低い基準では
+#: 見逃す。1 週間に動く予定が 2 割を超えるのは週を作り替えたときくらいなので 8 割にした
+#: (実データで測った値ではない)。小さいほうの件数で割る = 件数の増減は上の基準で見る。
+_MATCH_RATIO: Final = 0.8
+#: ブラウザの時計のずれとして許す幅。これより先の時刻は「分からない」とみなす。
+_CLOCK_SKEW: Final = timedelta(minutes=10)
+#: らく助がカイポケの予定を読んで書き換えるジョブ (``KaipokeJob.params["op"]``)。
+_IMPORT_OPS: Final = ("smart-apply", "replace-inbound", "apply-inbound")
 
 
 class ManualCsvError(ValueError):
@@ -244,10 +264,28 @@ async def _rakusuke_rows(db: AsyncSession, days: list[date]) -> list[list[str]]:
     return out
 
 
+def _visit_key(row: list[str]) -> tuple[int, str, str]:
+    return (
+        int(row[_DATE_COL]),
+        normalize_person_name(row[_USER_COL]),
+        row[_START_COL].strip().zfill(5),
+    )
+
+
+def _dropped(before: int, after: int) -> bool:
+    if after == 0:
+        return before >= _GONE_MIN
+    return before >= _PART_MIN and after < before * _PART_RATIO
+
+
+def _count_text(count: int) -> str:
+    return f"は {count} 件です" if count else "には 1 件もありません"
+
+
 def compare_rows(
     base: list[list[str]], new: list[list[str]], days: list[date], *, kind: str, label: str
 ) -> list[ShrinkWarning]:
-    """``base`` より ``new`` が大きく減っているところ。"""
+    """``base`` より ``new`` が大きく減っているところ・別の月らしいところ。"""
     out: list[ShrinkWarning] = []
     if len(base) >= _SHRINK_MIN_TOTAL and len(new) < len(base) * _SHRINK_RATIO:
         out.append(
@@ -255,26 +293,46 @@ def compare_rows(
                 f"{kind}:total", f"{label}は {len(base)} 件ですが、CSV は {len(new)} 件です"
             )
         )
+    smaller = min(len(base), len(new))
+    same = (Counter(map(_visit_key, base)) & Counter(map(_visit_key, new))).total()
+    if smaller >= _SHRINK_MIN_TOTAL and same < smaller * _MATCH_RATIO:
+        out.append(
+            ShrinkWarning(
+                f"{kind}:match",
+                f"{label}と、日・利用者・開始時刻が同じ予定が {smaller} 件中 {same} 件だけです。"
+                "ほかの月のファイルでないか確かめてください",
+            )
+        )
+    new_offices = {_norm(r[_OFFICE_COL]) for r in new}
+    for name in sorted({r[_OFFICE_COL].strip() for r in base}):
+        if name and _norm(name) not in new_offices:
+            out.append(
+                ShrinkWarning(
+                    f"{kind}:office:{_norm(name)}",
+                    f"{label}にある事業所「{name}」の予定が、CSV には 1 件もありません",
+                )
+            )
     base_days = Counter(int(r[_DATE_COL]) for r in base)
-    new_days = {int(r[_DATE_COL]) for r in new}
+    new_days = Counter(int(r[_DATE_COL]) for r in new)
     for d in days:
-        if base_days[d.day] >= _GONE_MIN and d.day not in new_days:
+        if _dropped(base_days[d.day], new_days[d.day]):
             out.append(
                 ShrinkWarning(
                     f"{kind}:day:{d.isoformat()}",
                     f"{d.month}/{d.day}（{_WEEKDAY_JA[d.weekday()]}）は{label}では"
-                    f" {base_days[d.day]} 件ですが、CSV には 1 件もありません",
+                    f" {base_days[d.day]} 件ですが、CSV {_count_text(new_days[d.day])}",
                 )
             )
     shown = {normalize_person_name(r[_STAFF_COL]): r[_STAFF_COL].strip() for r in base}
     base_staff = Counter(normalize_person_name(r[_STAFF_COL]) for r in base)
-    new_staff = {normalize_person_name(r[_STAFF_COL]) for r in new}
+    new_staff = Counter(normalize_person_name(r[_STAFF_COL]) for r in new)
     for key, count in sorted(base_staff.items()):
-        if count >= _GONE_MIN and key not in new_staff:
+        if _dropped(count, new_staff[key]):
             out.append(
                 ShrinkWarning(
                     f"{kind}:staff:{key}",
-                    f"{shown[key]}さんは{label}では {count} 件ですが、CSV には 1 件もありません",
+                    f"{shown[key]}さんは{label}では {count} 件ですが、"
+                    f"CSV {_count_text(new_staff[key])}",
                 )
             )
     return out
@@ -297,6 +355,101 @@ async def shrink_warnings(
     )
 
 
+# --- 古いファイルでないか -------------------------------------------------------------
+
+
+def parse_saved_at(raw: str | None, *, now: datetime) -> datetime | None:
+    """ブラウザの ``file.lastModified`` (ミリ秒)。無い・読めない・先の時刻は None。"""
+    try:
+        value = datetime.fromtimestamp(int(raw or "") / 1000, UTC)
+    except (ValueError, OverflowError, OSError):
+        return None
+    return value if value <= now + _CLOCK_SKEW else None
+
+
+def _jst_text(value: datetime) -> str:
+    at = value.astimezone(_JST)
+    return f"{at.month}/{at.day} {at:%H:%M}"
+
+
+async def _last_change(db: AsyncSession, week_start: date) -> tuple[datetime, str] | None:
+    """その週の最後の送信・展開・取り込みの (時刻, 言い方)。"""
+    months = week_months(week_start)
+    firsts = [date.fromisoformat(f"{m}-01") for m in months]
+    jobs = (
+        await db.scalars(
+            select(KaipokeJob).where(
+                KaipokeJob.week_start.in_([week_start, *firsts]),
+                KaipokeJob.status.in_(("running", "completed", "failed", "cancelled")),
+            )
+        )
+    ).all()
+    out: list[tuple[datetime, str]] = []
+    for job in jobs:
+        params, summary = job.params or {}, job.result_summary or {}
+        op = params.get("op")
+        if op in _IMPORT_OPS:
+            if job.status != "completed" or job.week_start != week_start:
+                continue
+            text = "この週を取り込んでいます"
+        elif op == "apply" and not params.get("dry_run"):
+            # 週を持たないシート (月の全体) の送信は、月の 1 日で記録されている。
+            if job.week_start != week_start and params.get("week_start"):
+                continue
+            text = "この週をカイポケへ送っています"
+        elif op == "expand" and params.get("month") in months:
+            text = "この月をカイポケで展開しています"
+        else:
+            continue
+        # RPA が受け付けずに断ったもの (body だけが残る) は、カイポケに何も書いていない。
+        if job.status == "failed" and "body" in summary:
+            continue
+        at = job.completed_at or job.created_at
+        out.append((at if at.tzinfo else at.replace(tzinfo=UTC), text))
+    return max(out, default=None)
+
+
+async def age_warnings(
+    db: AsyncSession, *, week_start: date, saved_at: dict[str, datetime | None]
+) -> list[ShrinkWarning]:
+    """保存した時刻が、その週の最後の送信・取り込みより古くないか。
+
+    時刻はブラウザの申告なので、合っていることの保証にはしない。分からないときも確かめを求める。
+    """
+    last = await _last_change(db, week_start)
+    out: list[ShrinkWarning] = []
+    for month in week_months(week_start):
+        at = saved_at.get(month)
+        if at is None:
+            out.append(
+                ShrinkWarning(
+                    f"saved_at:unknown:{month}",
+                    f"{_label(month)}の CSV をいつ保存したのか分かりません。"
+                    "古いファイルでないか確かめてください",
+                )
+            )
+        elif last is not None and at < last[0]:
+            out.append(
+                ShrinkWarning(
+                    f"saved_at:old:{month}:{last[0].isoformat()}",
+                    f"{_label(month)}の CSV は {_jst_text(at)} に保存したものです。"
+                    f"その後の {_jst_text(last[0])} に、{last[1]}。"
+                    "カイポケでもう一度保存してください",
+                )
+            )
+    return out
+
+
+async def csv_warnings(
+    db: AsyncSession, *, week_start: date, csv_text: str, saved_at: dict[str, datetime | None]
+) -> list[ShrinkWarning]:
+    """反映の前に人が確かめること (プレビューと反映で同じものを見る)。"""
+    return [
+        *await age_warnings(db, week_start=week_start, saved_at=saved_at),
+        *await shrink_warnings(db, week_start=week_start, csv_text=csv_text),
+    ]
+
+
 # --- 反映まで中身を置く ---------------------------------------------------------------
 
 
@@ -304,14 +457,20 @@ def digest(csv_text: str) -> str:
     return hashlib.sha256(csv_text.encode("utf-8")).hexdigest()
 
 
-async def hold_upload(db: AsyncSession, *, week_start: date, csv_text: str) -> str:
-    """プレビューで見せた CSV を反映まで置き、照らし合わせの値を返す。commit は呼び出し側。"""
-    await db.execute(
+async def purge_uploads(db: AsyncSession) -> int:
+    """反映しなかった CSV を 1 日で消す。毎日の処理 (``recurring_tasks``) からも呼ぶ。"""
+    done = await db.execute(
         delete(KaipokeCsvSnapshot).where(
             KaipokeCsvSnapshot.division == UPLOAD_DIVISION,
             KaipokeCsvSnapshot.fetched_at < datetime.now(UTC) - _UPLOAD_KEEP,
         )
     )
+    return int(getattr(done, "rowcount", 0) or 0)
+
+
+async def hold_upload(db: AsyncSession, *, week_start: date, csv_text: str) -> str:
+    """プレビューで見せた CSV を反映まで置き、照らし合わせの値を返す。commit は呼び出し側。"""
+    await purge_uploads(db)
     await save_snapshot(
         db,
         office_id=None,

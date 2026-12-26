@@ -38,6 +38,8 @@ class CorrectionSheet(Base, TimestampMixin):
     # NULL = 通常の差分計算 (diff-local / diff-inbound / kaipoke diff)
     # 'cached'  = 保存済み現況CSVからのローカル再計算 (●未送信・RPA なし)
     # 'reverse' = inbound シートを反転して作った上書き送信シート (⇧上書き)
+    # 'manual-csv' = 職員が保存したカイポケの CSV から作った inbound シート。
+    #     確かめ (大きく減る・古い等) を通る smart-inbound-apply でだけ反映できる。
     origin: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
     items: Mapped[list[CorrectionSheetItem]] = relationship(

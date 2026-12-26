@@ -12,6 +12,7 @@ import asyncio
 import logging
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
+from itertools import zip_longest
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -913,13 +914,31 @@ async def clear_human_check(
     try:
         await kaipoke.clear_human_check()
     except KaipokeApiError as exc:
-        detail = (
-            "今のカイポケ連携のプログラムには、停止を解く機能がありません"
-            if exc.status_code == 404
-            else "カイポケ連携のプログラムにつながらず、停止を解けませんでした。"
-            "少し待ってからもう一度押してください"
-        )
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=detail) from exc
+        code = status.HTTP_502_BAD_GATEWAY
+        if exc.status_code == 409:
+            code = status.HTTP_409_CONFLICT
+            detail = (
+                "カイポケ連携の処理がまだ動いているため、停止を解けませんでした。"
+                "終わってからもう一度押してください"
+            )
+        elif exc.status_code == 404:
+            detail = "今のカイポケ連携のプログラムには、停止を解く機能がありません"
+        elif isinstance(exc.body, dict) and exc.body.get("connect"):
+            detail = (
+                "カイポケ連携のプログラムにつながらず、停止を解けませんでした。"
+                "少し待ってからもう一度押してください"
+            )
+        elif isinstance(exc.body, dict) and exc.body.get("error") in ("network", "timeout"):
+            detail = (
+                "カイポケ連携のプログラムから返事がなく、停止を解けたか分かりません。"
+                "少し待って、この画面の表示を確かめてください"
+            )
+        else:
+            detail = (
+                "カイポケ連携のプログラムで停止を解けませんでした（まだ止まっています）。"
+                "もう一度押しても解けないときは、開発の担当に知らせてください"
+            )
+        raise HTTPException(status_code=code, detail=detail) from exc
     return HumanCheckRead()
 
 
@@ -2266,6 +2285,30 @@ async def master_reconcile(
     )
 
 
+async def _stopped_by_human_check(db: AsyncSession, sheet: CorrectionSheet) -> bool:
+    """このシートの送信が、カイポケの確認画面で途中で止まったことがあるか。
+
+    どの行まで書けたかはカイポケを読み直すまで確かでないので、同じシートは送り直さない。
+    """
+    jobs = (
+        await db.scalars(
+            select(KaipokeJob).where(
+                KaipokeJob.job_type == "push",
+                KaipokeJob.status == "failed",
+                KaipokeJob.week_start
+                == (sheet.week_start or _month_to_week_start(sheet.target_month)),
+            )
+        )
+    ).all()
+    return any(
+        (j.params or {}).get("op") == "apply"
+        and (j.params or {}).get("sheet_id") == str(sheet.id)
+        and not (j.params or {}).get("dry_run")
+        and (j.result_summary or {}).get("error_code") == HUMAN_CHECK_CODE
+        for j in jobs
+    )
+
+
 @router.post(
     "/apply",
     response_model=JobAccepted,
@@ -2307,6 +2350,14 @@ async def trigger_apply(
     if sheet.status == "applying" and not payload.dry_run:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="apply already in progress"
+        )
+    if not payload.dry_run and await _stopped_by_human_check(db, sheet):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "この差分は、カイポケの確認画面が出て途中で止まりました。送れた予定もあるため、"
+                "カイポケを読み直してから、残りを送ってください"
+            ),
         )
 
     # 部分適用 (週空間C2): itemIds 指定時はその item だけ (include は見ない)。
@@ -3261,6 +3312,7 @@ async def trigger_apply_inbound(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="outbound sheet must be applied via /integrations/apply",
         )
+    _raise_if_manual_csv_sheet(sheet.origin)
     if sheet.status == "applied":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="sheet already applied")
     if sheet.week_start is None or sheet.week_end is None:
@@ -4386,6 +4438,7 @@ async def reverse_correction_sheet(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="反転できるのは取り込み(inbound)シートだけです",
         )
+    _raise_if_manual_csv_sheet(sheet.origin)
     if sheet.status == "applied":
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -5457,7 +5510,7 @@ async def events_outbound_apply_status(
 def _delete_results_read(delete_refs: list[str], results: list[Any]) -> list[dict[str, Any]]:
     """控えごとの結果 (画面用)。返りに無い控えは not_returned (消せていない扱い)。"""
     from app.services.kaipoke.events_delete import NO_DELETE_RESULT
-    from app.services.kaipoke.sync_report_items import reason_label
+    from app.services.kaipoke.sync_report_items import reason_label, stop_reason
 
     by_ref = {
         str(r.get("external_ref") or ""): r
@@ -5475,6 +5528,7 @@ def _delete_results_read(delete_refs: list[str], results: list[Any]) -> list[dic
             reason = str(r.get("reason") or r.get("error") or "") or (
                 None if outcome != "failed" else "unknown"
             )
+            reason = stop_reason(reason, str(r.get("error") or ""))
         out.append(
             {
                 "deleteId": ref,
@@ -6346,6 +6400,10 @@ async def smart_inbound_preview_csv(
     week_start: Annotated[date, Form(alias="weekStart")],
     months: Annotated[list[str], Form(description="files と同じ順の対象月 (YYYY-MM)")],
     files: Annotated[list[UploadFile], File(description="カイポケのスケジュール表の CSV")],
+    last_modified: Annotated[
+        list[str] | None,
+        Form(alias="lastModified", description="files と同じ順の保存した時刻 (ミリ秒)"),
+    ] = None,
 ) -> SmartInboundPreviewStatusRead:
     """確認画面で連携が止まっている間の取り込みの入口。差分・置換・反映は今のまま。
 
@@ -6382,9 +6440,15 @@ async def smart_inbound_preview_csv(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
 
-    warnings = await manual_csv.shrink_warnings(db, week_start=week_start, csv_text=csv_content)
-    protected_days, replace_days = await _smart_classify(db, week_start)
     now = datetime.now(UTC)
+    saved_at = {
+        m: manual_csv.parse_saved_at(raw, now=now)
+        for m, raw in zip_longest(months, (last_modified or [])[: len(months)])
+    }
+    warnings = await manual_csv.csv_warnings(
+        db, week_start=week_start, csv_text=csv_content, saved_at=saved_at
+    )
+    protected_days, replace_days = await _smart_classify(db, week_start)
     preview, summary = await _compute_smart_preview(
         db,
         kaipoke=kaipoke,
@@ -6396,16 +6460,13 @@ async def smart_inbound_preview_csv(
         now=now,
         csv_content=csv_content,
     )
+    if preview.sheet_id is not None:
+        sheet = await db.get(CorrectionSheet, preview.sheet_id)
+        if sheet is not None:
+            sheet.origin = _MANUAL_CSV_SOURCE
+    # 「最後に見たカイポケの姿」(plan) は反映のときだけ置き換える。違うファイルを
+    # 読んだだけで、未送信の数が変わらないようにするため。
     held = await manual_csv.hold_upload(db, week_start=week_start, csv_text=csv_content)
-    if not warnings:
-        # RPA で読んだときと同じく「最後に見たカイポケの姿」にする。大きく減っている
-        # ときは、人が確かめて反映するまで置き換えない (偽の未送信を出さないため)。
-        await manual_csv.save_plan(
-            db,
-            week_start=week_start,
-            csv_text=csv_content,
-            source_op=manual_csv.SOURCE_OP_PREVIEW,
-        )
     job = KaipokeJob(
         job_type="fetch",
         week_start=week_start,
@@ -6424,7 +6485,9 @@ async def smart_inbound_preview_csv(
     await db.flush()
     preview.manual_csv = ManualCsvRead(
         preview_job_id=job.id,
-        months=[ManualCsvMonthRead(month=m, rows=n) for m, n in counts.items()],
+        months=[
+            ManualCsvMonthRead(month=m, rows=n, saved_at=saved_at.get(m)) for m, n in counts.items()
+        ],
         week_rows=count_csv_rows(csv_content),
         warnings=[ManualCsvWarningRead(key=w.key, message=w.message) for w in warnings],
     )
@@ -6438,7 +6501,7 @@ async def smart_inbound_preview_csv(
     return await _smart_preview_status_read(db, job)
 
 
-#: ``KaipokeJob.params["source"]``: 職員が選んだ CSV から作ったジョブの印。
+#: ``KaipokeJob.params["source"]``・``CorrectionSheet.origin``: 職員が選んだ CSV から作った印。
 _MANUAL_CSV_SOURCE = "manual-csv"
 
 _MANUAL_CSV_STALE_DETAIL = (
@@ -6447,29 +6510,36 @@ _MANUAL_CSV_STALE_DETAIL = (
 )
 
 
+def _raise_if_manual_csv_sheet(origin: str | None) -> None:
+    """職員の CSV から作ったシートを、確かめ (大きく減る・古い等) を通らない口で使わせない。
+
+    送られてきた週ではなくシート自身の印で見る (別の週を渡しても抜けられない)。
+    """
+    if origin == _MANUAL_CSV_SOURCE:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail=(
+                "保存した CSV から作った差分は、カイポケ連携の画面で CSV を読み込み、"
+                "［入れ替えて取り込む］から取り込んでください"
+            ),
+        )
+
+
 async def _manual_csv_for_apply(db: AsyncSession, payload: SmartInboundApplyRequest) -> str | None:
     """反映に使う職員の CSV。RPA で読み直す反映なら None。
 
     画面から来るのはプレビューのジョブの番号だけなので、週・シート・中身の一致を
-    サーバーの記録で確かめ、大きく減る警告も今の予定でもう一度確かめる。
+    サーバーの記録で確かめ、警告 (大きく減る・別の月らしい・古い) も今の姿で見直す。
     """
     from app.services.kaipoke import manual_csv
 
     if payload.preview_job_id is None:
         if payload.sheet_id is not None:
-            # 職員の CSV から作ったシートを、確かめを通らない口で反映させない。
-            jobs = (
-                await db.scalars(
-                    select(KaipokeJob).where(KaipokeJob.week_start == payload.week_start)
+            _raise_if_manual_csv_sheet(
+                await db.scalar(
+                    select(CorrectionSheet.origin).where(CorrectionSheet.id == payload.sheet_id)
                 )
-            ).all()
-            if any(
-                (j.params or {}).get("source") == _MANUAL_CSV_SOURCE
-                and ((j.result_summary or {}).get("preview") or {}).get("sheetId")
-                == str(payload.sheet_id)
-                for j in jobs
-            ):
-                raise HTTPException(status.HTTP_409_CONFLICT, detail=_MANUAL_CSV_STALE_DETAIL)
+            )
         return None
 
     job = await db.get(KaipokeJob, payload.preview_job_id)
@@ -6490,18 +6560,22 @@ async def _manual_csv_for_apply(db: AsyncSession, payload: SmartInboundApplyRequ
     if csv_content is None:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=_MANUAL_CSV_STALE_DETAIL)
 
-    warnings = await manual_csv.shrink_warnings(
-        db, week_start=payload.week_start, csv_text=csv_content
+    read = ManualCsvRead.model_validate(shown.get("manualCsv"))
+    warnings = await manual_csv.csv_warnings(
+        db,
+        week_start=payload.week_start,
+        csv_text=csv_content,
+        saved_at={m.month: m.saved_at for m in read.months},
     )
-    seen = {w.get("key") for w in (shown.get("manualCsv") or {}).get("warnings") or []}
+    seen = {w.key for w in read.warnings}
     if any(w.key not in seen for w in warnings):
         raise HTTPException(status.HTTP_409_CONFLICT, detail=_MANUAL_CSV_STALE_DETAIL)
     if seen and not payload.confirm_shrink:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=(
-                "CSV の予定が、前回や今の予定より大きく減っています。"
-                "画面の注意を確かめて、印を付けてから取り込んでください"
+                "選んだ CSV に、確かめが要る所があります。"
+                "画面の注意を読んで、印を付けてから取り込んでください"
             ),
         )
     return csv_content
@@ -6844,6 +6918,8 @@ async def smart_inbound_apply(
             .where(CorrectionSheet.id == payload.sheet_id)
             .options(selectinload(CorrectionSheet.items))
             .with_for_update(of=CorrectionSheet)
+            # 職員の CSV の反映では先にシートを読んでいる。行を押さえた後の状態で見る。
+            .execution_options(populate_existing=True)
         )
         if sheet is None or sheet.direction != "inbound":
             raise await _fail_smart_apply(

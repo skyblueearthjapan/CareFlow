@@ -16,13 +16,14 @@ from sqlalchemy import select
 
 from app.models.correction_sheet import CorrectionSheet
 from app.models.kaipoke_csv_snapshot import KaipokeCsvSnapshot
-from app.models.kaipoke_job import KaipokeJob
+from app.models.kaipoke_job import KaipokeJob, KaipokeJobItem
 from app.models.monthly_actual import MonthlyActualRow
 from app.models.staff import StaffEvent
 from app.models.staff_event_kaipoke_delete import StaffEventKaipokeDelete
 from app.services import kaipoke_client as kc
 from app.services.kaipoke import leave_outbound as lo
 from app.services.kaipoke import sources
+from app.services.kaipoke.sync_report_items import REASON_LABELS, classify_apply_detail
 from app.services.monthly_actual import service as svc
 from tests import test_kaipoke_events_outbound as eo
 from tests import test_leave_outbound as leave
@@ -136,6 +137,11 @@ async def test_events_keep_sent_rows_and_deletes(client, db) -> None:
             await db.refresh(row)
         assert (done.source, done.external_id) == ("kaipoke", key)
         assert (rest.source, rest.external_id) == ("manual", None)
+        reasons = {
+            (i.content or {}).get("reason")
+            for i in await db.scalars(select(KaipokeJobItem).where(KaipokeJobItem.job_id == job.id))
+        }
+        assert "human_check" in reasons and "not_attempted_page_broken" not in reasons
         assert gone.status == "sent" and gone.sent_at is not None
         assert job.result_summary["error_code"] == "human_check"
     finally:
@@ -368,6 +374,34 @@ async def test_week_send_keeps_details_with_the_reason(client, db, rpa: Rpa) -> 
     await db.refresh(sheet)
     assert sheet.status == "failed"
     assert (await db.scalars(select(KaipokeCsvSnapshot.id))).all() == []
+
+    # 停止を解いた後も、同じシートは送り直せない (読み直しを求める)。
+    rpa.blocked = False
+    rpa.calls.clear()
+    res = await client.post(
+        f"{BASE}/apply",
+        headers=_bearer(admin),
+        json={"sheetId": str(sheet.id), "month": "2026-12", "dryRun": False},
+    )
+    assert res.status_code == 409 and "読み直して" in res.json()["detail"], res.text
+    assert rpa.work == []
+
+
+@pytest.mark.parametrize(
+    ("reason", "message", "want"),
+    [
+        ("not_attempted_page_broken", NOT_SENT, "human_check"),
+        ("not_attempted_page_broken", NOT_SENT.replace("、", ""), "human_check"),
+        ("not_attempted_page_broken", "通信の失敗が続いたため", "not_attempted_page_broken"),
+        ("not_attempted_page_broken", "前の行が書いたか分からない", "not_attempted_after_unknown"),
+    ],
+)
+def test_row_reason_is_read_from_the_message(reason, message, want) -> None:
+    outcome, got, label = classify_apply_detail(
+        {"status": "skipped", "reason": reason, "message": message}
+    )
+    assert (outcome, got) == ("failed", want)
+    assert label == REASON_LABELS[want]
 
 
 @pytest.mark.asyncio

@@ -38,7 +38,11 @@ from app.models.user import User
 from app.models.visit import Visit
 from app.services.kaipoke.human_check import read_human_check
 from app.services.kaipoke.send_check import INCOMPLETE_REASON, empty_send_check
-from app.services.kaipoke_client import HUMAN_CHECK_MESSAGE, KaipokeHumanCheckError
+from app.services.kaipoke_client import (
+    HUMAN_CHECK_CODE,
+    HUMAN_CHECK_MESSAGE,
+    KaipokeHumanCheckError,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -1080,6 +1084,12 @@ async def count_job(db: AsyncSession, job_id: uuid.UUID, *, stopped: bool) -> di
     return {"counts": counts, "excluded": excluded, "failures": failures}
 
 
+async def _stopped_by_human_check(db: AsyncSession, job_id: uuid.UUID) -> bool:
+    summary = await db.scalar(select(KaipokeJob.result_summary).where(KaipokeJob.id == job_id))
+    await db.commit()
+    return (summary or {}).get("error_code") == HUMAN_CHECK_CODE
+
+
 async def _send_week(
     db: AsyncSession,
     run_id: uuid.UUID,
@@ -1089,7 +1099,10 @@ async def _send_week(
     user: User,
     steps: Steps,
 ) -> str | None:
-    """1 週を送る。戻り値: None (次へ) / "stopped" / "timeout"。``weeks[idx]`` を書き換える。"""
+    """1 週を送る。戻り値: None (次へ) / "stopped" / "timeout" / "human_check"。
+
+    ``weeks[idx]`` を書き換える。
+    """
     week = weeks[idx]
     monday = date.fromisoformat(week["week_start"])
 
@@ -1155,6 +1168,8 @@ async def _send_week(
                 # 上の 1 行の［止める］などで、送信が止められた = 月の送信も止める。
                 await _save(db, run_id, stop_requested=True)
                 outcome = "stopped"
+            elif status == "failed" and await _stopped_by_human_check(db, job_id):
+                outcome = HUMAN_CHECK_CODE
             break
         if processed is not None or total is not None:
             week["processed"], week["total"] = processed, total
@@ -1168,7 +1183,8 @@ async def _send_week(
     c = result["counts"]
     sent_rows = c["sent"] + c["failed"] + c["unknown"]
     week["total"] = sent_rows
-    week["processed"] = sent_rows if outcome is None else week.get("processed")
+    ended = outcome in (None, HUMAN_CHECK_CODE)
+    week["processed"] = sent_rows if ended else week.get("processed")
     if outcome == "stopped":
         week["state"] = W_STOPPED
     elif outcome == "timeout":
@@ -1219,6 +1235,9 @@ async def _run_month_send(
                 break
             if outcome == "timeout":
                 final_state, error = "failed", MSG_TIMEOUT
+                break
+            if outcome == HUMAN_CHECK_CODE:
+                final_state, error = "failed", HUMAN_CHECK_MESSAGE
                 break
     except _StoppedError:
         final_state = "stopped"

@@ -481,15 +481,32 @@ async def preview(db: AsyncSession, rule: RecurringTaskRule, month: date) -> dic
 # ---------------------------------------------------------------------------
 
 
+async def _purge_manual_csv() -> int | None:
+    """読んだだけで取り込まなかったカイポケの CSV を消す。失敗はログだけ (None)。"""
+    from app.db.session import get_session_factory
+    from app.services.kaipoke.manual_csv import purge_uploads
+
+    try:
+        async with get_session_factory()() as db:
+            count = await purge_uploads(db)
+            await db.commit()
+            return count
+    except Exception:  # noqa: BLE001 — 掃除の失敗で、毎月のやることを止めない
+        logger.exception("purging unused kaipoke csv failed")
+        return None
+
+
 async def _main(today: date | None) -> dict:
     import app.models  # noqa: F401 — 外部キーの先の表をすべて読み込む
     from app.db.session import dispose_engine, get_session_factory
 
     try:
+        # 先に掃除を済ませる。どちらの失敗も、もう片方を止めない (トランザクションも別)。
+        purged = await _purge_manual_csv()
         async with get_session_factory()() as db:
             result = await run_due(db, today=today)
             await db.commit()
-            return result.as_dict()
+            return {**result.as_dict(), "purged_csv": purged}
     finally:
         await dispose_engine()
 

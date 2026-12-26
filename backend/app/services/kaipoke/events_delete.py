@@ -37,6 +37,7 @@ from app.models.staff_event_kaipoke_delete import (
 from app.services.checkin.actuals import as_utc
 from app.services.kaipoke.events_inbound import RE_EXTERNAL_ID
 from app.services.kaipoke.events_outbound import EVENT_SOURCE_KAIPOKE
+from app.services.kaipoke.sync_report_items import stop_reason
 
 #: 1 回に送る削除の上限 (PO 12/6 Q4・RPA の EVENT_DELETE_MAX_PER_RUN と同じ値)。
 MAX_DELETES_PER_SEND = 3
@@ -368,6 +369,7 @@ async def settle_delete_results(
         else:
             row.status = "failed"
             reason = str(result.get("reason") or result.get("error") or "") or "unknown"
+            reason = stop_reason(reason, str(result.get("error") or "")) or reason
             row.last_reason = reason[:64]
             counts["delete_failed"] += 1
     await db.flush()

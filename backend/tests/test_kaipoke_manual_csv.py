@@ -31,7 +31,8 @@ from tests.test_kaipoke_inbound import (
 )
 from tests.test_kaipoke_smart_inbound import _add_checkin, _bearer, _make_admin
 
-URL = "/api/v1/integrations/smart-inbound-preview/csv"
+BASE = "/api/v1/integrations"
+URL = f"{BASE}/smart-inbound-preview/csv"
 APPLY = "/api/v1/integrations/smart-inbound-apply"
 ACTIVE = "/api/v1/integrations/smart-inbound-preview/active"
 CROSS_MONDAY = date(2026, 10, 26)  # 10/26〜11/1
@@ -54,11 +55,25 @@ def _week_file(encoding: str = "cp932") -> bytes:
     )
 
 
-async def _send(client, user, files: dict[str, bytes], week: date = WEEK_START) -> httpx.Response:
+def _ms(at: datetime) -> str:
+    return str(int(at.timestamp() * 1000))
+
+
+async def _send(
+    client,
+    user,
+    files: dict[str, bytes],
+    week: date = WEEK_START,
+    saved: datetime | str | None = "now",
+) -> httpx.Response:
+    at = datetime.now(UTC) if saved == "now" else saved
+    data: dict[str, Any] = {"weekStart": week.isoformat(), "months": list(files)}
+    if at is not None:
+        data["lastModified"] = [at if isinstance(at, str) else _ms(at)] * len(files)
     return await client.post(
         URL,
         headers=_bearer(user),
-        data={"weekStart": week.isoformat(), "months": list(files)},
+        data=data,
         files=[("files", (f"{m}.csv", raw, "text/csv")) for m, raw in files.items()],
     )
 
@@ -125,13 +140,12 @@ async def test_preview_and_apply_while_blocked(client, db, rpa: Rpa, encoding) -
     assert preview["protectedDays"] == ["2026-07-07"] and len(preview["replaceDays"]) == 5
     assert preview["sheetId"] is not None
     assert preview["replace"]["wiped"] == 2 and preview["replace"]["inserted"] == 2
-    assert preview["manualCsv"]["months"] == [{"month": MONTH, "rows": 4}]
+    month = preview["manualCsv"]["months"][0]
+    assert (month["month"], month["rows"]) == (MONTH, 4) and month["savedAt"] is not None
     assert preview["manualCsv"]["weekRows"] == 3
     assert preview["manualCsv"]["warnings"] == []
-    assert await _snaps(db) == {
-        "upload": ("manual-csv-preview", 3),
-        "plan": ("manual-csv-preview", 3),
-    }
+    # 読んだだけでは「最後に見たカイポケの姿」(plan) を置き換えない。
+    assert await _snaps(db) == {"upload": ("manual-csv-preview", 3)}
 
     # 画面へ戻ったときの復元も、RPA で読んだときと同じ口で出る。
     active = await client.get(
@@ -294,7 +308,41 @@ async def test_sheet_from_csv_cannot_be_applied_without_the_check(client, db, rp
     admin = await _make_admin(db)
     preview = (await _send(client, admin, {MONTH: _GOOD})).json()["preview"]
     assert preview["sheetId"] is not None
+    before = await _visits(db)
     assert (await _apply(client, admin, preview, previewJobId=None)).status_code == 409
+    # 別の週を渡しても、シート自身の印で断る。
+    res = await _apply(client, admin, preview, previewJobId=None, weekStart="2026-07-13")
+    assert res.status_code == 409
+    # 反転 (カイポケへの上書き送信) にも使わせない。
+    res = await client.post(
+        f"{BASE}/correction-sheets/{preview['sheetId']}/reverse", headers=_bearer(admin)
+    )
+    assert res.status_code == 409, res.text
+    assert await _visits(db) == before
+    assert rpa.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_apply_inbound_cannot_skip_the_shrink_check(client, db, dry_run) -> None:
+    """18 件の週に 4 件だけの CSV (14 件が消える) を、確かめの無い口で反映させない。"""
+    seeded = await _seed_week(db)
+    await _seed_many(db, seeded)
+    await _add_checkin(db, seeded, "tue")
+    admin = await _make_admin(db)
+    before = await _visits(db)
+    assert len(before) == 18
+    four = _bytes(*[_kp_row(date(2026, 7, 6 + i), time(13, 0), time(13, 35)) for i in range(4)])
+    preview = (await _send(client, admin, {MONTH: four})).json()["preview"]
+    assert "rakusuke:total" in {w["key"] for w in preview["manualCsv"]["warnings"]}
+    res = await client.post(
+        f"{BASE}/apply-inbound",
+        headers=_bearer(admin),
+        json={"sheetId": preview["sheetId"], "dryRun": dry_run},
+    )
+    assert res.status_code == 409, res.text
+    assert "入れ替えて取り込む" in res.json()["detail"]
+    assert await _visits(db) == before
 
 
 # --- 大きく減るとき -------------------------------------------------------------------
@@ -334,7 +382,7 @@ async def test_shrink_needs_confirmation_and_keeps_the_last_snapshot(client, db)
 
     before = await _visits(db)
     res = await _apply(client, admin, preview)
-    assert res.status_code == 422 and "大きく減って" in res.json()["detail"]
+    assert res.status_code == 422 and "印を付けて" in res.json()["detail"]
     assert await _visits(db) == before
     res = await _apply(client, admin, preview, confirmShrink=True)
     assert res.status_code == 200, res.text
@@ -371,6 +419,126 @@ def test_compare_rows_finds_a_missing_staff_member() -> None:
     )
     assert [w.key for w in got] == ["previous:staff:鈴木試験"]
     assert manual_csv.compare_rows(rows(a, a), rows(a), days, kind="previous", label="前回") == []
+
+
+def _table(*cells: tuple[int, int, str]) -> list[list[str]]:
+    """(週の何日目, 開始の時, 担当) → 比べる行。"""
+    days = [WEEK_START + timedelta(days=i) for i in range(7)]
+    text = _bytes(
+        *[_kp_row(days[d], time(h, 0), time(h, 30), staff_name=n) for d, h, n in cells],
+        encoding="utf-8-sig",
+    ).decode("utf-8-sig")
+    return manual_csv._week_rows(text, days)
+
+
+def _keys(base: list[list[str]], new: list[list[str]]) -> list[str]:
+    days = [WEEK_START + timedelta(days=i) for i in range(7)]
+    return [w.key for w in manual_csv.compare_rows(base, new, days, kind="p", label="前回")]
+
+
+def test_compare_rows_finds_a_day_or_staff_that_mostly_disappears() -> None:
+    a, b = STAFF_NAME, "鈴木　試験"
+    rest = [(d, h, a) for d in range(1, 5) for h in range(8, 14)]
+    monday = [(0, h, b) for h in range(8, 13)]
+    base = _table(*rest, *monday)
+    assert _keys(base, _table(*rest, *monday[:2])) == ["p:day:2026-07-06", "p:staff:鈴木試験"]
+    assert _keys(base, _table(*rest, *monday[:3])) == []  # 5 件中 3 件はふつうの取消の範囲
+    few = _table(*rest, *monday[:4])  # 4 件の日は割合で見ない
+    assert _keys(few, _table(*rest, *monday[:1])) == []
+
+
+def test_compare_rows_finds_another_month_with_the_same_weekdays() -> None:
+    a = STAFF_NAME
+    base = _table(*[(d, h, a) for d in range(5) for h in range(8, 12)])
+    moved = _table(*[(d, h + (1 if h == 11 else 0), a) for d in range(5) for h in range(8, 12)])
+    assert _keys(base, moved) == ["p:match"]  # 20 件中 15 件だけ同じ
+    ok = _table(
+        *[(d, 12 if (d, h) in ((0, 8), (1, 8)) else h, a) for d in range(5) for h in range(8, 12)]
+    )
+    assert _keys(base, ok) == []
+
+
+def test_compare_rows_finds_a_missing_office() -> None:
+    a = STAFF_NAME
+    base = _table(*[(d, h, a) for d in range(5) for h in range(8, 12)])
+    new = [list(r) for r in base]
+    base[0][manual_csv._OFFICE_COL] = "試験の 2 つ目"
+    assert _keys(base, new) == ["p:office:試験の2つ目"]
+
+
+@pytest.mark.parametrize("raw", [None, "", "x", "9" * 40, "4102444800000"])
+def test_unreadable_or_future_saved_time_is_unknown(raw) -> None:
+    now = datetime(2026, 7, 6, tzinfo=UTC)
+    assert manual_csv.parse_saved_at(raw, now=now) is None
+
+
+@pytest.mark.asyncio
+async def test_unknown_saved_time_needs_confirmation(client, db) -> None:
+    await _seed_week(db)
+    admin = await _make_admin(db)
+    preview = (await _send(client, admin, {MONTH: _GOOD}, saved=None)).json()["preview"]
+    assert preview["manualCsv"]["months"][0]["savedAt"] is None
+    assert [w["key"] for w in preview["manualCsv"]["warnings"]] == [f"saved_at:unknown:{MONTH}"]
+    assert (await _apply(client, admin, preview)).status_code == 422
+    assert (await _apply(client, admin, preview, confirmShrink=True)).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("op", "extra", "summary", "warned"),
+    [
+        ("apply", {}, {}, True),
+        ("apply", {"dry_run": True}, {}, False),
+        ("apply", {}, {"error": "x", "body": {}}, False),  # RPA が受け付けていない
+        ("smart-apply", {}, {}, True),
+        ("expand", {"month": MONTH}, {}, True),
+        ("smart-preview", {}, {}, False),
+    ],
+)
+async def test_older_than_the_last_send_needs_confirmation(
+    client, db, op, extra, summary, warned
+) -> None:
+    await _seed_week(db)
+    admin = await _make_admin(db)
+    now = datetime.now(UTC)
+    db.add(
+        KaipokeJob(
+            job_type="push",
+            week_start=date(2026, 7, 1) if op == "expand" else WEEK_START,
+            params={"op": op, **extra},
+            status="failed" if summary else "completed",
+            completed_at=now - timedelta(hours=1),
+            result_summary=summary,
+        )
+    )
+    await db.commit()
+    res = await _send(client, admin, {MONTH: _GOOD}, saved=now - timedelta(hours=2))
+    warnings = res.json()["preview"]["manualCsv"]["warnings"]
+    assert [w["key"].rsplit(":", 3)[0][:12] for w in warnings] == (
+        ["saved_at:old"] if warned else []
+    )
+    # 送信の後に保存したものなら出ない。
+    res = await _send(client, admin, {MONTH: _GOOD}, saved=now - timedelta(minutes=30))
+    assert res.json()["preview"]["manualCsv"]["warnings"] == []
+
+
+@pytest.mark.asyncio
+async def test_purge_removes_only_old_uploads(db) -> None:
+    for division, hours in (("upload", 25), ("plan", 25)):
+        db.add(
+            KaipokeCsvSnapshot(
+                month=MONTH,
+                week_start=WEEK_START,
+                fetched_at=datetime.now(UTC) - timedelta(hours=hours),
+                csv_text="x",
+                row_count=1,
+                source_op="manual-csv-preview",
+                division=division,
+            )
+        )
+    await db.commit()
+    assert await manual_csv.purge_uploads(db) == 1
+    assert set(await _snaps(db)) == {"plan"}
 
 
 @pytest.mark.asyncio
