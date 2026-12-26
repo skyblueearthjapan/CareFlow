@@ -245,10 +245,16 @@ class KaipokeWaits:
         return any([self._void(session, p["id"]) for p in self.svc.store.list_plans(session["id"])
                     if plan_purpose(p["plan_json"])])
 
-    def supersede(self, session: dict, *, tell: bool = True) -> None:
+    def _read_left(self, rec: dict) -> bool:
+        """止まった読む了承で、もう 1 回だけ読めるままか（新しい案が出ていたら、もう読めない）。"""
+        plan = self.svc.store.get_plan_by_id(rec["plan_id"]) if rec.get("read") and rec.get("plan_id") else None
+        latest = self.svc.store.latest_plan(plan["session_id"]) if plan else None
+        return plan is not None and latest["id"] == plan["id"] and plan["status"] in ("approved", "failed")
+
+    def supersede(self, session: dict) -> None:
         """人が新しく何か伝えた・止めた。カイポケ行きの案がある会話なら、前の番号を全部使えなくする（カードが無くても）。
 
-        まだ使えた番号（もう 1 回だけ読める番号も）を使えなくしたときは、会話に 1 行出す（tell=False なら出さない）。
+        まだ使えた番号（もう 1 回だけ読める番号も）を使えなくしたときは、会話に 1 行出す。
         """
         sid = session["id"]
         with self._lock:
@@ -257,8 +263,9 @@ class KaipokeWaits:
                 return
             job = {k: rec.get(k) for k in ("plan_id", "job_id")} if rec.get("job_id") else {}
             self._put(sid, {**rec, **FORGET, **job, "superseded": True, "stopped": self._last_approval(sid)})
-            voided = self._void_all(session) or bool(rec.get("read"))
-        if voided and tell:
+            left = self._read_left(rec)
+            voided = self._void_all(session) or left
+        if voided:
             self._notice(sid, VOIDED_JA)
 
     def answered(self, session: dict, answers: Any) -> None:
@@ -290,7 +297,7 @@ class KaipokeWaits:
             rec = self._get(session["id"])
             if rec.get("state") != "connected" or rec.get("card_id") != card_id:
                 raise Refused("この確認は、もう待っていません", 409)
-            self.supersede(session, tell=False)  # 押すのと同時につながった。続きは始めさせない
+            self.supersede(session)  # 押すのと同時につながった。続きは始めさせない
         try:
             await self.svc._send_cli(session, f"{HEAD}{user.username or '管理者'}さんが、カイポケの続きをやめると決めました。"
                                               "送信も取り込みも読み取りも始めないでください。前の了承は使えません。")
@@ -312,7 +319,8 @@ class KaipokeWaits:
             if state == "cancelled":
                 gone["stopped"] = self._last_approval(session_id)
             self._put(session_id, {**rec, **gone, "state": state})
-        voided = state != "connected" and (self._void_all({"id": session_id}) or bool(rec.get("read")))
+        left = self._read_left(rec)
+        voided = state != "connected" and (self._void_all({"id": session_id}) or left)
         self.svc.bus.emit(session_id, {"type": "kaipoke.assist.result", "card_id": card_id, "state": state})
         if voided and state != "cancelled":  # ［続けない］は、カードの文で分かる
             self._notice(session_id, VOIDED_JA)
@@ -542,9 +550,10 @@ class KaipokeWaits:
         self.svc.store.set_plan_status(prow["id"], "applied")
         with self._lock:
             rec = self._get(sid)
-            if job and job not in (rec.get("done") or []):  # 止まった送信は、これで確かめ終わった（記録が無くても覚える）
+            if job:  # 止まった送信は、これで確かめ終わった（記録が無くても覚える）
+                done = rec.get("done") or []
                 self._put(sid, {**rec, "job_id": None if rec.get("job_id") == job else rec.get("job_id"),
-                                "done": [*(rec.get("done") or []), job][-20:]})
+                                "done": done if job in done else [*done, job][-20:]})
         return {**res, "next": "要点を見せてから、送信・取り込みは別の案で了承を取る（この了承では書けません）"}
 
     # ---------- 続ける前の読み直し ----------

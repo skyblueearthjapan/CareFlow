@@ -314,7 +314,7 @@ NOT_SENT_REASONS = frozenset({
     "past", "unassigned", "rpa_unsupported", "month_boundary", "staff_qualification_missing",
     "staff_qualification_ambiguous", "patient_insurance_missing", "patient_office_missing", "visit_time_invalid",
     "user_not_found", "invalid_date_from", "new_date_row_exists", "not_attempted_page_broken",
-    "not_attempted_after_unknown", "human_check",
+    "not_attempted_after_unknown", "human_check", "login_lost", "login_held",
 })
 
 

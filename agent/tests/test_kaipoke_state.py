@@ -308,6 +308,7 @@ def _row(outcome, reason=None):
     ("failed", "register_failed", "unknown"), ("failed", "old_row_remains_duplicate", "unknown"),
     ("failed", "old_row_remains_ambiguous", "unknown"), ("failed", "recovery_failed", "unknown"),
     ("failed", "delete_error", "unknown"), ("failed", None, "unknown"),
+    ("failed", "login_lost", "not_sent"), ("failed", "login_held", "not_sent"), ("unknown", "login_lost", "unknown"),
     ("unknown", "user_not_found", "unknown"), ("pending", None, "unknown")])
 def test_rows_are_told_as_they_are(outcome, reason, want):
     assert _row(outcome, reason) == want

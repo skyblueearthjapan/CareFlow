@@ -1441,3 +1441,49 @@ def test_stop_button_while_reading_says_nothing_changes(t, monkeypatch, how):
     assert not _lines(t, "止められません") and not _lines(t, VOID)
     stop(t)
     assert len(_lines(t, "読み取りは")) == 1  # 読み終わった後は言わない
+
+
+def test_reading_a_checked_send_again_forgets_it_too(t):
+    """確かめ終わった送信をもう一度 --job つきで読んで止まっても、読み終えたら「前のシートは…」を残さない。"""
+    a = send_plan("A")
+    assert t.apply(a, t.approve(a)).json()["ok"]
+    t.kp.job = stopped_job()
+    p = build_read_plan("diff", WEEK, JOB)
+    assert t.apply(p, t.approve(p)).status_code == 200
+    p = build_read_plan("diff", WEEK, JOB)
+    code = t.approve(p)
+    t.kp.blocked = True
+    assert t.apply(p, code).status_code == 503
+    t.kp.blocked = False
+    t.check()
+    assert t.apply(p, code).status_code == 200
+    rec = t.rig.store.get_setting("kaipoke_wait:" + t.sid)
+    assert rec["job_id"] is None and rec["done"] == [JOB]
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_cancel_at_the_moment_of_connecting_tells_it(t, live):
+    p = send_plan()
+    code = t.approve(p)
+    t.kp.blocked = True
+    t.apply(p, code)
+    t.kp.blocked = False
+    t.check()  # つながって、カードは「つながりました」になった
+    if not live:
+        assert t.apply(p, code).status_code == 200
+    assert cancel(t).status_code == 200
+    assert len(_lines(t, VOID)) == (1 if live else 0)
+
+
+@pytest.mark.parametrize("how", ["say", "expired"])
+def test_second_read_replaced_by_a_new_plan_is_not_told(t, how):
+    _stop_reading(t)
+    t.cp.post("/rk/plans", json={"plan": send_plan("つぎ")}, headers=t.tok)  # 読む案は前の案になった
+    if how == "say":
+        t.say("別の件")
+    else:
+        t.kp.blocked = True
+        t.rig.clock.advance(minutes=61)
+        t.pub.portal.call(t.rig.svc.kaipoke.check)
+        assert t.cards()[-1]["state"] == "expired"
+    assert not _lines(t, VOID)
