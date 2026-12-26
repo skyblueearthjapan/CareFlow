@@ -46,6 +46,7 @@ AI は人ごとの席（その人のログイン）で動く: 相談は持ち主
   POST   /sessions/{id}/stop                                   → {ok}
   POST   /sessions/{id}/kaipoke-check                          → {connected}（カイポケにつながったかを見に行くきっかけ。
                                                                   決めるのは中継。結果は SSE の kaipoke.assist.result）
+  POST   /sessions/{id}/kaipoke-cancel {card_id}                → ［続けない］。待つのをやめ、前の了承の番号も使えなくする
   GET    /sessions/{id}/plans/{version}/html?size=a4|a3        → 案の HTML（保存した案の JSON から開くたびに描く・CSP sandbox）
   POST   /sessions/{id}/plans/{version}/print-url {size}       → {url}（5 分・その人・その版だけの署名つき）
   GET    /agent-relay/print/{id}/{version}?size&u&exp&sig      → 案の HTML（鍵なし・署名で確かめる）
@@ -334,6 +335,11 @@ def create_public_app(svc: RelayService, auth: AuthChecker, feature_gate: Featur
         """画面からの「見に行って」だけ。つながったかは中継が連携の状態を読んで決める。"""
         session_of(session_id, user)
         return {"connected": await svc.kaipoke.check(session_id)}
+
+    @app.post(PREFIX + "/sessions/{session_id}/kaipoke-cancel")
+    async def kaipoke_cancel(session_id: str, payload: dict = Body(...), user: User = Depends(current_user)) -> Any:
+        await svc.kaipoke.cancel(session_of(session_id, user), user, str(payload.get("card_id") or ""))
+        return {"ok": True}
 
     @app.get(PREFIX + "/sessions/{session_id}/plans/{version}/html")
     async def plan_html(session_id: str, version: int, size: str = "a4",

@@ -47,9 +47,15 @@ def read_state(api: Api) -> dict:
             "can_assist": assist.get("enabled") is True, "active": assist.get("active") is True}
 
 
+def is_connected(state: dict) -> bool:
+    """カイポケを動かしてよいか。連携に届く・止まっていない・人が確認を通している最中でない、の 3 つがそろったとき。"""
+    return bool(state["reachable"]) and not state["blocked"] and not state["active"]
+
+
 def needed(state: dict, work: str, **extra: Any) -> dict:
     """決まった形。extra = 途中まで送れた結果（job_id・sent・not_sent・unknown・failed）。"""
-    head = ("カイポケとつながっていないため、連携が止まっています。" if state.get("lost")
+    head = ("管理者が、いまカイポケの確認を進めています。" if state.get("active") and not state.get("blocked")
+            else "カイポケとつながっていないため、連携が止まっています。" if state.get("lost")
             else "カイポケの確認画面が出たため、連携が止まっています。")
     tail = ("管理者が確認を通してつなぐまで、ここで待ってください（試し直さない）。" if state.get("can_assist")
             else "つながるまで待ってください（試し直さない）。急ぐ予定は、保存した CSV から取り込めます。")
@@ -60,11 +66,13 @@ def needed(state: dict, work: str, **extra: Any) -> dict:
 def ensure_connected(api: Api, work: str) -> None:
     """動かす前に見る。止まっていればロボットを動かさない。"""
     state = read_state(api)
-    if state["blocked"]:
+    if state["blocked"] or state["active"]:
         raise HumanCheckNeeded(needed(state, work))
 
 
 def _stop_text(e: Exception) -> bool:
+    if isinstance(e, ApiError) and e.status not in (502, 503):  # 409（ほかの作業中）などは、そのまま返す
+        return False
     text = json.dumps(e.body, ensure_ascii=False, default=str) if isinstance(e, ApiError) else str(e)
     return any(m in text for m in _STOP_MARKS)
 
@@ -97,12 +105,29 @@ def kaipoke_ops(plan: dict) -> list[tuple[Any, dict]]:
     return out
 
 
+class _SharedRead:
+    """同じ週の読み取りは 1 回だけ（月をまたぐ週を月ごとに分けた送信でも、カイポケから読むのは週ごとに 1 回）。"""
+
+    def __init__(self, api: Api):
+        self._api, self._done = api, {}
+
+    def get(self, path: str, params: dict | None = None) -> Any:
+        return self._api.get(path, params)
+
+    def call(self, method: str, path: str, body: Any = None) -> Any:
+        key = (method, path, (body or {}).get("weekStart"), (body or {}).get("weekEnd"))
+        if key not in self._done:
+            self._done[key] = self._api.call(method, path, body)
+        return self._done[key]
+
+
 def recheck_plan(api: Api, plan: dict, job_id: str | None = None) -> dict:
     """つながり直した後: カイポケを読み直し、了承された中身と同じかを比べる（カイポケへは書かない・1〜2 分）。
 
     job_id = 途中で止まった送信。行ごとに、読み直して分かった「送れた／送れていない／人が確かめる」を付ける。
     """
-    ops = [impl.recheck(api, op, job_id) for impl, op in kaipoke_ops(plan)]
+    shared = _SharedRead(api)
+    ops = [impl.recheck(shared, op, job_id) for impl, op in kaipoke_ops(plan)]
     return {"same": bool(ops) and all(o["same"] for o in ops), "ops": ops}
 
 

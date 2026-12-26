@@ -194,7 +194,7 @@ class KaipokeAssistRequest(TypedDict):
 class KaipokeAssistResult(TypedDict):
     type: Literal["kaipoke.assist.result"]
     card_id: str
-    state: Literal["connected", "expired"]
+    state: Literal["connected", "expired", "cancelled"]  # cancelled = 人が［続けない］を押した
 
 
 class ErrorEvent(TypedDict):

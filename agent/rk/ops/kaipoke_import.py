@@ -36,6 +36,9 @@ PREVIEW_DEADLINE_SECONDS = 12 * 60
 PREVIEW_MAX_CONSECUTIVE_ERRORS = 3
 INBOUND_APPLY_OPS = ("smart-apply", "replace-inbound", "apply-inbound")
 
+#: 案に書き写す数のうち、同じ中身かを比べるもの（案に無い項目も「違う」と数える）
+EXPECTED_KEYS = ("diff", "replace_wiped", "replace_inserted", "replace_skipped")
+
 NO_UNDO_CHECKINS = "この週には打刻のある日があるため、取り込んだ後は画面からも元に戻せません"
 
 
@@ -209,19 +212,30 @@ class KaipokeImport(Op):
         return bool(op.get("replace_days"))  # 差分の日だけなら、読んであるシートを使うのでロボットは動かない
 
     def recheck(self, api, op, job_id=None):
-        """プレビューを取り直し、了承された中身（日・件数・置き換わる訪問・差分の行）と同じかを見る。"""
+        """プレビューを取り直し、了承された中身（日・件数・置き換わる訪問・差分の行）と同じかを見る。
+
+        入れ替えの日は、プレビューが件数しか返さず、どの訪問が何時に誰の担当で入るかを比べられない。
+        比べられない所があるときは same にしない（新しい op を見せて、もう一度了承を取る）。
+        """
         fresh = build_import_op(op["week_start"], run_preview(api, op["week_start"]),
                                 self.clock().isoformat(timespec="seconds"), op.get("label"))
 
         def view(o: dict) -> tuple:
             return (sorted(o["protected_days"]), sorted(o["replace_days"]),
-                    {k: (o.get("expected") or {}).get(k) for k in op["expected"]},
+                    {k: (o.get("expected") or {}).get(k) for k in EXPECTED_KEYS},
                     sorted((str(x.get("visit_id")), str(x.get("change"))) for x in o["adjusted_replaced"]))
 
         def rows(o: dict) -> list:
             return sorted(map(repr, map(item_key, list_items(api, o["sheet_id"])))) if o.get("sheet_id") else []
 
-        return {"op": self.name, "same": view(op) == view(fresh) and rows(op) == rows(fresh), "new_op": fresh}
+        why = []
+        if view(op) != view(fresh):
+            why.append("取り込む日・件数・置き換わる訪問のどれかが、了承された中身と違います")
+        if rows(op) != rows(fresh):
+            why.append("打刻のある日の変わる訪問が、了承された中身と違います")
+        if op["replace_days"] or fresh["replace_days"]:
+            why.append("入れ替える日は、時刻と担当まで同じかを比べられません（下見で分かるのは件数だけ）")
+        return {"op": self.name, "same": not why, "why": why, "new_op": fresh}
 
     def execute(self, api, op):
         """取り込む直前にもう一度: 時間・プレビューがまだ有効か・その後に取り込みが走っていないか。"""

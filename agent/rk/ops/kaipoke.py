@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Callable
 
@@ -219,14 +220,17 @@ class KaipokeSend(Op):
             before, approved = [], []
         sheet = str(create_diff(api, op["month"], op["week_start"], op["week_end"])["sheetId"])
         fresh = list_items(api, sheet)
-        now_keys = {item_key(it) for it in fresh}
-        old_keys = {item_key(it) for it in before}
-        gone = [it for it in approved if item_key(it) not in now_keys]
+        now_n = Counter(item_key(it) for it in fresh)  # 同じ中身の行が 2 つあることもあるので、数まで比べる
+        old_n = Counter(item_key(it) for it in before)
+        gone = [it for it in approved if now_n[item_key(it)] != old_n[item_key(it)]]
         out = {"op": self.name, "same": bool(approved) and not gone, "sheet_id": sheet,
                "read_at": self.clock().isoformat(timespec="seconds"), "approved": len(approved), "now": len(fresh),
-               "changed": items_table(gone, ws), "new": sum(1 for it in fresh if item_key(it) not in old_keys)}
+               "changed": items_table(gone, ws), "new": sum((now_n - old_n).values())}
         if job_id:
-            out["rows"] = settle_rows(job_status(api, job_id), before, fresh, ws)
+            job = job_status(api, job_id) or {}
+            if str((job.get("params") or {}).get("sheet_id") or op["sheet_id"]) == str(op["sheet_id"]):
+                mine = {str(it.get("id")) for it in approved} if op.get("item_ids") else None
+                out["rows"] = settle_rows(job, before, fresh, ws, mine)
         return out
 
     def execute(self, api, op):
@@ -300,6 +304,19 @@ def item_key(item: dict) -> tuple:
     return (item.get("action"), *side)
 
 
+#: カイポケに書いていないと言い切れる理由（送る前に外した・開けなかった・止めたので送っていない）。
+#: 根拠: backend sync_report_items.REASON_LABELS と RPA（commands/auto_apply.py・lib/kaipoke_apply.py）。
+#: ここに無い理由（register_failed・delete_not_verified・old_row_remains_*・add_failed_* など）は、押した後に
+#: 確かめられなかった・一部を書いたかもしれないので「分からない」にする。知らない理由も同じ。
+NOT_SENT_REASONS = frozenset({
+    "past", "unassigned", "rpa_unsupported", "month_boundary", "staff_qualification_missing",
+    "staff_qualification_ambiguous", "patient_insurance_missing", "patient_office_missing", "visit_time_invalid",
+    "user_not_found", "entry_not_found", "ambiguous_entry", "delete_button_not_found", "staff_select_not_shown",
+    "staff_not_found", "job_division_unset", "job_division_mismatch", "invalid_date_from", "new_date_row_exists",
+    "not_attempted_page_broken", "not_attempted_after_unknown", "human_check",
+})
+
+
 def is_stopped_by_check(job: dict) -> bool:
     """この送信は、カイポケの確認画面で途中で止まったか。"""
     return (job.get("result_summary") or {}).get("error_code") == "human_check"
@@ -310,7 +327,9 @@ def _job_rows(job: dict) -> list[dict]:
     rows = [c for c in ((i.get("content") or {}) for i in job.get("items") or []) if c.get("kind") == "row"]
     if not rows:
         details = ((job.get("result_summary") or {}).get("result") or {}).get("details") or []
-        rows = [{**d, "user_name": d.get("user")} for d in details if isinstance(d, dict)]
+        rows = [{**d, "user_name": d.get("user"),  # 「もう入っている」は、理由でなく message に入る
+                 "reason": d.get("reason") or ("already_applied" if d.get("message") == "already_applied" else None)}
+                for d in details if isinstance(d, dict)]
     return rows
 
 
@@ -322,43 +341,64 @@ def _row_view(r: dict) -> dict:
 def split_rows(job: dict) -> dict:
     """途中で止まった送信の行を分ける: sent（送れた）・not_sent（送っていない）・unknown（書いたか分からない）。
 
-    unknown は「失敗」と混ぜない。カイポケを読み直す（recheck）まで、どちらとも言わない。
+    skipped と failed は理由で分ける（送っていない行も skipped で返るため）。言い切れない行は unknown にし、
+    カイポケを読み直す（recheck）まで、どちらとも言わない。
     """
     out: dict[str, list[dict]] = {"sent": [], "not_sent": [], "unknown": []}
     for r in _job_rows(job):
-        o = r.get("outcome")
+        o, reason = r.get("outcome"), r.get("reason")
         if o == "excluded":  # はじめから送らない行（当日以前・担当なし等）
             continue
-        kind = "sent" if o in ("success", "skipped") else "not_sent" if o == "failed" else "unknown"
+        if o == "success" or (o == "skipped" and reason == "already_applied"):
+            kind = "sent"
+        else:
+            kind = "not_sent" if o in ("skipped", "failed") and reason in NOT_SENT_REASONS else "unknown"
         out[kind].append(_row_view(r))
     return out
 
 
-def settle_rows(job: dict, sheet_items: list[dict], fresh: list[dict], week_start: date | None) -> dict:
+def _person_days(item: dict, week_start: date | None) -> set[tuple]:
+    """差分の 1 行が触る（利用者, 日）。日の移動は元の日と新しい日の両方。週の中で決められない日は None。"""
+    sides = [s for s in (item.get("before"), item.get("after")) if s and any(s.values())]
+    name = next((s["user_name"] for s in reversed(sides) if s.get("user_name")), None)
+    out = set()
+    for s in sides:
+        raw = str(s.get("date") or "").strip()
+        d = item_date({"action": "add", "after": s}, week_start) if week_start and raw else None
+        if d is None and not raw and week_start:
+            d = item_date(item, week_start)
+        out.add((s.get("user_name") or name, d.isoformat() if d else None))
+    return out
+
+
+def settle_rows(job: dict, sheet_items: list[dict], fresh: list[dict], week_start: date | None,
+                only: set[str] | None = None) -> dict:
     """読み直した差分（fresh）で、止まった送信の行を決める。
 
     同じ違いがまだある = not_sent／その方のその日に違いが無い = sent／形の違う違いがある = check（人が確かめる）。
+    日の移動は元の日と新しい日の両方を見る。読んだ週の外の日は確かめられないので check。
+    only = この操作で送った行の id（同じシートを月ごとに分けて送ったとき、行を 2 度数えない）。
     """
     by_id = {str(it.get("id")): it for it in sheet_items}
     now_keys = {item_key(it) for it in fresh}
 
-    def person_day(it: dict) -> tuple:
-        side = it.get("after") or it.get("before") or {}
-        d = item_date(it, week_start) if week_start else None
-        return side.get("user_name"), d.isoformat() if d else None
-
-    left = {person_day(it) for it in fresh}
+    left = {x for it in fresh for x in _person_days(it, week_start)}
     out: dict[str, list[dict]] = {"sent": [], "not_sent": [], "check": []}
     for r in _job_rows(job):
         if r.get("outcome") == "excluded":
             continue
-        it = by_id.get(str((r.get("ref") or {}).get("sheet_item_id") or ""))
+        rid = str((r.get("ref") or {}).get("sheet_item_id") or "")
+        if only is not None and rid in by_id and rid not in only:
+            continue
+        it = by_id.get(rid)
         if it is None:
             kind = "check"
         elif item_key(it) in now_keys:
             kind = "not_sent"
         else:
-            kind = "check" if person_day(it) in left else "sent"
+            days = _person_days(it, week_start)
+            unsure = not days or any(d is None for _, d in days) or days & left
+            kind = "check" if unsure else "sent"
         out[kind].append(_row_view(r))
     return out
 

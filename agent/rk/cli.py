@@ -229,7 +229,7 @@ def _relay_apply(args, plan: dict) -> int:
     if args.no_basis_check:
         raise RkError("中継の中では --no-basis-check は使えません（予定が変わっていないかは中継が必ず確かめます）")
     read = plan["kind"] == "kaipoke-read"
-    print("中継にカイポケの読み取りを頼みました（1〜2 分・らく助もカイポケも変わりません）…" if read else
+    print("中継にカイポケの読み取りを頼みました（1〜2 分・らく助の予定も、カイポケの予定も変わりません）…" if read else
           "中継に反映を頼みました（承認番号を確かめ、バックアップを取ってから 1 件ずつ反映します）…", file=sys.stderr)
     res = relay_client(args.cfg).request("POST", "/rk/apply", {"plan": plan, "approval": code})
     if read:

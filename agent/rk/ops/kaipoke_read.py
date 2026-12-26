@@ -14,12 +14,12 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 
 from rk import RkError
 from rk.opsbase import Api, Op, register
-from rk.ops.kaipoke import (_date, diff_local_request, items_table, job_status, list_items, months_of_week,
+from rk.ops.kaipoke import (_date, diff_local_request, item_date, items_table, job_status, list_items, months_of_week,
                             now_jst, settle_rows, summarize_items)
 from rk.ops.kaipoke_import import build_import_op, summarize_preview, wait_preview
 
@@ -45,8 +45,8 @@ class KaipokeRead(Op):
         ws, we = _date(op.get("week_start")), _date(op.get("week_end"))
         if ws is None or ws.weekday() != 0 or we != ws + timedelta(days=6):
             errs.append("week_start は月曜日・week_end はその週の日曜日（YYYY-MM-DD）")
-        elif op.get("month") not in months_of_week(ws, we):
-            errs.append(f"month はこの週の月（{'・'.join(months_of_week(ws, we))}）")
+        elif op.get("month") != ws.strftime("%Y-%m"):
+            errs.append("month は week_start の月（月をまたぐ週も、1 回で両方の月を読む）")
         if op.get("job_id") and op.get("read") != "diff":
             errs.append("job_id を書けるのは diff だけ")
         return errs
@@ -63,7 +63,7 @@ class KaipokeRead(Op):
         raise RkError("カイポケを読む案は、反映の道では動かせません")
 
 
-def build_read_plan(read: str, week_start: str, month: str | None = None, job_id: str | None = None) -> dict:
+def build_read_plan(read: str, week_start: str, job_id: str | None = None) -> dict:
     """読むだけの案。文も形もここで決める（人が見る文を、案ごとに書きかえさせない）。"""
     ws = _date(week_start)
     if read not in READS or ws is None or ws.weekday() != 0:
@@ -71,11 +71,11 @@ def build_read_plan(read: str, week_start: str, month: str | None = None, job_id
     we = ws + timedelta(days=6)
     week = f"{ws.month}/{ws.day}〜{we.month}/{we.day} の週"
     op = {"op": NAME, "label": f"カイポケを読む（{week}）", "read": read, "week_start": ws.isoformat(),
-          "week_end": we.isoformat(), "month": month or ws.strftime("%Y-%m")}
+          "week_end": we.isoformat(), "month": ws.strftime("%Y-%m")}
     if job_id:
         op["job_id"] = str(job_id)
     return {"kind": NAME, "title": f"カイポケを読む（{week}）", "target": {"week_start": ws.isoformat()},
-            "summary": [f"カイポケを読んで確かめます（{week}）。らく助もカイポケも変わりません。",
+            "summary": [f"カイポケを読んで確かめます（{week}）。らく助の予定も、カイポケの予定も変わりません。",
                         f"見るもの: {READS[read]}"],
             "ops": [op], "checks": [], "warnings": []}
 
@@ -87,7 +87,7 @@ def read_op(plan: dict) -> dict | None:
     if op is None and plan.get("kind") != NAME:
         return None
     if op is None or KaipokeRead().validate(op) or plan != build_read_plan(
-            op["read"], op["week_start"], op["month"], op.get("job_id")):
+            op["read"], op["week_start"], op.get("job_id")):
         raise RkError("カイポケを読む案は、python -m rk.ops.kaipoke_read で作ったまま出してください"
                       "（ほかの操作や文は混ぜられません）")
     return op
@@ -121,6 +121,10 @@ def run_read(api: Api, op: dict) -> dict:
         sheet = str(res["sheetId"])
         items = list_items(one, sheet)
         out |= {"sheet_id": sheet, "summary": summarize_items(items, ws), "table": items_table(items, ws)}
+        months = months_of_week(ws, _date(op["week_end"]))
+        if len(months) > 1:  # 読むのは 1 回。送る案だけを月ごとに分ける（それぞれの item_ids）
+            out["send_by_month"] = {m: [str(it["id"]) for it in items if it.get("include")
+                                        and (item_date(it, ws) or date.min).strftime("%Y-%m") == m] for m in months}
         if op.get("job_id"):  # 途中で止まった送信を、読み直した中身で決める
             job = job_status(one, op["job_id"]) or {}
             old = str((job.get("params") or {}).get("sheet_id") or "")
@@ -152,7 +156,6 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m rk.ops.kaipoke_read", description="カイポケを読む案を作る（読むだけ）")
     ap.add_argument("read", choices=tuple(READS))
     ap.add_argument("--week-start", required=True, help="月曜日（YYYY-MM-DD）")
-    ap.add_argument("--month", help="YYYY-MM（月をまたぐ週のときだけ。既定は月曜日の月）")
     ap.add_argument("--job", help="途中で止まった送信を確かめ直すときのジョブ（diff だけ）")
     ap.add_argument("--out", required=True, help="案（plan.json）を書く先")
     a = ap.parse_args(argv)
@@ -163,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(load_config(), "mode", None) != "relay":
         raise SystemExit("この案は、らく助の画面の会話の中だけで使います。ここでは rk.ops.kaipoke diff か "
                          "rk.ops.kaipoke_import preview を、了承を取ってから使ってください")
-    plan = build_read_plan(a.read, a.week_start, a.month, a.job)
+    plan = build_read_plan(a.read, a.week_start, a.job)
     errs = KaipokeRead().validate(plan["ops"][0])
     if errs:
         raise SystemExit("・".join(errs))

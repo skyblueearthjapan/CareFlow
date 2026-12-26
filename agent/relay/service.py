@@ -680,6 +680,7 @@ class RelayService:
         if plan_ref is not None:
             msg["plan_ref"] = plan_ref
         e = self.bus.emit(session["id"], msg)
+        self.kaipoke.supersede(session)  # カイポケを待っている間の新しい依頼。前の了承の番号は、ここで使えなくする
         if session.get("title") in ("", "新しい相談"):
             self.store.update_session(session["id"], title=text.splitlines()[0][:40])
         cli_text = f"【案 {plan_ref} について】{text}" if plan_ref is not None else text
@@ -808,6 +809,7 @@ class RelayService:
         self.store.replace_open_approvals(session["id"], "apply", p["id"], None)
         self.bus.emit(session["id"], {"type": "approval.result", "version": p["version"], "kind": "apply",
                                       "decision": "reject", "user_id": user.id, "device": device})
+        self.kaipoke.supersede(session)
         await self._send_cli(session, f"【らく助の画面から】{user.username or '管理者'}さんは案 {p['version']} を"
                                       "やめると決めました。反映しないでください（読む案なら、読まないでください）。")
 
@@ -963,7 +965,7 @@ class RelayService:
             except RkError as e:
                 self.store.set_plan_status(prow["id"], "failed")
                 raise Refused(f"バックアップを取れないので反映しません: {e}", 500) from None
-            api = self.api_factory(code, ap["user_id"])
+            api = self.kaipoke.watching(self.api_factory(code, ap["user_id"]), sid, prow["id"])
             approved = f"画面の承認 {code}（user {ap['user_id']}・{ap['device']}・{now.isoformat()}）"
             res = apply_plan(self.rk_cfg, plan, api, approved, backup=backup["path"], now=self.now(),
                              source={"relay_session": sid, "plan_version": prow["version"], "approval": code},
@@ -971,8 +973,9 @@ class RelayService:
             self._store_run(session, res, kind="apply", approval=ap, plan_row=prow, started=now)
             self.store.set_plan_status(prow["id"], "applied" if res["ok"] else "failed")
             self.bus.emit(sid, self._run_event("apply", res))
-            if res.get("human_check"):  # 承認番号を使った直後に止まった（書いていない）。続きは新しい了承で
-                res["human_check"] = self.kaipoke.open(session, res["human_check"], plan_id=prow["id"])
+            if res.get("human_check"):  # 承認番号を使った後に止まった（止まった 1 件は書いていない）。続きは新しい了承で
+                res["human_check"] = self.kaipoke.open(session, res["human_check"], plan_id=prow["id"],
+                                                       progress=[res["applied"], res["total"]])
             self.bus.emit(sid, ev.status("working"))
             return {k: v for k, v in res.items() if k != "run_dir"}
 

@@ -22,7 +22,7 @@ WEEK = "2026-10-19"
 def test_plan_is_valid_and_says_it_only_reads(read):
     p = build_read_plan(read, WEEK)
     assert check_plan(p) == [] and read_op(p) == p["ops"][0] and len(kaipoke_ops(p)) == 1
-    assert p["summary"][0] == "カイポケを読んで確かめます（10/19〜10/25 の週）。らく助もカイポケも変わりません。"
+    assert p["summary"][0] == "カイポケを読んで確かめます（10/19〜10/25 の週）。らく助の予定も、カイポケの予定も変わりません。"
 
 
 @pytest.mark.parametrize("change", [
@@ -72,7 +72,22 @@ def test_command_writes_the_plan_only_in_the_conversation(tmp_path, monkeypatch,
         main(argv)
     assert not out.exists()
     monkeypatch.setattr("rk.config.load_config", lambda: SimpleNamespace(mode="relay"))
-    with pytest.raises(SystemExit, match="month"):
-        main([*argv, "--month", "2026-12"])
     assert main(argv) == 0 and "rk plan submit" in capsys.readouterr().out
     assert json.loads(out.read_text(encoding="utf-8")) == kaipoke_read.build_read_plan("diff", WEEK)
+
+
+def test_week_across_two_months_is_read_once_and_split_for_sending():
+    p = build_read_plan("diff", "2026-09-28")
+    assert len(p["ops"]) == 1 and check_plan(p) == []
+    rows = [{"id": i, "action": "add", "include": inc, "before": {}, "after": {"user_name": "試験", "date": d, "staff1": "鈴木"}}
+            for i, d, inc in (("a", "29", True), ("b", "1", True), ("c", "2", False))]
+    calls = []
+
+    def get(path, params=None):
+        return {"items": rows, "total": len(rows)}
+
+    def call(*a):
+        calls.append(a)
+        return {"sheetId": "sh"}
+    res = kaipoke_read.run_read(SimpleNamespace(get=get, call=call), p["ops"][0])
+    assert len(calls) == 1 and res["send_by_month"] == {"2026-09": ["a"], "2026-10": ["b"]}

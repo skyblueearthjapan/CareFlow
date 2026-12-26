@@ -39,6 +39,8 @@ class Kaipoke:
         self.blocked = self.lost = self.active = False
         self.enabled = self.reachable = True
         self.stop_on_apply = False
+        self.stop_on_second_apply = False
+        self.job_reads = 0
         self.stop_on_read = self.fail_on_read = False
         self.writes: list[tuple] = []  # らく助・カイポケへの GET 以外の呼び出し（本文つき）
         self.sheets = {OLD: [item(1, "甲"), item(2, "乙")], NEW: [item(3, "甲"), item(4, "乙")]}
@@ -59,6 +61,7 @@ class Kaipoke:
                         rows = kp.sheets[path.split("/")[3]]
                         return {"items": rows, "total": len(rows)}
                     if path == f"/integrations/kaipoke/jobs/{JOB}":
+                        kp.job_reads += 1
                         return kp.job
                     if path == f"/integrations/smart-inbound-preview/status/{JOB}":
                         return {"jobId": JOB, "status": "completed", "completedAt": "2026-10-12T03:00:00Z",
@@ -76,7 +79,8 @@ class Kaipoke:
                         return {"jobId": JOB, "status": "running"}
                     if path in ("/integrations/apply", "/integrations/diff-local"):
                         kp.robot.append(path.rsplit("/", 1)[-1])
-                        if path.endswith("/apply") and kp.stop_on_apply:
+                        again = kp.stop_on_second_apply and kp.robot.count("apply") > 1
+                        if path.endswith("/apply") and (kp.stop_on_apply or again):
                             kp.blocked = True
                             raise ApiError(503, {"detail": "カイポケの確認画面が出たため、連携を止めています"})
                         return {"jobId": JOB, "sheetId": NEW, "status": "running"}
@@ -138,14 +142,15 @@ class Talk:
 
 
 @pytest.fixture
-def t(tmp_path, monkeypatch):
+def t(tmp_path, monkeypatch, request):
     @contextmanager
     def clients(rig):
         with TestClient(create_public_app(rig.svc, fake_auth, sweep_seconds=3600)) as pub, \
                 TestClient(create_checkpoint_app(rig.svc)) as cp:
             yield pub, cp
 
-    rig = Rig(tmp_path)  # 時計は 12:00（日本時間）
+    # 時計は 12:00（日本時間）。CLI の台本はふだん無し（質問の答え待ちを見る試験だけ渡す）
+    rig = Rig(tmp_path, fixture=getattr(request, "param", None))
     monkeypatch.setattr(load_all().get("kaipoke-send"), "clock", rig.clock, raising=False)
     with clients(rig) as (pub, cp):
         yield Talk(rig, pub, cp)
@@ -388,13 +393,17 @@ def _stop_midway(t):
     code = t.approve(p)
     assert t.apply(p, code).json()["ok"]
     t.kp.blocked = True
+    t.kp.job = stopped_job()
+    t.kp.robot.clear()
+    return p, code
+
+
+def stopped_job():
     rows = (("甲", "success", 1), ("乙", "unknown", 2))
-    t.kp.job = {"id": JOB, "status": "failed", "result_summary": {"error_code": "human_check"},
+    return {"id": JOB, "status": "failed", "result_summary": {"error_code": "human_check"},
                 "params": {"op": "apply", "sheet_id": OLD},
                 "items": [{"content": {"kind": "row", "user_name": n, "outcome": o, "action": "add",
                                        "ref": {"sheet_item_id": f"it{i}"}}} for n, o, i in rows]}
-    t.kp.robot.clear()
-    return p, code
 
 
 def test_partly_sent_is_read_back_and_never_resent(t):
@@ -442,7 +451,7 @@ def test_other_consultation_busy_leaves_one_line(t, monkeypatch):
     monkeypatch.setattr(t.rig.svc, "_send_cli", busy)
     t.check()
     last = t.rig.store.list_events(t.sid)[-1]
-    assert last["type"] == "error" and last["level"] == "warn" and "続けて" in last["message"]
+    assert last["type"] == "error" and last["level"] == "warn" and "もう一度お願いしてください" in last["message"]
 
 
 def test_agent_cannot_reach_the_check_screen_or_robot_reads(t):
@@ -459,7 +468,7 @@ def test_the_wait_record_has_no_person_or_screen(t):
     rec = t.rig.store.get_setting("kaipoke_wait:" + t.sid)
     assert datetime.fromisoformat(rec["opened_at"]) == T0
     assert set(rec) == {"card_id", "state", "request_seq", "opened_at", "approval", "sha", "plan_id", "job_id", "done",
-                        "read", "read_done"}
+                        "read", "read_done", "spent", "progress", "superseded"}
     assert "u-admin" not in json.dumps(rec)
 
 
@@ -519,13 +528,13 @@ def test_read_preview_returns_what_would_be_replaced(t):
 
 
 def test_read_approval_is_only_for_that_kind_week_and_month(t):
-    p = build_read_plan("diff", "2026-09-28", "2026-09")
+    p = build_read_plan("diff", "2026-09-28")
     code = t.approve(p)
-    for other in (build_read_plan("diff", "2026-10-05"), build_read_plan("diff", "2026-09-28", "2026-10"),
-                  build_read_plan("import-preview", "2026-09-28", "2026-09")):
+    for other in (build_read_plan("diff", "2026-10-05"), build_read_plan("import-preview", "2026-09-28")):
         assert t.apply(other, code).status_code == 409
-    assert t.cp.post("/rk/plans", json={"plan": build_read_plan("diff", WEEK, "2026-12")},
-                     headers=t.tok).status_code == 422
+    month = {**p, "ops": [{**p["ops"][0], "month": "2026-10"}]}
+    assert t.apply(month, code).status_code == 400
+    assert t.cp.post("/rk/plans", json={"plan": month}, headers=t.tok).status_code == 422
     assert not t.kp.robot and not consumed(t, code)
 
 
@@ -542,8 +551,8 @@ def test_read_approval_can_never_write(t):
     mixed = {**p, "ops": [*p["ops"], *send["ops"]]}
     disguised = {**send, "ops": [*send["ops"], *p["ops"]]}
     reworded = {**p, "summary": ["何も変わりません。すぐ終わります"]}
-    for bad in (mixed, disguised, reworded):
-        assert t.cp.post("/rk/plans", json={"plan": bad}, headers=t.tok).status_code == 400
+    for bad, status in ((mixed, 422), (disguised, 422), (reworded, 400)):
+        assert t.cp.post("/rk/plans", json={"plan": bad}, headers=t.tok).status_code == status
     code = t.approve(p)
     assert t.apply(send, code).status_code == 409
     for bad in (mixed, disguised):
@@ -694,3 +703,300 @@ def test_rejected_read_is_not_read(t):
     v = t.cp.post("/rk/plans", json={"plan": p}, headers=t.tok).json()["version"]
     assert t.pub.post(f"/agent-relay/sessions/{t.sid}/plans/{v}/reject", json={}, headers=H).status_code == 200
     assert t.apply(p, "ap_madeupmadeup1234").status_code == 403 and not t.kp.robot
+
+
+# ---------- レビューの指摘（12-26） ----------
+def cancel(t, card_id=None, headers=H):
+    return t.pub.post(f"/agent-relay/sessions/{t.sid}/kaipoke-cancel",
+                      json={"card_id": card_id or t.cards()[0]["card_id"]}, headers=headers)
+
+
+def test_message_while_waiting_kills_the_send_approval(t):
+    p = send_plan()
+    code = t.approve(p)
+    t.kp.blocked = True
+    t.apply(p, code)
+    t.say("やっぱり送らないで")
+    assert t.rig.store.get_approval(code)["decision"] != "approve"
+    t.kp.blocked = False
+    t.check()
+    assert len(t.told()) == 1 and code not in t.told()[0] and "前の了承は使えません" in t.told()[0]
+    assert t.apply(p, code).status_code == 409 and not t.kp.robot and not t.kp.writes
+
+
+def test_message_between_approval_and_the_stop_also_needs_a_new_approval(t):
+    p = send_plan()
+    code = t.approve(p)
+    t.say("ちょっと待って")
+    t.kp.blocked = True
+    t.apply(p, code)
+    t.kp.blocked = False
+    t.check()
+    assert code not in t.told()[0]
+    assert t.apply(p, code).status_code == 409 and not t.kp.robot
+
+
+def test_message_while_waiting_kills_the_read_approval(t):
+    p = build_read_plan("diff", WEEK)
+    code = t.approve(p)
+    t.kp.blocked = True
+    t.apply(p, code)
+    t.say("読まなくていいです")
+    t.kp.blocked = False
+    t.check()
+    assert code not in t.told()[0] and t.apply(p, code).status_code == 409 and not t.kp.robot
+
+
+@pytest.mark.parametrize("make", [send_plan, lambda: build_read_plan("diff", WEEK)])
+def test_cancel_button_ends_the_wait_and_the_approval(t, make):
+    p = make()
+    code = t.approve(p)
+    t.kp.blocked = True
+    t.apply(p, code)
+    assert cancel(t, "kw_other").status_code == 409 and cancel(t, headers=H2).status_code == 404
+    assert cancel(t).status_code == 200
+    assert t.cards()[-1]["state"] == "cancelled" and ev.validate(t.cards()[-1]) == []
+    assert cancel(t).status_code == 409 and not t.rig.svc.kaipoke.waiting_sessions()
+    t.kp.blocked = False
+    t.check()
+    assert not t.told() and t.apply(p, code).status_code == 409 and not t.kp.robot
+
+
+def _boom(calls, clock=None):
+    def boom(*a, **k):
+        calls.append(1)
+        raise TimeoutError
+    return boom
+
+
+def test_failed_recheck_before_apply_runs_only_once(t, monkeypatch):
+    p = send_plan()
+    code = t.approve(p)
+    t.kp.blocked = True
+    t.apply(p, code)
+    t.kp.blocked = False
+    calls = []
+    monkeypatch.setattr("relay.kaipoke_wait.recheck_plan", _boom(calls))
+    assert t.apply(p, code).status_code == 409
+    assert t.apply(p, code).status_code == 409 and len(calls) == 1 and not t.kp.writes  # 確かめないまま送りもしない
+
+
+def test_failed_recheck_of_a_stopped_send_runs_only_once_and_does_not_say_nothing_was_written(t, monkeypatch):
+    _stop_midway(t)
+    t.wait(job_id=JOB)
+    t.kp.blocked = False
+    t.check()
+    calls = []
+    monkeypatch.setattr("relay.kaipoke_wait.recheck_plan", _boom(calls))
+    r = t.recheck()
+    assert r.status_code == 409 and "まだ何も書いていません" not in r.json()["rk_error"]
+    assert "前の送信で送れた行があるかもしれません" in r.json()["rk_error"]
+    assert t.recheck().status_code == 403 and len(calls) == 1
+
+
+@pytest.mark.parametrize("kind", ["apply", "recheck"])
+def test_two_rechecks_at_the_same_time_run_once(t, monkeypatch, kind):
+    import threading
+    if kind == "apply":
+        p = send_plan()
+        code = t.approve(p)
+        t.kp.blocked = True
+        t.apply(p, code)
+    else:
+        _stop_midway(t)
+        t.wait(job_id=JOB)
+    t.kp.blocked = False
+    calls, gate = [], threading.Event()
+
+    def slow(*a, **k):
+        calls.append(1)
+        gate.wait(5)
+        return {"same": True, "ops": []}
+    monkeypatch.setattr("relay.kaipoke_wait.recheck_plan", slow)
+    out = []
+    go = (lambda: out.append(t.apply(p, code).status_code)) if kind == "apply" else (
+        lambda: out.append(t.recheck().status_code))
+    ths = [threading.Thread(target=go) for _ in range(2)]
+    ths[0].start()
+    for _ in range(200):
+        if calls:
+            break
+        time.sleep(0.01)
+    ths[1].start()
+    ths[1].join(3)
+    gate.set()
+    for th in ths:
+        th.join(5)
+    assert len(calls) == 1 and sorted(out)[0] == 200 and sorted(out)[1] in (403, 409)
+
+
+def test_expired_wait_forgets_everything(t):
+    p, code = _stop_reading(t)
+    t.kp.blocked = True
+    t.rig.clock.advance(minutes=61)
+    t.check()
+    assert t.cards()[-1]["state"] == "expired"
+    rec = t.rig.store.get_setting("kaipoke_wait:" + t.sid)
+    assert not any(rec.get(k) for k in ("read", "approval", "sha", "plan_id", "job_id"))
+    t.kp.blocked = False
+    assert t.apply(p, code).status_code == 409 and t.kp.robot == ["diff-local"]
+
+
+def test_nothing_runs_while_a_person_is_operating_or_the_state_is_unreadable(t):
+    p = build_read_plan("diff", WEEK)
+    code = t.approve(p)
+    t.kp.active = True
+    assert t.apply(p, code).status_code == 503 and t.cards()[-1]["type"] == "kaipoke.assist.request"
+    t.kp.active, t.kp.reachable = False, False
+    r = t.apply(p, code)
+    assert r.status_code == 503 and "human_check" not in r.json() and not t.kp.robot and not consumed(t, code)
+    t.kp.reachable = True
+    assert t.apply(p, code).status_code == 200
+
+
+@pytest.mark.parametrize("flag,value", [("active", True), ("reachable", False)])
+def test_send_and_recheck_use_the_same_connected_test(t, flag, value):
+    p = send_plan()
+    code = t.approve(p)
+    ok = getattr(t.kp, flag)
+    setattr(t.kp, flag, value)
+    assert t.apply(p, code).status_code == 503 and not t.kp.robot and not consumed(t, code)
+    setattr(t.kp, flag, ok)
+    assert t.apply(p, code).status_code == 200
+    _p, _ = _stop_midway_after(t)
+    setattr(t.kp, flag, value)
+    assert t.recheck().status_code == 503 and not t.kp.robot
+    setattr(t.kp, flag, ok)
+    assert t.recheck().status_code == 200
+
+
+def _stop_midway_after(t):
+    """もう送った案（直前の apply）が途中で止まったことにする。"""
+    t.kp.job = stopped_job()
+    t.kp.robot.clear()
+    assert t.wait(job_id=JOB).status_code == 200
+    return None, None
+
+
+def test_kaipoke_plans_are_one_kind_only(t):
+    from relaykit import plan
+    p = send_plan()
+    for bad in ({**p, "ops": [*plan()["ops"], *p["ops"]]},):
+        r = t.cp.post("/rk/plans", json={"plan": bad}, headers=t.tok)
+        assert r.status_code == 422 and "分けて" in r.json()["rk_error"]
+    assert "plan" not in types(t)
+
+
+def test_resume_text_says_how_many_are_done(t):
+    p = send_plan()
+    p["ops"] = [p["ops"][0], {**p["ops"][0], "label": "2 つ目"}]
+    code = t.approve(p)
+    t.kp.stop_on_second_apply = True
+    r = t.apply(p, code).json()
+    assert r["applied"] == 1 and r["human_check"]
+    t.kp.blocked = False
+    t.check()
+    assert "2 件のうち 1 件" in t.told()[0] and "何も書いていません）" not in t.told()[0]
+
+
+def test_one_failing_conversation_does_not_stop_the_others(t, monkeypatch):
+    real = t.rig.svc._send_cli
+    sid2 = t.pub.post("/agent-relay/sessions", json={}, headers=H).json()["id"]
+    tok2 = {RELAY_TOKEN_HEADER: t.rig.svc.issue_rk_token(sid2)}
+    t.kp.blocked = True
+    t.wait()
+    t.cp.post("/rk/kaipoke-wait", json={"work": "read"}, headers=tok2)
+    told = []
+
+    async def send(session, text):
+        if session["id"] == t.sid:
+            raise RuntimeError("係が止まっている")
+        told.append(session["id"])
+    monkeypatch.setattr(t.rig.svc, "_send_cli", send)
+    t.kp.blocked = False
+    t.pub.portal.call(t.rig.svc.kaipoke.check)
+    assert told == [sid2] and real is not None
+    assert "続けるときは、もう一度お願いしてください" in t.rig.store.list_events(t.sid)[-1]["message"]
+
+
+@pytest.mark.parametrize("t", ["claude_ask_then_tool.jsonl"], indirect=True)
+def test_waiting_question_comes_first(t):
+    def asked():
+        return [e for e in t.rig.store.list_events(t.sid) if e["type"] == "question"]
+    for _ in range(200):
+        if asked():
+            break
+        time.sleep(0.01)
+    t.kp.blocked = True
+    t.wait()
+    t.kp.blocked = False
+    t.check()
+    t.pub.portal.call(t.rig.svc.kaipoke.check)
+    lines = [e for e in t.rig.store.list_events(t.sid) if e["type"] == "error" and "先に質問へお答えください" in e["message"]]
+    assert len(lines) == 1 and not t.told()
+    r = t.pub.post(f"/agent-relay/sessions/{t.sid}/answers", headers=H,
+                   json={"question_id": asked()[0]["question_id"], "choice": "赤"})
+    assert r.status_code == 200
+    t.pub.portal.call(t.rig.svc.kaipoke.check)
+    t.pub.portal.call(t.rig.svc.kaipoke.check)
+    assert len(t.told()) == 1
+
+
+def test_send_that_stops_after_the_agent_finished_gets_a_card(t):
+    p = send_plan()
+    t.apply(p, t.approve(p))
+    t.kp.job = {"id": JOB, "status": "running", "params": {"op": "apply", "sheet_id": OLD}}
+    t.pub.portal.call(t.rig.svc.sweep)
+    assert not t.cards()
+    t.kp.blocked, t.kp.job = True, stopped_job()
+    t.pub.portal.call(t.rig.svc.sweep)
+    t.pub.portal.call(t.rig.svc.sweep)
+    assert len(t.cards()) == 1
+    t.kp.blocked = False
+    t.check()
+    assert f"--job {JOB}" in t.told()[0]
+    n = t.kp.job_reads
+    t.pub.portal.call(t.rig.svc.sweep)
+    assert t.kp.job_reads == n  # 終わった送信は、もう見に行かない
+
+
+def test_sends_from_other_places_are_not_watched(t):
+    t.kp.blocked, t.kp.job = True, stopped_job()
+    t.pub.portal.call(t.rig.svc.sweep)
+    assert not t.cards() and t.kp.job_reads == 0
+
+
+def test_cancelled_send_does_not_come_back(t):
+    p = send_plan()
+    t.apply(p, t.approve(p))
+    t.kp.blocked, t.kp.job = True, stopped_job()
+    t.wait(job_id=JOB)
+    assert cancel(t).status_code == 200
+    t.pub.portal.call(t.rig.svc.sweep)
+    assert [c.get("state") for c in t.cards()] == [None, "cancelled"]
+    assert t.recheck().status_code == 403
+
+
+def test_message_during_the_recheck_stops_the_send(t, monkeypatch):
+    p = send_plan()
+    code = t.approve(p)
+    t.kp.blocked = True
+    t.apply(p, code)
+    t.kp.blocked = False
+
+    def slow(*a, **k):
+        t.say("やっぱりやめて")
+        return {"same": True, "ops": []}
+    monkeypatch.setattr("relay.kaipoke_wait.recheck_plan", slow)
+    r = t.apply(p, code)
+    assert r.status_code == 409 and "新しい依頼" in r.json()["rk_error"] and not t.kp.robot
+    assert t.apply(p, code).status_code == 409 and not t.kp.robot
+
+
+@pytest.mark.parametrize("job,want", [(None, "まだ何も書いていません"), (JOB, "前の送信で送れた行があるかもしれません")])
+def test_failed_read_of_a_stopped_send_does_not_say_nothing_was_written(t, job, want):
+    p = build_read_plan("diff", WEEK, job)
+    code = t.approve(p)
+    t.kp.fail_on_read = True
+    r = t.apply(p, code)
+    assert r.status_code == 409 and want in r.json()["rk_error"]
