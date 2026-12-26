@@ -20,6 +20,8 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
+from app.services.kaipoke.sync_report_items import stop_reason
+
 # 画面の数の並び (新しく展開・上書き・予定があるので飛ばした・パターンなし・失敗・分からない・送っていない)
 EXPAND_STATUSES: tuple[str, ...] = (
     "success",
@@ -78,6 +80,8 @@ def _clean_user(entry: Any) -> dict[str, Any] | None:
         return None
     out = {k: entry.get(k) for k in _USER_KEYS if entry.get(k) is not None}
     out["status"] = normalize_status(entry.get("status"))
+    if out.get("reason") is not None:
+        out["reason"] = stop_reason(str(out["reason"]), str(out.get("message") or ""))
     if out.get("user_id") is not None:
         out["user_id"] = str(out["user_id"])
     return out

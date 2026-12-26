@@ -109,6 +109,7 @@ _PLAIN_REASONS: Final = {
     "add_failed_row_lost": "追加できず、前の予定も消えました（カイポケで入れてください）",
     "add_failed_old_row_intact": "追加できませんでした（前の予定はそのままです）",
     "human_check": "カイポケの確認画面が出たため、送っていません",
+    "login_lost": "カイポケとのつながりが切れたため、送っていません",
     "not_attempted_page_broken": "通信や画面の失敗が続いたため、送っていません",
     "not_attempted_after_unknown": "前の行が書けたか分からないため、送っていません",
     "invalid_date_from": "変える前の日付が読めませんでした",

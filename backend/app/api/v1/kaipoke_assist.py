@@ -165,8 +165,7 @@ async def start_assist(
         got = _read(assist_id, raw)
         await record(db, assist_id, action=ACTION_START, user=user)
     except Exception as exc:
-        # 記録が無いと本人も見られない。RPA に残さず、やめてから断る。
-        await db.rollback()
+        # 記録が無いと本人も見られない。RPA に残さず、やめてから断る (DB の片づけより先に送る)。
         try:
             await kaipoke.assist_cancel(assist_id)
         except KaipokeApiError:
@@ -174,6 +173,10 @@ async def start_assist(
         if isinstance(exc, HTTPException):
             raise
         logger.exception("kaipoke assist start could not be recorded")
+        try:
+            await db.rollback()
+        except Exception:  # noqa: BLE001 — DB につながらなくても、断りの文は返す
+            logger.warning("kaipoke assist start could not be rolled back")
         raise _error(status.HTTP_502_BAD_GATEWAY, MSG_NOT_RECORDED) from exc
     return got
 

@@ -33,6 +33,7 @@ from tests.test_kaipoke_human_check import BASE, REASON, Rpa, rpa  # noqa: F401 
 from tests.test_kaipoke_smart_inbound import _bearer, _make_admin
 
 NOT_SENT = "カイポケの確認画面が出たため、送っていません"
+LOST = "カイポケのログインが切れたため送っていません"
 
 
 def _partial(job_id: str | None, result: dict[str, Any]) -> dict[str, Any]:
@@ -199,9 +200,16 @@ async def test_leave_keeps_sent_day_and_external_id(db, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stale_poll", [False, True])
+@pytest.mark.parametrize(
+    ("stale_poll", "note", "reason"),
+    [
+        (False, NOT_SENT, "human_check"),
+        (True, NOT_SENT, "human_check"),
+        (False, LOST, "login_lost"),
+    ],
+)
 async def test_monthly_actual_keeps_done_rows_and_skips_the_next_phase(
-    client, db, monkeypatch, stale_poll
+    client, db, monkeypatch, stale_poll, note, reason
 ) -> None:
     monkeypatch.setattr(svc, "APPLY_POLL_SECONDS", 0.0)
     monkeypatch.setattr(sources, "RETRY_INTERVAL_SECONDS", 0.0)
@@ -218,11 +226,12 @@ async def test_monthly_actual_keeps_done_rows_and_skips_the_next_phase(
                 return normal
             details = normal["result"]["details"]
             assert len(details) == 2
+            details.sort(key=lambda d: "care_record_status" in d)  # 記録書Ⅱもある行を後に
             details[1] = {
                 **details[1],
                 "status": "skipped",
                 "reason": "human_check",
-                "message": NOT_SENT,
+                "message": note,
                 "care_record_status": "skipped",
                 "care_record_reason": "human_check",
             }
@@ -274,8 +283,9 @@ async def test_monthly_actual_keeps_done_rows_and_skips_the_next_phase(
             ).all()
         }
         assert set(rows) == {"success", "skipped"}
-        assert rows["skipped"].apply_reason == "human_check"
-        assert rows["skipped"].apply_message == NOT_SENT
+        assert rows["skipped"].apply_reason == reason
+        assert rows["skipped"].apply_message == note
+        assert rows["skipped"].care_record_reason == reason  # 文の無い記録書Ⅱも同じ訳
         assert "success" in str(job.result_summary["sent_results"])
         waiting = await db.scalars(
             select(MonthlyActualRow).where(MonthlyActualRow.care_record_status == "queued")
@@ -286,7 +296,14 @@ async def test_monthly_actual_keeps_done_rows_and_skips_the_next_phase(
 
 
 @pytest.mark.asyncio
-async def test_expand_keeps_done_users_and_is_not_expanded(client, db, rpa: Rpa) -> None:  # noqa: F811
+@pytest.mark.parametrize(("note", "reason"), [(NOT_SENT, "human_check"), (LOST, "login_lost")])
+async def test_expand_keeps_done_users_and_is_not_expanded(
+    client,
+    db,
+    rpa: Rpa,  # noqa: F811
+    note,
+    reason,
+) -> None:
     admin = await _make_admin(db)
     job = KaipokeJob(
         job_type="fetch",
@@ -305,7 +322,7 @@ async def test_expand_keeps_done_users_and_is_not_expanded(client, db, rpa: Rpa)
             "user_id": "102",
             "status": "not_attempted",
             "reason": "human_check",
-            "message": NOT_SENT,
+            "message": note,
         },
     ]
     rpa.replies["/api/expand/result"] = httpx.Response(
@@ -322,7 +339,7 @@ async def test_expand_keeps_done_users_and_is_not_expanded(client, db, rpa: Rpa)
         ("101", "success"),
         ("102", "not_attempted"),
     ]
-    assert body["users"][1]["reason"] == "human_check"
+    assert body["users"][1]["reason"] == reason
 
 
 @pytest.mark.asyncio
@@ -392,6 +409,7 @@ async def test_week_send_keeps_details_with_the_reason(client, db, rpa: Rpa) -> 
     [
         ("not_attempted_page_broken", NOT_SENT, "human_check"),
         ("not_attempted_page_broken", NOT_SENT.replace("、", ""), "human_check"),
+        ("not_attempted_page_broken", LOST, "login_lost"),
         ("not_attempted_page_broken", "通信の失敗が続いたため", "not_attempted_page_broken"),
         ("not_attempted_page_broken", "前の行が書いたか分からない", "not_attempted_after_unknown"),
     ],

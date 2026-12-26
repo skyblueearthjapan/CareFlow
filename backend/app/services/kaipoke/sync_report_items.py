@@ -85,6 +85,7 @@ REASON_LABELS: dict[str, str] = {
     # 本モジュールが付ける理由
     "no_rpa_result": "RPA から結果が返らなかった（要目視）",
     "human_check": "カイポケの確認画面が出たため、送っていません",
+    "login_lost": "カイポケとのつながりが切れたため送っていない",
     # イベントをカイポケから消す (kaipoke-event-delete-design-2026-12-06 §3-4)。
     "already_gone": "カイポケにもう無かった（消す必要なし）",
     "shared_detail": (
@@ -613,12 +614,21 @@ _UNKNOWN_LABELS = {
 }
 _NOT_ATTEMPTED = "not_attempted_page_broken"
 _NOT_ATTEMPTED_AFTER_UNKNOWN = "not_attempted_after_unknown"
+_HUMAN_CHECK = "human_check"
+#: 止めた訳を言う RPA の文 → 理由コード。
+_STOP_NOTES = {"確認画面が出たため": _HUMAN_CHECK, "ログインが切れたため": "login_lost"}
 
 
 def stop_reason(reason: str | None, message: str) -> str | None:
-    """送っていない行の理由を、RPA の文で分ける (確認画面で止まったときも reason は同じため)。"""
-    if reason == _NOT_ATTEMPTED and "確認画面が出たため" in message:
-        return "human_check"
+    """送っていない行の理由を、RPA の文で分ける。
+
+    確認画面・ログイン切れで止まったときも、reason は not_attempted_page_broken か human_check
+    (展開・月の実績) で同じため。
+    """
+    if reason in (_NOT_ATTEMPTED, _HUMAN_CHECK):
+        for note, code in _STOP_NOTES.items():
+            if note in message:
+                return code
     return reason
 
 
@@ -632,7 +642,7 @@ def classify_apply_detail(detail: dict[str, Any]) -> tuple[str, str | None, str 
     - reason=not_attempted_page_broken (status=skipped) → failed。止めたために
       送っていない (書いていない) 行で、安全なスキップではない。直接送信の
       message が「前の行が書いたか分からない…」なら not_attempted_after_unknown、
-      「確認画面が出たため…」なら human_check。
+      「確認画面が出たため…」なら human_check、「ログインが切れたため…」なら login_lost。
     - reason が空で message=already_applied → reason already_applied (スキップ)。
     """
     status = str(detail.get("status") or "")
