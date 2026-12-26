@@ -40,6 +40,8 @@ class FakeApi:
 
     def get(self, path, params=None):
         self.calls.append(("GET", path, params))
+        if path == "/integrations/live":
+            return {"reachable": True}  # 停止の欄の無い古い backend = 止まっていない
         if path == f"/integrations/correction-sheets/{SHEET}/items":
             off, lim = params["offset"], params["limit"]
             rows = self.items[off:off + lim]

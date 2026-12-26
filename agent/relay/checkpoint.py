@@ -8,6 +8,8 @@
 | POST /rk/plans | 案の提出（rk plan submit） |
 | POST /rk/apply・/rk/undo | 有効な承認番号があるときだけ（relay.approvals） |
 | POST /rk/progress・/rk/backup・GET /rk/runs/<id>/plan | 途中経過・バックアップ・照合用の案 |
+| POST /rk/kaipoke-wait | カイポケ連携が止まっている知らせ。中継が自分で状態を確かめてから、会話にカードを出す |
+| POST /rk/kaipoke-recheck | つながり直した後の読み直し（この相談で了承された送信・取り込みの範囲を 1 回だけ） |
 | POST /rk/journal/<write・list・search・show・retire> | 相談の引き継ぎ帳（事業所ごと・DB の agent.journal_entries） |
 """
 
@@ -23,6 +25,7 @@ from fastapi.responses import JSONResponse
 
 from rk import RkError
 from rk.consult_journal import build_entry, office_key, rank
+from rk.kaipoke_state import HumanCheckNeeded
 from rk.opsbase import ApiError
 from rk.readonly_posts import is_dry_run_post, is_readonly_post
 from rk.transport import RELAY_TOKEN_HEADER, UPSTREAM_HEADER, normalize_path
@@ -58,6 +61,10 @@ def create_checkpoint_app(svc: RelayService) -> FastAPI:
     @app.exception_handler(RkError)
     async def _rkerr(_req: Request, exc: RkError) -> JSONResponse:
         return _refuse(str(exc), 400)
+
+    @app.exception_handler(HumanCheckNeeded)
+    async def _human_check(_req: Request, exc: HumanCheckNeeded) -> JSONResponse:
+        return JSONResponse({"rk_error": str(exc), "human_check": exc.info}, status_code=503)
 
     def session_of(request: Request) -> dict:
         return svc.session_for_token(request.headers.get(RELAY_TOKEN_HEADER))
@@ -123,6 +130,15 @@ def create_checkpoint_app(svc: RelayService) -> FastAPI:
     def undo(request: Request, payload: dict = Body(...)) -> Any:
         return svc.undo(session_of(request), str(payload.get("run_id") or ""), str(payload.get("approval") or ""),
                         bool(payload.get("partial")))
+
+    @app.post("/rk/kaipoke-wait")
+    def kaipoke_wait(request: Request, payload: dict = Body(...)) -> Any:
+        return svc.kaipoke.report(session_of(request), str(payload.get("work") or ""),
+                                  str(payload.get("job_id") or "") or None)
+
+    @app.post("/rk/kaipoke-recheck")
+    def kaipoke_recheck(request: Request, payload: dict = Body(...)) -> Any:
+        return svc.kaipoke.recheck(session_of(request), str(payload.get("job_id") or "") or None)
 
     @app.post("/rk/progress")
     def progress(request: Request, payload: dict = Body(...)) -> Any:

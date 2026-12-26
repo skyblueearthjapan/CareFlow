@@ -63,6 +63,14 @@ class Op:
         """API で戻せないときの理由（日本語）。戻せるなら None。中身で変わる操作はこれを上書きする。"""
         return None if self.undoable else "バックアップから"
 
+    def needs_kaipoke(self, op: dict) -> bool:
+        """カイポケのロボットを動かす操作か（動かす前に連携の停止を見る・rk.kaipoke_state）。"""
+        return False
+
+    def recheck(self, api: Api, op: dict, job_id: str | None = None) -> dict:
+        """needs_kaipoke の操作だけ: カイポケを読み直して、了承された中身と比べる（{"same": bool, ...}）。"""
+        raise NotImplementedError
+
     def check_response(self, op: dict, response: Any) -> list[str]:
         return []
 

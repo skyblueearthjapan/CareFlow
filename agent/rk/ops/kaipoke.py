@@ -17,13 +17,15 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Callable
 
 from rk import RkError
-from rk.opsbase import Api, Op, register
+from rk.kaipoke_state import HumanCheckNeeded, guarded, needed, read_state, recheck_plan, report
+from rk.opsbase import Api, ApiError, Op, register
 
 JST = timezone(timedelta(hours=9))
 SEND_START = time(9, 0)
@@ -198,6 +200,35 @@ class KaipokeSend(Op):
                 "items": [{"id": it.get("id"), "action": it.get("action"), "before": it.get("before"),
                            "after": it.get("after")} for it in items]}
 
+    def needs_kaipoke(self, op):
+        return True
+
+    def recheck(self, api, op, job_id=None):
+        """差分を取り直し、了承された行がどれも前と同じ中身で残っているかを見る（同じなら了承された案のまま送れる）。
+
+        了承に無い新しい違いは送られないので、件数（new）だけを返す。job_id があれば、途中で止まった送信の行を
+        カイポケの今と突き合わせる（行ごとの結果は rows）。
+        """
+        ws = _date(op["week_start"])
+        try:
+            before = list_items(api, op["sheet_id"])
+            approved = self._items(api, op)
+        except ApiError as e:
+            if e.status != 404:  # シートがもう無い = 同じとは言えない
+                raise
+            before, approved = [], []
+        sheet = str(create_diff(api, op["month"], op["week_start"], op["week_end"])["sheetId"])
+        fresh = list_items(api, sheet)
+        now_keys = {item_key(it) for it in fresh}
+        old_keys = {item_key(it) for it in before}
+        gone = [it for it in approved if item_key(it) not in now_keys]
+        out = {"op": self.name, "same": bool(approved) and not gone, "sheet_id": sheet,
+               "read_at": self.clock().isoformat(timespec="seconds"), "approved": len(approved), "now": len(fresh),
+               "changed": items_table(gone, ws), "new": sum(1 for it in fresh if item_key(it) not in old_keys)}
+        if job_id:
+            out["rows"] = settle_rows(job_status(api, job_id), before, fresh, ws)
+        return out
+
     def execute(self, api, op):
         """送る直前にもう一度: 時間・件数・月を確かめる（案を作った時から変わっていたら止める）。"""
         problems = send_window_problems(self.clock(), int(op["expected_item_count"]))
@@ -210,7 +241,8 @@ class KaipokeSend(Op):
         months = {d.strftime("%Y-%m") for d in (item_date(it, ws) for it in items) if d}
         if months - {op["month"]}:
             raise RkError(f"送信を止めました: {op['month']} 以外の月の行がある（{sorted(months)}）。月ごとに分ける")
-        return super().execute(api, op)
+        with guarded(api, "send"):
+            return super().execute(api, op)
 
     def check_response(self, op, response):
         if not isinstance(response, dict) or not (response.get("jobId") or response.get("job_id")):
@@ -259,6 +291,76 @@ def diff_local_request(month: str, week_start: str, week_end: str | None = None,
 def create_diff(api: Api, month: str, week_start: str, week_end: str | None = None) -> dict:
     method, path, body = diff_local_request(month, week_start, week_end)
     return api.call(method, path, body)
+
+
+def item_key(item: dict) -> tuple:
+    """差分の 1 行の中身（どの行も同じかを比べる物差し）。空と無いは同じとみなす。"""
+    side = [tuple(sorted((k, str(v)) for k, v in (item.get(s) or {}).items() if v not in (None, "", False)))
+            for s in ("before", "after")]
+    return (item.get("action"), *side)
+
+
+def is_stopped_by_check(job: dict) -> bool:
+    """この送信は、カイポケの確認画面で途中で止まったか。"""
+    return (job.get("result_summary") or {}).get("error_code") == "human_check"
+
+
+def _job_rows(job: dict) -> list[dict]:
+    """ジョブの行（明細 kaipoke_job_items・無ければ RPA の details）を {date, user_name, action, outcome, …} で。"""
+    rows = [c for c in ((i.get("content") or {}) for i in job.get("items") or []) if c.get("kind") == "row"]
+    if not rows:
+        details = ((job.get("result_summary") or {}).get("result") or {}).get("details") or []
+        rows = [{**d, "user_name": d.get("user")} for d in details if isinstance(d, dict)]
+    return rows
+
+
+def _row_view(r: dict) -> dict:
+    return {"日付": r.get("date"), "時刻": r.get("start"), "利用者": r.get("user_name"),
+            "種類": ACTION_JA.get(r.get("action"), r.get("action")), "理由": r.get("reason_label")}
+
+
+def split_rows(job: dict) -> dict:
+    """途中で止まった送信の行を分ける: sent（送れた）・not_sent（送っていない）・unknown（書いたか分からない）。
+
+    unknown は「失敗」と混ぜない。カイポケを読み直す（recheck）まで、どちらとも言わない。
+    """
+    out: dict[str, list[dict]] = {"sent": [], "not_sent": [], "unknown": []}
+    for r in _job_rows(job):
+        o = r.get("outcome")
+        if o == "excluded":  # はじめから送らない行（当日以前・担当なし等）
+            continue
+        kind = "sent" if o in ("success", "skipped") else "not_sent" if o == "failed" else "unknown"
+        out[kind].append(_row_view(r))
+    return out
+
+
+def settle_rows(job: dict, sheet_items: list[dict], fresh: list[dict], week_start: date | None) -> dict:
+    """読み直した差分（fresh）で、止まった送信の行を決める。
+
+    同じ違いがまだある = not_sent／その方のその日に違いが無い = sent／形の違う違いがある = check（人が確かめる）。
+    """
+    by_id = {str(it.get("id")): it for it in sheet_items}
+    now_keys = {item_key(it) for it in fresh}
+
+    def person_day(it: dict) -> tuple:
+        side = it.get("after") or it.get("before") or {}
+        d = item_date(it, week_start) if week_start else None
+        return side.get("user_name"), d.isoformat() if d else None
+
+    left = {person_day(it) for it in fresh}
+    out: dict[str, list[dict]] = {"sent": [], "not_sent": [], "check": []}
+    for r in _job_rows(job):
+        if r.get("outcome") == "excluded":
+            continue
+        it = by_id.get(str((r.get("ref") or {}).get("sheet_item_id") or ""))
+        if it is None:
+            kind = "check"
+        elif item_key(it) in now_keys:
+            kind = "not_sent"
+        else:
+            kind = "check" if person_day(it) in left else "sent"
+        out[kind].append(_row_view(r))
+    return out
 
 
 def list_items(api: Api, sheet_id: str, include: bool | None = None, action: str | None = None) -> list[dict]:
@@ -382,12 +484,14 @@ def snapshot_time_text(unsent: dict) -> str:
 #   items  … 差分シートの行の要点と前→後の表（利用者名を含む → 画面に出すだけ・ファイルは docs/reports/agent/ へ）
 #   unsent … ●未送信（保存した写しと比べる）と写しの時刻
 #   jobs   … その週の送信ジョブ / job … ジョブ 1 件の状態
+#   state  … 連携が止まっていないか（ロボットは動かない）
+#   recheck … つながり直した後の読み直し（了承された案と同じか・途中で止まった送信のどこまで送れたか）
+# 連携が確認画面で止まっているときは human_check_needed を出して終了コード 3（試し直さず、人を待つ）
 # ---------------------------------------------------------------------------
 
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
-    import json
 
     from rk.config import load_config
     from rk.session import open_api
@@ -410,45 +514,89 @@ def main(argv: list[str] | None = None) -> int:
     j.add_argument("--sheet")
     k = sub.add_parser("job", help="ジョブ 1 件")
     k.add_argument("--id", required=True)
+    s = sub.add_parser("state", help="連携が止まっていないか（読むだけ）")
+    s.add_argument("--for", dest="work", choices=("read", "import", "send"), default="read", help="これからすること")
+    r = sub.add_parser("recheck", help="つながり直した後の読み直し（カイポケから export・1〜2 分）")
+    r.add_argument("--plan", help="了承された案（plan.json）。中継の中では要らない")
+    r.add_argument("--job", help="途中で止まった送信のジョブ")
+    r.add_argument("--approved", help="誰が・いつ了承したか。中継の中では要らない")
     a = ap.parse_args(argv)
     try:
         sys.stdout.reconfigure(encoding="utf-8")  # Windows の画面でも日本語を崩さない
     except (AttributeError, ValueError):
         pass
 
-    with open_api(load_config()) as api:
-        if a.cmd == "diff":
-            out: Any = {"approved": a.approved, "result": create_diff(api, a.month, a.week_start, a.week_end)}
-        elif a.cmd == "items":
-            items = list_items(api, a.sheet, include=True if a.include_only else None)
-            ws = _date(a.week_start)
-            out = {"summary": summarize_items(items, ws), "table": items_table(items, ws)}
-        elif a.cmd == "unsent":
-            res = unsent_summary(api, a.week_start)
-            out = {"snapshot": snapshot_time_text(res), "sheet_id": res.get("sheet_id"),
-                   "sendable_count": res.get("sendable_count"), "past_count": res.get("past_count"),
-                   "summary": summarize_items(res.get("items") or [], _date(a.week_start)),
-                   "table": items_table(res.get("items") or [], _date(a.week_start))}
-        elif a.cmd == "jobs":
-            out = [{"id": x.get("id"), "status": x.get("status"), "created_at": x.get("created_at"),
-                    "completed_at": x.get("completed_at"), "params": x.get("params"),
-                    "result_summary": x.get("result_summary")} for x in find_apply_jobs(api, a.week_start, a.sheet)]
-        else:
-            x = job_status(api, a.id)
-            st: dict[str, int] = {}
-            for it in x.get("items") or []:
-                st[it.get("status")] = st.get(it.get("status"), 0) + 1
-            out = {"id": x.get("id"), "status": x.get("status"), "items_by_status": st,
-                   "result_summary": x.get("result_summary"), "started_at": x.get("started_at"),
-                   "completed_at": x.get("completed_at")}
+    cfg = load_config()
+    in_relay = getattr(cfg, "mode", None) == "relay"
+    if a.cmd == "recheck" and not in_relay and not (a.plan and a.approved):
+        ap.error("recheck には --plan と --approved が要ります")
+    try:
+        with open_api(cfg) as api:
+            out = _run(a, api, cfg, in_relay)
+    except HumanCheckNeeded as e:
+        return report(cfg, e)
     print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
     return 0
 
 
+def _run(a: Any, api: Api, cfg: Any, in_relay: bool) -> Any:
+    if a.cmd == "diff":
+        if in_relay:  # 会話の中では関所が断る。人に確認を通してもらう前に、できないことを先に返す
+            return {"approved": a.approved, "result": create_diff(api, a.month, a.week_start, a.week_end)}
+        with guarded(api, "read"):
+            out: Any = {"approved": a.approved, "result": create_diff(api, a.month, a.week_start, a.week_end)}
+    elif a.cmd == "state":
+        state = read_state(api)
+        if state["blocked"]:
+            raise HumanCheckNeeded(needed(state, a.work))
+        out = {"connected": True, "reachable": state["reachable"]}
+    elif a.cmd == "recheck":
+        if in_relay:
+            from rk.transport import relay_client
+            out = relay_client(cfg).request("POST", "/rk/kaipoke-recheck", {"job_id": a.job})
+        else:
+            from rk.plan import load_plan
+            with guarded(api, "read"):
+                out = {"approved": a.approved, **recheck_plan(api, load_plan(a.plan), a.job)}
+    elif a.cmd == "items":
+        items = list_items(api, a.sheet, include=True if a.include_only else None)
+        ws = _date(a.week_start)
+        out = {"summary": summarize_items(items, ws), "table": items_table(items, ws)}
+    elif a.cmd == "unsent":
+        res = unsent_summary(api, a.week_start)
+        out = {"snapshot": snapshot_time_text(res), "sheet_id": res.get("sheet_id"),
+               "sendable_count": res.get("sendable_count"), "past_count": res.get("past_count"),
+               "summary": summarize_items(res.get("items") or [], _date(a.week_start)),
+               "table": items_table(res.get("items") or [], _date(a.week_start))}
+    elif a.cmd == "jobs":
+        out = [{"id": x.get("id"), "status": x.get("status"), "created_at": x.get("created_at"),
+                "completed_at": x.get("completed_at"), "params": x.get("params"),
+                "result_summary": x.get("result_summary")} for x in find_apply_jobs(api, a.week_start, a.sheet)]
+    else:
+        state = read_state(api)  # 先に読むと、終わったジョブの決着も付く
+        x = job_status(api, a.id)
+        st: dict[str, int] = {}
+        for it in x.get("items") or []:
+            st[it.get("status")] = st.get(it.get("status"), 0) + 1
+        out = {"id": x.get("id"), "status": x.get("status"), "items_by_status": st,
+               "result_summary": x.get("result_summary"), "started_at": x.get("started_at"),
+               "completed_at": x.get("completed_at")}
+        if is_stopped_by_check(x):
+            rows = split_rows(x)
+            if state["blocked"] or in_relay:
+                info = needed(state, "send", job_id=x.get("id"), **rows)
+                if not state["blocked"]:  # もうつながっている: 中継に知らせて、読み直しへ
+                    info["message"] = ("この送信は、カイポケの確認画面が出て途中で止まりました。いまはつながっています。"
+                                       "recheck --job で読み直してから、残りを人に見せてください。")
+                raise HumanCheckNeeded(info)
+            out["stopped"] = {**rows, "next": "recheck --job で読み直してから、残りを人に見せる"}
+    return out
+
+
 __all__ = [
-    "KaipokeSend", "create_diff", "diff_local_request", "find_apply_jobs", "item_date", "items_table",
-    "is_unassigned", "job_report", "job_status", "list_items", "months_of_week", "now_jst", "reconcile_report",
-    "send_window_problems", "snapshot_time_text", "summarize_items", "unsent_summary",
+    "KaipokeSend", "create_diff", "diff_local_request", "find_apply_jobs", "is_stopped_by_check", "item_date",
+    "item_key", "items_table", "is_unassigned", "job_report", "job_status", "list_items", "months_of_week", "now_jst",
+    "reconcile_report", "settle_rows", "split_rows", "send_window_problems", "snapshot_time_text", "summarize_items", "unsent_summary",
 ]
 
 if __name__ == "__main__":

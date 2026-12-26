@@ -33,6 +33,7 @@ from relay.bus import EventBus
 from relay.config import RelayConfig
 from relay.engines import PROVIDERS as ENGINE_PROVIDERS, EngineAdmin, seat_key
 from relay.execs import BackupTaker, SqlExecutor, rk_config
+from relay.kaipoke_wait import KaipokeWaits
 from relay.normalize import ClaudeNormalizer
 from relay.runner import (AgentSession, ClaudeSession, RunnerSession, claude_argv, claude_env,
                           write_session_files)
@@ -173,6 +174,8 @@ class RelayService:
         self._login_open: set[str] = set()
         #: 前の共有のログインを持ち主の席へ移す確かめが済んだか（runner に届くまで、使われるたびに試す）
         self._legacy_done = False
+        #: カイポケの確認を人に渡して待つ係（カード・つながった知らせ・続ける前の読み直し）
+        self.kaipoke = KaipokeWaits(self)
 
     # ================= 会話（画面から） =================
     def create_session(self, user: User, title: str = "", provider: str | None = None) -> dict:
@@ -750,6 +753,7 @@ class RelayService:
                 self.bus.emit(sid, ev.error("turn_timeout", "時間がかかりすぎたので止めました", retry=True))
             elif not r.busy and not r.waiting_question and t - live.last_active > self.cfg.idle_seconds:
                 await self._close_live(sid)
+        await self.kaipoke.check()
 
     async def shutdown(self) -> None:
         for sid in list(self.live):
@@ -918,6 +922,9 @@ class RelayService:
         if not isinstance(plan, dict):
             raise Refused("案は JSON のオブジェクトです", 400)
         sha = plan_sha256(plan)
+        # カイポケへ行く案は、承認番号を使う前に連携の停止を見る。人が確認を通した後の続きなら、
+        # カイポケを読み直して了承された中身と比べる（違えばここで断る）。承認の検査は下でもう一度する
+        self.kaipoke.before_apply(session, plan, code, sha)
         with self._apply_lock:
             now = self.now()
             ap, prow = approvals.check(self.store, code=code, session=session, kind="apply", sha=sha, now=now)
@@ -949,6 +956,8 @@ class RelayService:
             self._store_run(session, res, kind="apply", approval=ap, plan_row=prow, started=now)
             self.store.set_plan_status(prow["id"], "applied" if res["ok"] else "failed")
             self.bus.emit(sid, self._run_event("apply", res))
+            if res.get("human_check"):  # 承認番号を使った直後に止まった（書いていない）。続きは新しい了承で
+                res["human_check"] = self.kaipoke.open(session, res["human_check"], plan_id=prow["id"])
             self.bus.emit(sid, ev.status("working"))
             return {k: v for k, v in res.items() if k != "run_dir"}
 

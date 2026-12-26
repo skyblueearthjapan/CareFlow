@@ -231,6 +231,13 @@ def _relay_apply(args, plan: dict) -> int:
     print("中継に反映を頼みました（承認番号を確かめ、バックアップを取ってから 1 件ずつ反映します）…", file=sys.stderr)
     res = relay_client(args.cfg).request("POST", "/rk/apply", {"plan": plan, "approval": code})
     print(summary_ja(res))
+    return _apply_exit(args, res)
+
+
+def _apply_exit(args, res: dict) -> int:
+    if res.get("human_check"):
+        from rk.kaipoke_state import HumanCheckNeeded, report
+        return report(args.cfg, HumanCheckNeeded(res["human_check"]))
     return 0 if res.get("ok") else 2
 
 
@@ -261,7 +268,7 @@ def cmd_apply(args) -> int:
                          source={"plan_path": str(Path(args.plan).resolve()), "basis_checked": basis,
                                  "basis_check_skipped": bool(args.no_basis_check)})
     print(summary_ja(res))
-    return 0 if res["ok"] else 2
+    return _apply_exit(args, res)
 
 
 def cmd_verify(args) -> int:
@@ -428,7 +435,10 @@ def main(argv: list[str] | None = None) -> int:
         print("中断しました", file=sys.stderr)
         return 130
     except Exception as e:
+        from rk.kaipoke_state import HumanCheckNeeded, report
         from rk.opsbase import ApiError
+        if isinstance(e, HumanCheckNeeded):
+            return report(args.cfg, e)
         if isinstance(e, ApiError):
             print(f"エラー: API が HTTP {e.status} を返しました", file=sys.stderr)
             _print_json(e.body) if isinstance(e.body, (dict, list)) else print(str(e.body)[:1500], file=sys.stderr)

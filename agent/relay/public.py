@@ -44,6 +44,8 @@ AI は人ごとの席（その人のログイン）で動く: 相談は持ち主
                                                                   context = 画面の文脈 relay/screen_context.py・形が違えば 400）
   POST   /sessions/{id}/answers {question_id, answers{質問: 答え}, device} → {ok}
   POST   /sessions/{id}/stop                                   → {ok}
+  POST   /sessions/{id}/kaipoke-check                          → {connected}（カイポケにつながったかを見に行くきっかけ。
+                                                                  決めるのは中継。結果は SSE の kaipoke.assist.result）
   GET    /sessions/{id}/plans/{version}/html?size=a4|a3        → 案の HTML（保存した案の JSON から開くたびに描く・CSP sandbox）
   POST   /sessions/{id}/plans/{version}/print-url {size}       → {url}（5 分・その人・その版だけの署名つき）
   GET    /agent-relay/print/{id}/{version}?size&u&exp&sig      → 案の HTML（鍵なし・署名で確かめる）
@@ -85,10 +87,10 @@ PRINT_URL_TTL = 300
 _HIDDEN_SESSION_FIELDS = {"cli_session_id"}
 
 
-def _iso_session(s: dict) -> dict:
+def _iso_session(s: dict, waiting: bool = False) -> dict:
     out = {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in s.items()
            if k not in _HIDDEN_SESSION_FIELDS}
-    out["needs_you"] = s.get("status") in ("waiting_answer", "waiting_approval")
+    out["needs_you"] = waiting or s.get("status") in ("waiting_answer", "waiting_approval")
     return out
 
 
@@ -252,7 +254,8 @@ def create_public_app(svc: RelayService, auth: AuthChecker, feature_gate: Featur
 
     @app.get(PREFIX + "/sessions")
     async def list_sessions(user: User = Depends(current_user)) -> Any:
-        return [_iso_session(s) for s in svc.store.list_sessions(user.id)]
+        waiting = svc.kaipoke.waiting_sessions()  # カイポケの確認を待っている相談
+        return [_iso_session(s, s["id"] in waiting) for s in svc.store.list_sessions(user.id)]
 
     @app.patch(PREFIX + "/sessions/{session_id}")
     async def update(session_id: str, payload: dict = Body(...), user: User = Depends(current_user)) -> Any:
@@ -325,6 +328,12 @@ def create_public_app(svc: RelayService, auth: AuthChecker, feature_gate: Featur
     async def stop(session_id: str, user: User = Depends(current_user)) -> Any:
         await svc.stop(session_of(session_id, user))
         return {"ok": True}
+
+    @app.post(PREFIX + "/sessions/{session_id}/kaipoke-check")
+    async def kaipoke_check(session_id: str, user: User = Depends(current_user)) -> Any:
+        """画面からの「見に行って」だけ。つながったかは中継が連携の状態を読んで決める。"""
+        session_of(session_id, user)
+        return {"connected": await svc.kaipoke.check(session_id)}
 
     @app.get(PREFIX + "/sessions/{session_id}/plans/{version}/html")
     async def plan_html(session_id: str, version: int, size: str = "a4",

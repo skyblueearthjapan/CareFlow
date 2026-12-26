@@ -48,6 +48,8 @@ class FakeApi:
 
     def get(self, path, params=None):
         self.calls.append(("GET", path, params))
+        if path == "/integrations/live":
+            return {"reachable": True}  # 停止の欄の無い古い backend = 止まっていない
         if path.startswith("/integrations/smart-inbound-preview/status/"):
             st = self.statuses[0] if len(self.statuses) == 1 else self.statuses.pop(0)
             if isinstance(st, Exception):

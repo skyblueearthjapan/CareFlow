@@ -179,6 +179,23 @@ class RunResult(TypedDict):
     backup: str | None
 
 
+class KaipokeAssistRequest(TypedDict):
+    """カイポケの確認を人に渡すカード（1 回の依頼に 1 枚。同じ card_id は同じカード）。
+
+    中継が連携の停止を確かめたときだけ流す。確認画面の写し・座標・文字・番号は入れない。
+    """
+    type: Literal["kaipoke.assist.request"]
+    card_id: str
+    can_assist: bool  # 画面の［確認を通してつなぐ］が使えるか（旗が切・古い RPA は False）
+    lost: bool        # 保っていたログインが切れて止まっている
+
+
+class KaipokeAssistResult(TypedDict):
+    type: Literal["kaipoke.assist.result"]
+    card_id: str
+    state: Literal["connected", "expired"]
+
+
 class ErrorEvent(TypedDict):
     type: Literal["error"]
     code: str
@@ -196,7 +213,7 @@ class TurnEnd(TypedDict):
 EVENT_TYPES = {
     "status", "message.delta", "message", "user.message", "thinking", "step.start", "step.end", "steps.summary",
     "progress", "question", "question.answered", "plan", "approval.request", "approval.result", "run.progress", "run.result",
-    "error", "turn.end",
+    "kaipoke.assist.request", "kaipoke.assist.result", "error", "turn.end",
 }
 
 
@@ -242,6 +259,7 @@ def validate(ev: dict) -> list[str]:
         "question": ("question_id", "questions"), "plan": ("plan_id", "version", "status"),
         "approval.request": ("kind", "version", "plan_id"),
         "approval.result": ("version", "kind", "decision"),
+        "kaipoke.assist.request": ("card_id", "can_assist", "lost"), "kaipoke.assist.result": ("card_id", "state"),
         "error": ("code", "message", "retry"), "turn.end": ("secs", "ok"),
     }.get(t, ())
     return [f"{t} に {k} がありません" for k in need if k not in ev]

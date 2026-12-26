@@ -20,6 +20,7 @@ from rk import RkError
 from rk.backup import FRESH_MINUTES, backups_log, recent_backup, usable_for
 from rk.config import AGENT_DIR, Config
 from rk.journal import record_apply
+from rk.kaipoke_state import HumanCheckNeeded
 from rk.opsbase import Api, ApiError, Registry, load_all
 from rk.plan import check_plan, op_days
 
@@ -320,6 +321,7 @@ def apply_plan(cfg: Config, plan: dict, api: Api, approved: str | None, backup: 
     applied = 0
     unknown = 0  # 応答が無く、書けたか分からない件数（status 0）
     error = None
+    human_check = None  # カイポケの確認画面で止まったときの決まった形（rk.kaipoke_state）
 
     nu_where = ("この PC からはサーバーの控えを取れないため、戻すのは画面の取り消しになります" if cfg.mode == "web"
                 else f"バックアップから: {backup_rec.get('path')}")
@@ -364,6 +366,8 @@ def apply_plan(cfg: Config, plan: dict, api: Api, approved: str | None, backup: 
             ok = not problems
         except ApiError as e:
             status, ok, response = e.status, False, e.body
+            if isinstance(e, HumanCheckNeeded):  # カイポケへ行く前に断られた = 何も書いていない
+                human_check, problems = e.info, [str(e)]
         except Exception as e:  # つながりが切れた等: 書けたかどうか分からない → status 0
             status, ok, response = 0, False, f"{type(e).__name__}: {e}"
             problems = ["応答を受け取れません（書き込まれたかは rk verify で確かめる）"]
@@ -399,7 +403,8 @@ def apply_plan(cfg: Config, plan: dict, api: Api, approved: str | None, backup: 
     record_apply(cfg, plan, approved, source, run_id, applied, unknown, error, bool(backup_rec.get("path")))
     return {"run_id": run_id, "run_dir": str(run_dir), "total": len(plan["ops"]), "applied": applied,
             "unknown": unknown, "ok": error is None, "error": error, "not_undoable": not_undoable,
-            "backup": backup_rec.get("path"), "mode": cfg.mode}
+            "backup": backup_rec.get("path"), "mode": cfg.mode,
+            **({"human_check": human_check} if human_check else {})}
 
 
 def _add_inverse(impl, op, before, i, label, undo_parts, not_undoable) -> None:

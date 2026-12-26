@@ -236,6 +236,9 @@ class RelayClient:
             return parsed
         if upstream:
             raise ApiError(status, parsed)
+        if isinstance(parsed, dict) and isinstance(parsed.get("human_check"), dict):
+            from rk.kaipoke_state import HumanCheckNeeded
+            raise HumanCheckNeeded(parsed["human_check"])  # 中継が、カイポケの停止を見つけて止めた
         msg = parsed.get("rk_error") or parsed.get("detail") if isinstance(parsed, dict) else None
         raise RkError(str(msg or f"中継が断りました（HTTP {status}）"))
 

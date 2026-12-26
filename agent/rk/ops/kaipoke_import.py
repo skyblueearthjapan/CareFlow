@@ -19,14 +19,16 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import time as _time
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
 from rk import RkError
+from rk.kaipoke_state import HumanCheckNeeded, guarded, report
 from rk.opsbase import Api, Op, register
-from rk.ops.kaipoke import JST, MAX_DIFF_AGE, _date, _dt, now_jst, send_window_problems
+from rk.ops.kaipoke import JST, MAX_DIFF_AGE, _date, _dt, item_key, list_items, now_jst, send_window_problems
 
 PREVIEW_POLL_SECONDS = 3
 #: サーバーは 10 分を超えた running を残骸として failed にする。画面と同じく少し長く待つ。
@@ -203,6 +205,24 @@ class KaipokeImport(Op):
                 "snapshot_ids": [str(s.get("id")) for s in snaps.get("snapshots") or []],
                 "taken_at": self.clock().isoformat()}
 
+    def needs_kaipoke(self, op):
+        return bool(op.get("replace_days"))  # 差分の日だけなら、読んであるシートを使うのでロボットは動かない
+
+    def recheck(self, api, op, job_id=None):
+        """プレビューを取り直し、了承された中身（日・件数・置き換わる訪問・差分の行）と同じかを見る。"""
+        fresh = build_import_op(op["week_start"], run_preview(api, op["week_start"]),
+                                self.clock().isoformat(timespec="seconds"), op.get("label"))
+
+        def view(o: dict) -> tuple:
+            return (sorted(o["protected_days"]), sorted(o["replace_days"]),
+                    {k: (o.get("expected") or {}).get(k) for k in op["expected"]},
+                    sorted((str(x.get("visit_id")), str(x.get("change"))) for x in o["adjusted_replaced"]))
+
+        def rows(o: dict) -> list:
+            return sorted(map(repr, map(item_key, list_items(api, o["sheet_id"])))) if o.get("sheet_id") else []
+
+        return {"op": self.name, "same": view(op) == view(fresh) and rows(op) == rows(fresh), "new_op": fresh}
+
     def execute(self, api, op):
         """取り込む直前にもう一度: 時間・プレビューがまだ有効か・その後に取り込みが走っていないか。"""
         if op.get("replace_days"):
@@ -221,7 +241,10 @@ class KaipokeImport(Op):
                      if j.get("status") == "completed" and _after(j.get("completed_at") or j.get("created_at"), done)]
             if later:
                 raise RkError("取り込みを止めました: プレビューの後に、この週はもう取り込まれています。プレビューを取り直して確かめる")
-        return super().execute(api, op)
+        if not self.needs_kaipoke(op):
+            return super().execute(api, op)
+        with guarded(api, "import"):
+            return super().execute(api, op)
 
     def check_response(self, op, response):
         if not isinstance(response, dict) or response.get("dryRun") is not False:
@@ -340,7 +363,6 @@ class KaipokeImportUndo(Op):
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
-    import json
 
     from rk.config import load_config
     from rk.session import open_api
@@ -362,20 +384,33 @@ def main(argv: list[str] | None = None) -> int:
     if ws is None or ws.weekday() != 0:
         raise SystemExit("--week-start は月曜日（YYYY-MM-DD）")
 
-    with open_api(load_config()) as api:
-        if a.cmd == "preview":
-            res = run_preview(api, a.week_start)
-            out: Any = {"approved": a.approved, "job_id": res["job_id"], "completed_at": res["completed_at"],
-                        "summary": summarize_preview(res["preview"])}
-            if a.op_out:
-                op = build_import_op(a.week_start, res, now_jst().isoformat(timespec="seconds"))
-                with open(a.op_out, "w", encoding="utf-8") as f:
-                    json.dump(op, f, ensure_ascii=False, indent=2)
-                out["op_out"] = a.op_out
-        else:
-            out = list_snapshots(api, a.week_start)
+    cfg = load_config()
+    try:
+        with open_api(cfg) as api:
+            out = _run(a, api, getattr(cfg, "mode", None) == "relay")
+    except HumanCheckNeeded as e:
+        return report(cfg, e)
     print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
     return 0
+
+
+def _run(a: Any, api: Api, in_relay: bool) -> Any:
+    if a.cmd == "preview":
+        if in_relay:  # 会話の中では関所が断る。人に確認を通してもらう前に、できないことを先に返す
+            res = run_preview(api, a.week_start)
+        else:
+            with guarded(api, "import"):
+                res = run_preview(api, a.week_start)
+        out: Any = {"approved": a.approved, "job_id": res["job_id"], "completed_at": res["completed_at"],
+                    "summary": summarize_preview(res["preview"])}
+        if a.op_out:
+            op = build_import_op(a.week_start, res, now_jst().isoformat(timespec="seconds"))
+            with open(a.op_out, "w", encoding="utf-8") as f:
+                json.dump(op, f, ensure_ascii=False, indent=2)
+            out["op_out"] = a.op_out
+    else:
+        out = list_snapshots(api, a.week_start)
+    return out
 
 
 __all__ = ["KaipokeImport", "KaipokeImportUndo", "build_import_op", "list_snapshots", "preview_status",
