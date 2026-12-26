@@ -39,6 +39,8 @@ export interface AgentContextValue {
   decide: (approvalId: string, decision: 'approve' | 'reject') => Promise<void>;
   /** 反映を元に戻す(run.result の run_id) */
   undo: (runId: string) => Promise<void>;
+  /** カイポケにつながったかを中継に見に行ってもらう(返事は会話のイベントで届く) */
+  kaipokeCheck: () => void;
   planHtml: (planId: string, size: PlanSize) => Promise<string>;
   printUrl: (planId: string, size: PlanSize) => Promise<string>;
   /** サーバーの空きが少ない時の一言(管理者向け・ウィジェット自体が管理者だけ)。無ければ null */
@@ -188,8 +190,7 @@ export function AgentProvider({ children, device, relay: relayProp }: Props) {
     return id ? storeRef.current.sessions[id] : undefined;
   };
   /** 画面の案の鍵(plan_id) → 中継の版番号 */
-  const versionOf = (planId: string): number | undefined =>
-    curSession()?.plans[planId]?.version;
+  const versionOf = (planId: string): number | undefined => curSession()?.plans[planId]?.version;
 
   const send = useCallback(
     async (text: string, planRef?: string) => {
@@ -235,6 +236,11 @@ export function AgentProvider({ children, device, relay: relayProp }: Props) {
     },
     [relay, device],
   );
+  const kaipokeCheck = useCallback(() => {
+    const id = cur();
+    // 届かなくても、中継が自分でも見回っている
+    if (id) void relay.kaipokeCheck?.(id).catch(() => undefined);
+  }, [relay]);
   const planHtml = useCallback(
     async (planId: string, size: PlanSize) => {
       const id = cur();
@@ -272,12 +278,31 @@ export function AgentProvider({ children, device, relay: relayProp }: Props) {
       answer,
       decide,
       undo,
+      kaipokeCheck,
       planHtml,
       printUrl,
       diskWarning,
       engines: relay.engines ?? null,
     }),
-    [store, device, current, waitingCount, select, newSession, rename, send, stop, answer, decide, undo, planHtml, printUrl, diskWarning, relay],
+    [
+      store,
+      device,
+      current,
+      waitingCount,
+      select,
+      newSession,
+      rename,
+      send,
+      stop,
+      answer,
+      decide,
+      undo,
+      kaipokeCheck,
+      planHtml,
+      printUrl,
+      diskWarning,
+      relay,
+    ],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

@@ -1,0 +1,201 @@
+/**
+ * カイポケの確認を人に渡すカード: 会話のイベント → 画面。
+ * つながったかは中継が決めるので、画面は見に行ってもらうだけ(自分で済みにしない)。
+ */
+import * as React from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+
+const m = vi.hoisted(() => ({
+  role: 'admin',
+  fetcher: vi.fn(),
+  check: vi.fn(),
+  live: {} as Record<string, unknown>,
+  cached: null as Record<string, unknown> | null,
+}));
+vi.mock('next-auth/react', () => ({
+  useSession: () => ({
+    data: { user: { role: m.role }, accessToken: 'tok', refreshToken: 'ref' },
+    status: 'authenticated',
+  }),
+}));
+vi.mock('@/lib/api/fetcher', () => ({ fetcher: m.fetcher, refreshAccessToken: vi.fn() }));
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('../AgentProvider', () => ({
+  useAgent: () => ({ answer: vi.fn(), decide: vi.fn(), undo: vi.fn(), kaipokeCheck: m.check }),
+  useAgentMaybe: () => null,
+}));
+
+import { Conversation } from '../Conversation';
+import { agentReducer, initialStore } from '../reducer';
+import { HttpRelay } from '../relay';
+import type { AgentEvent, SessionView } from '../types';
+
+const REQUEST = {
+  type: 'kaipoke.assist.request',
+  card_id: 'kw_1',
+  can_assist: true,
+  lost: false,
+} as const;
+const connected = { type: 'kaipoke.assist.result', card_id: 'kw_1', state: 'connected' } as const;
+const IDLE = { type: 'status', state: 'idle' } as const;
+
+function sessionOf(...evs: Array<Record<string, unknown>>): SessionView {
+  const s0 = agentReducer(initialStore, {
+    type: 'sessions',
+    list: [{ id: 's1', title: 't', last_active_at: '2026-12-26T00:00:00Z' }],
+  });
+  return evs.reduce(
+    (s, e, i) =>
+      agentReducer(s, {
+        type: 'event',
+        sessionId: 's1',
+        ev: { seq: i + 1, ...e } as unknown as AgentEvent,
+      }),
+    s0,
+  ).sessions['s1']!;
+}
+
+const page = (client: QueryClient, onEsc: () => void, ...evs: Array<Record<string, unknown>>) => (
+  <QueryClientProvider client={client}>
+    <div onKeyDown={(e) => e.key === 'Escape' && onEsc()}>
+      <Conversation session={sessionOf(...evs)} onOpenPlan={() => {}} />
+    </div>
+  </QueryClientProvider>
+);
+function show(...evs: Array<Record<string, unknown>>) {
+  const client = new QueryClient();
+  if (m.cached) client.setQueryData(['integrations', 'live'], m.cached);
+  const onEsc = vi.fn();
+  const r = render(page(client, onEsc, ...evs));
+  return { client, onEsc, next: (...more: typeof evs) => r.rerender(page(client, onEsc, ...more)) };
+}
+
+const stopped = {
+  reachable: true,
+  humanCheck: { blocked: true },
+  humanAssist: { enabled: true, active: false },
+};
+const OFF = '連携は止まっています。急ぐ予定は、保存した CSV から取り込めます。';
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  m.role = 'admin';
+  m.live = stopped;
+  m.cached = null;
+  m.fetcher.mockImplementation(async (path: string) => {
+    if (path.startsWith('/api/v1/integrations/live')) return m.live;
+    if (path.endsWith('/assist')) return { assistId: 'a-1', state: 'starting' };
+    return { state: 'starting' };
+  });
+});
+
+describe('会話の状態', () => {
+  it('カードは 1 枚だけ。同じカードがまた来たら下へ出し直す', () => {
+    const s = sessionOf(REQUEST, { type: 'user.message', text: 'まだですか' }, REQUEST);
+    expect(s.items.map((i) => i.kind)).toEqual(['user', 'kaipoke']);
+  });
+
+  it('待っている間は「決めてほしいもの」に入り、済んだら外れる', () => {
+    expect(sessionOf(REQUEST, IDLE).needs_you).toBe(true);
+    expect(sessionOf(REQUEST, IDLE, connected).needs_you).toBe(false);
+  });
+});
+
+describe('カイポケの確認のカード', () => {
+  it('ボタンを押すと、連携のページと同じ窓が開く。窓の Esc は小窓まで届かない', async () => {
+    const { onEsc } = show(REQUEST);
+    expect(screen.getByText('カイポケにつなぐには、確認が要ります')).toBeInTheDocument();
+    expect(screen.getByText('カイポケの確認は、パソコンで行ってください。')).toHaveClass(
+      'sm:[@media(any-pointer:fine)]:hidden',
+    );
+    fireEvent.click(screen.getByRole('button', { name: '確認を通してつなぐ' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(screen.getByText('この確認は、必ずご自身で操作してください。')).toBeInTheDocument();
+    expect(screen.getByTestId('rk-kaipoke')).toHaveAttribute('data-assisting', 'true');
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(onEsc).not.toHaveBeenCalled();
+    expect(m.check).not.toHaveBeenCalled();
+  });
+
+  it('確認の途中で「つながった」が先に届いても、窓を消さない(やめたことにしない)', async () => {
+    const { next } = show(REQUEST);
+    fireEvent.click(screen.getByRole('button', { name: '確認を通してつなぐ' }));
+    await screen.findByRole('dialog');
+    next(REQUEST, connected);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(m.fetcher.mock.calls.some(([p]) => String(p).endsWith('/cancel'))).toBe(false);
+  });
+
+  it('つながって見えたら中継に見に行ってもらう。済みにするのは中継の返事だけ', async () => {
+    m.live = { reachable: true, humanCheck: { blocked: false }, humanAssist: { enabled: true } };
+    show(REQUEST);
+    await waitFor(() => expect(m.check).toHaveBeenCalled());
+    expect(screen.getByRole('status')).toHaveTextContent('つながったかを確かめています');
+    expect(screen.queryByText('カイポケにつながりました')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('ほかの人が確認中・連携が読めないときは、見に行かない', async () => {
+    m.live = {
+      reachable: true,
+      humanCheck: { blocked: false },
+      humanAssist: { enabled: true, active: true },
+    };
+    show(REQUEST);
+    expect(await screen.findByText(/ほかの人が確認中です/)).toBeInTheDocument();
+    expect(m.check).not.toHaveBeenCalled();
+  });
+
+  it('旗が切のときはボタンを出さない', () => {
+    show({ ...REQUEST, can_assist: false });
+    expect(screen.getByText(OFF)).toBeInTheDocument();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('出した後に旗が切になったら、ボタンを引っ込める', async () => {
+    m.live = { reachable: true, humanCheck: { blocked: true } };
+    show(REQUEST);
+    expect(await screen.findByText(OFF)).toBeInTheDocument();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('カードが出る前に読んだ古い状態では決めない', () => {
+    m.cached = { ...stopped, humanCheck: { blocked: false } };
+    show({ ...REQUEST, can_assist: false });
+    expect(screen.getByText(OFF)).toBeInTheDocument();
+    expect(m.check).not.toHaveBeenCalled();
+  });
+
+  it('管理者でない人にはボタンを出さない', () => {
+    m.role = 'staff';
+    show(REQUEST);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('済んだカードは、開き直してもボタンを出さず、連携の状態も読まない', () => {
+    show(REQUEST, connected);
+    expect(screen.getByText('カイポケにつながりました')).toBeInTheDocument();
+    expect(screen.queryByText(/確認が要ります/)).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(m.fetcher).not.toHaveBeenCalled();
+  });
+
+  it('待つのをやめたカード', () => {
+    show(REQUEST, { ...connected, state: 'expired' });
+    expect(screen.getByText(/待つのをやめました/)).toBeInTheDocument();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+});
+
+it('中継への頼み方: 会話の番号だけを送る', async () => {
+  const f = vi.fn(async () => new Response('{"connected":false}'));
+  vi.stubGlobal('fetch', f);
+  await new HttpRelay(() => 't').kaipokeCheck('s1');
+  expect(f).toHaveBeenCalledWith(
+    '/agent-relay/sessions/s1/kaipoke-check',
+    expect.objectContaining({ method: 'POST', body: '{}' }),
+  );
+  vi.unstubAllGlobals();
+});

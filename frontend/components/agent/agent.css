@@ -127,6 +127,10 @@
   box-shadow: var(--rk-shadow);
   overflow: hidden;
 }
+/* カイポケの確認の窓(z-50)が開いている間は、小窓を窓の下に回す(写しに重ならないように) */
+.rk-agent:has([data-assisting='true']) {
+  z-index: 40;
+}
 .rk-agent[data-size='tall'] {
   width: 460px;
   height: calc(100vh - 32px);

@@ -38,15 +38,27 @@ export interface AgentRelay {
   send(id: string, text: string, opts?: SendOptions): Promise<void>;
   stop(id: string): Promise<void>;
   /** answers = {質問の文: 答え}(複数選ぶ時は「, 」でつなぐ) */
-  answer(id: string, questionId: string, answers: Record<string, string>, device?: Device): Promise<void>;
+  answer(
+    id: string,
+    questionId: string,
+    answers: Record<string, string>,
+    device?: Device,
+  ): Promise<void>;
   /** 案の版で反映する／やめる */
-  decide(id: string, version: number, decision: 'approve' | 'reject', device: Device): Promise<void>;
+  decide(
+    id: string,
+    version: number,
+    decision: 'approve' | 'reject',
+    device: Device,
+  ): Promise<void>;
   /** 反映を元に戻す(承認) */
   undo(id: string, runId: string, device: Device): Promise<void>;
   planHtml(id: string, version: number, size: PlanSize): Promise<string>;
   printUrl(id: string, version: number, size: PlanSize): Promise<string>;
   /** 閉じる(または signal が中断される)まで続く。切れたら reject/resolve のどちらでもよい。 */
   stream(id: string, after: number, h: StreamHandlers): Promise<void>;
+  /** カイポケにつながったかを中継に見に行ってもらう(決めるのは中継)。無い実装は何もしない */
+  kaipokeCheck?(id: string): Promise<void>;
   /** 既定の AI・サーバーの空き(無い実装は出さない) */
   engine?(): Promise<EngineInfo>;
   /** AI のつなぎ先の設定(⚙ 設定・管理者だけ)。無い実装は出さない */
@@ -60,7 +72,9 @@ export const DEFAULT_RELAY_BASE = '/agent-relay';
  * staging だけ NEXT_PUBLIC_AGENT_RELAY_BASE=http://127.0.0.1:18211/agent-relay(SSH の転送)で別オリジンにする
  * (中継は AGENT_PUBLIC_ORIGIN の Origin だけ CORS を通す)。
  */
-export function relayBaseFromEnv(v: string | undefined = process.env.NEXT_PUBLIC_AGENT_RELAY_BASE): string {
+export function relayBaseFromEnv(
+  v: string | undefined = process.env.NEXT_PUBLIC_AGENT_RELAY_BASE,
+): string {
   const t = (v ?? '').trim().replace(/\/+$/, '');
   return t || DEFAULT_RELAY_BASE;
 }
@@ -91,8 +105,7 @@ export function toSummary(s: RelaySession): SessionSummary {
     id: s.id,
     title: s.title || '新しい相談',
     last_active_at: s.last_active_at ?? s.created_at ?? new Date().toISOString(),
-    needs_you:
-      s.needs_you ?? (s.status === 'waiting_answer' || s.status === 'waiting_approval'),
+    needs_you: s.needs_you ?? (s.status === 'waiting_answer' || s.status === 'waiting_approval'),
     pinned: !!s.pinned,
   };
 }
@@ -149,9 +162,7 @@ export class HttpRelay implements AgentRelay {
   }
 
   private async json<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const headers = this.headers(
-      init.body ? { 'Content-Type': 'application/json' } : undefined,
-    );
+    const headers = this.headers(init.body ? { 'Content-Type': 'application/json' } : undefined);
     const res = await fetch(`${this.base}${path}`, { ...init, headers, cache: 'no-store' });
     if (!res.ok) throw await errorOf(res);
     const text = await res.text();
@@ -197,6 +208,9 @@ export class HttpRelay implements AgentRelay {
   async undo(id: string, runId: string, device: Device) {
     await this.post(`/sessions/${enc(id)}/runs/${enc(runId)}/undo/approve`, { device });
   }
+  async kaipokeCheck(id: string) {
+    await this.post(`/sessions/${enc(id)}/kaipoke-check`, {});
+  }
   async planHtml(id: string, version: number, size: PlanSize) {
     const res = await fetch(`${this.base}/sessions/${enc(id)}/plans/${version}/html?size=${size}`, {
       headers: this.headers(),
@@ -206,12 +220,12 @@ export class HttpRelay implements AgentRelay {
     return res.text();
   }
   async printUrl(id: string, version: number, size: PlanSize) {
-    const r = await this.post<{ url: string }>(
-      `/sessions/${enc(id)}/plans/${version}/print-url`,
-      { size },
-    );
+    const r = await this.post<{ url: string }>(`/sessions/${enc(id)}/plans/${version}/print-url`, {
+      size,
+    });
     // 中継が返すのは /agent-relay/print/... の道。中継が別オリジン(staging)なら、そのオリジンを付ける
-    if (/^https?:\/\//.test(this.base) && r.url.startsWith('/')) return new URL(r.url, this.base).toString();
+    if (/^https?:\/\//.test(this.base) && r.url.startsWith('/'))
+      return new URL(r.url, this.base).toString();
     return r.url;
   }
 

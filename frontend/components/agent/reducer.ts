@@ -104,7 +104,8 @@ export function runLine(
   total: number,
   error?: string | null,
 ): string {
-  if (ok) return kind === 'undo' ? `元に戻しました（${applied} 件）` : `${applied} 件を反映しました`;
+  if (ok)
+    return kind === 'undo' ? `元に戻しました（${applied} 件）` : `${applied} 件を反映しました`;
   const head =
     applied > 0
       ? `${applied} 件目までは反映済み・そこで止まりました`
@@ -122,7 +123,10 @@ function applyEvent(s: SessionView, ev: AgentEvent): SessionView {
         state: ev.state,
         pose: ev.pose ?? s.pose,
         line: ev.line ?? s.line,
-        needs_you: ev.state === 'waiting_answer' || ev.state === 'waiting_approval',
+        needs_you:
+          ev.state === 'waiting_answer' ||
+          ev.state === 'waiting_approval' ||
+          s.items.some((i) => i.kind === 'kaipoke' && i.state === 'open'),
       };
     case 'user.message': {
       const ref =
@@ -156,7 +160,12 @@ function applyEvent(s: SessionView, ev: AgentEvent): SessionView {
       }
       return {
         ...s,
-        items: pushItem(s.items, { kind: 'bot', id: `b${ev.seq}`, text: ev.text, streaming: false }),
+        items: pushItem(s.items, {
+          kind: 'bot',
+          id: `b${ev.seq}`,
+          text: ev.text,
+          streaming: false,
+        }),
       };
     }
     case 'thinking':
@@ -358,6 +367,31 @@ function applyEvent(s: SessionView, ev: AgentEvent): SessionView {
       if (ev.level === 'warn') return { ...s, items: pushItem(s.items, item) };
       return { ...s, state: 'error', pose: 'waiting', items: pushItem(s.items, item) };
     }
+    case 'kaipoke.assist.request':
+      // 同じカードがまた来たら(待っている間の新しい依頼・つながった後にまた止まった)、下へ出し直す
+      return {
+        ...s,
+        needs_you: true,
+        items: pushItem(
+          s.items.filter((i) => i.kind !== 'kaipoke' || i.cardId !== ev.card_id),
+          {
+            kind: 'kaipoke',
+            id: `k${ev.card_id}`,
+            cardId: ev.card_id,
+            canAssist: ev.can_assist === true,
+            lost: ev.lost === true,
+            state: 'open',
+          },
+        ),
+      };
+    case 'kaipoke.assist.result':
+      return {
+        ...s,
+        needs_you: s.state === 'waiting_answer' || s.state === 'waiting_approval',
+        items: s.items.map((i) =>
+          i.kind === 'kaipoke' && i.cardId === ev.card_id ? { ...i, state: ev.state } : i,
+        ),
+      };
     case 'turn.end':
       return {
         ...s,

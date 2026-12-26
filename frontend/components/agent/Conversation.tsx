@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react';
 
 import { useAgent } from './AgentProvider';
 import { EngineSettingsButton } from './EngineSettings';
+import { KaipokeCard } from './KaipokeCard';
 import { ApprovalCard, PlanCard, QuestionCard, RunCard, WorkGroup, poseSrc } from './parts';
 import type { SessionView } from './types';
 
@@ -18,7 +19,7 @@ export function Conversation({
   session: SessionView;
   onOpenPlan: (planId: string) => void;
 }) {
-  const { answer, decide, undo } = useAgent();
+  const { answer, decide, undo, kaipokeCheck } = useAgent();
   const end = useRef<HTMLDivElement>(null);
   const conv = useRef<HTMLDivElement>(null);
   // 下に追従する: いちばん下を見ている間は、返事が伸びても・作業の行が増えても下へ付いていく。
@@ -96,6 +97,8 @@ export function Conversation({
             );
           case 'run':
             return <RunCard key={it.id} item={it} onUndo={(r) => void undo(r)} />;
+          case 'kaipoke':
+            return <KaipokeCard key={it.id} item={it} onCheck={kaipokeCheck} />;
           case 'error': {
             // signin = 持ち主がその AI にサインインしていない(人ごとの席)。login = サインインが切れた。⚙ を開くボタンを添える
             const signin = it.code === 'signin' || it.code === 'login';

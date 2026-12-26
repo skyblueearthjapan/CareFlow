@@ -162,6 +162,14 @@ export type AgentEvent =
       /** code=signin のとき、サインインが要る AI */
       provider?: string;
     })
+  /** カイポケの確認を人に渡す・その結果(写しや操作の中身は入らない) */
+  | (Base & {
+      type: 'kaipoke.assist.request';
+      card_id: string;
+      can_assist: boolean;
+      lost: boolean;
+    })
+  | (Base & { type: 'kaipoke.assist.result'; card_id: string; state: 'connected' | 'expired' })
   | (Base & { type: 'turn.end'; secs?: number; ok?: boolean; reason?: string });
 
 export interface StepItem {
@@ -210,6 +218,16 @@ export type TimelineItem =
       line: string;
       undoable?: boolean;
       finished: boolean;
+    }
+  | {
+      kind: 'kaipoke';
+      id: string;
+      cardId: string;
+      /** 画面から確認を通せるか(旗が切・古い連携では通せない) */
+      canAssist: boolean;
+      /** 人が通したログインが切れて止まった */
+      lost: boolean;
+      state: 'open' | 'connected' | 'expired';
     }
   | {
       kind: 'error';
