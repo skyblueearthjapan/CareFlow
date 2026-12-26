@@ -232,3 +232,14 @@ def test_allowed_sql_kept(ok, body):
 def test_meta_commands_and_unquoted_vars_rejected(bad):
     with pytest.raises(RkError):
         sqlrun.wrap_sql(bad)
+
+
+@pytest.mark.parametrize("path", [
+    "/integrations/human-check/assist/start",
+    "/api/v1/integrations/human-check/assist/a1/frame",
+    "integrations/%68uman-check/assist/a1/input",
+    "/integrations/human-check/clear",
+])
+def test_kaipoke_human_check_is_for_people_only(path):
+    with pytest.raises(RkError, match="自分で通します"):
+        normalize_path(path)

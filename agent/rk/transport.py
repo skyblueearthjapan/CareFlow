@@ -171,6 +171,9 @@ def normalize_path(path: str) -> str:
         path = "/" + path
     if "://" in path or ".." in path.split("?")[0].split("/") or path.startswith("//"):
         raise RkError(f"パスが正しくありません: {path}")
+    # 確認画面を通す・停止を解くのは人だけ（設計 kaipoke-human-check-design-2026-12-26 案 B）。どのつなぎ方でも断る
+    if "human-check" in urllib.parse.unquote(path).lower():
+        raise RkError("カイポケの確認画面は、管理者がらく助の画面で自分で通します（rk からは見ることも操作もできません）")
     return path
 
 
