@@ -9,7 +9,8 @@ CLI（Claude・Codex とも同じ ``_send_cli``）へ「続きを」と伝える
 - 待っていることは agent.settings に残す（中継を起こし直しても続く・migration なし）。
 - 読む了承（rk.ops.kaipoke_read の案）は ``run_read`` だけが使う。書く道には入らず、了承された 1 回の読み取りだけを通す。
 - 読み直しに新しい了承が要らないのは、有効な承認があるときと、止まった後の同じ依頼・同じ案の 1 回だけ（``_same_request``）。
-- 待っている間に人が何か書いたら・［続けない］を押したら、覚えていた番号はその場で使えなくする（``supersede``・``cancel``）。
+- 待っている間・つながった後に人が何か書いたら、［続けない］や「やめる」を選んだら、その会話のカイポケ行きの
+  番号を全部その場で使えなくする（``supersede``・``cancel``。待ちの記録が知らない番号も）。書く直前にも見る（``before_write``）。
 - 動かしてよいかの判断は ``_gate`` の 1 か所（連携に届く・止まっていない・人が確認している最中でない）。
 - 読み直しは、動かす前に使い切る（``spent``・``done``）。確認画面で止まったときだけ戻す（``open``）。
 - 中継が自分で流した送信だけは、AI が話し終えた後も見回りで見て、止まっていればカードを出す（``_watch_jobs``）。
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import secrets
 import threading
 from datetime import datetime, timedelta
@@ -52,6 +54,8 @@ HEAD = "【らく助の画面から】"
 #: 止まったときに引き継ぐこと。待つのをやめる・新しい依頼が来た・使い切ったときは、まとめて忘れる
 CARRY = ("plan_id", "approval", "sha", "job_id", "read", "progress")
 FORGET = dict.fromkeys(CARRY)
+#: 質問カードの答えのうち「やめる」にあたるもの（広めに見る。外れても、もう一度了承を取るだけ）
+_STOP_ANSWER = re.compile(r"やめ|止め|中止|キャンセル|しない|(?:送ら|取り込ま|読ま|続け|進め)ない")
 NEW_PLAN_JA = "前の了承は使えません。続けるときは、カイポケを読む案から出し直して、もう一度了承を取ってください"
 
 
@@ -90,7 +94,8 @@ class KaipokeWaits:
     # approval＋sha（まだ使っていない書く承認）・plan_id（了承された案）・job_id（途中で止まった送信）・done（読み直した送信）・
     # read（止まった読む了承。もう 1 回だけ新しい了承なしで読める番号）・read_done（その 1 回を使った番号）・
     # spent（読み直しを使い切った書く承認）・progress（[済んだ件数, 全部の件数]）・
-    # superseded（新しい依頼が来て、前の番号を使えなくした）・resume（質問の答えを待ってから続きを伝える）
+    # superseded（新しい依頼が来て、前の番号を使えなくした）・resume（質問の答えを待ってから続きを伝える）・
+    # stopped（人が止めた時点の、最後の了承の番号順。それまでの了承では、もう始めない）
     def _get(self, session_id: str) -> dict:
         v = self.svc.store.get_setting(PREFIX + session_id)
         return dict(v) if isinstance(v, dict) else {}
@@ -136,7 +141,8 @@ class KaipokeWaits:
         """カードを出して待つ。同じ依頼では 2 枚目を出さない（つながった後にまた止まったら、同じカードを開き直す）。
 
         渡された番号と送信は、まだ続けられるものとして戻す（使い切った印を外す）。了承を求めた後に新しい依頼が
-        来ていたら、番号は戻さずに使えなくする。
+        来ていたら、番号は戻さずに使えなくする。別の案の番号を覚えていたら、上書きする前に使えなくする。
+        途中で止まった送信がまだ残っているときは、そちらを確かめるのが先（後の案の番号は使えなくする）。
         """
         sid = session["id"]
         superseded = bool(plan_id and (approval or read)) and not self._same_request(sid, plan_id)
@@ -145,16 +151,23 @@ class KaipokeWaits:
             plan_id = approval = sha = read = None
         with self._lock:
             old = self._get(sid)
+            lost = old.get("plan_id") if old.get("approval") or old.get("read") else None
+            if plan_id and lost and str(lost) != str(plan_id):
+                self._void(session, lost)
             seq = self.svc.store.last_event_seq(sid, "user.message")
             same_request = bool(old.get("card_id")) and old.get("request_seq") == seq
             showing = same_request and old.get("state") == "open"
             # 待っている間と、同じ依頼でまた止まったときは、分かったこと（使っていない承認・止まった送信）を引き継ぐ
             keep = old if old.get("state") == "open" or same_request else {}
+            if approval and plan_id and keep.get("job_id") and str(keep.get("plan_id")) != str(plan_id):
+                self._void(session, plan_id)
+                plan_id = approval = sha = None
             rec = {
                 "card_id": keep.get("card_id") or "kw_" + secrets.token_hex(6),
                 "state": "open", "request_seq": seq, "opened_at": self.svc.now().isoformat(),
                 "done": [j for j in old.get("done") or [] if j != job_id], "read_done": old.get("read_done") or [],
                 "spent": [c for c in old.get("spent") or [] if c != approval], "superseded": superseded,
+                "stopped": old.get("stopped"),
                 # 案が分かっていれば、その案のことだけを覚える（前の案の承認やジョブを混ぜない）
                 **({"plan_id": plan_id, "approval": approval, "sha": sha, "job_id": job_id, "read": read,
                     "progress": progress} if plan_id else FORGET if superseded else {k: keep.get(k) for k in CARRY}),
@@ -179,7 +192,10 @@ class KaipokeWaits:
         if plan_id:  # もうつながっている: カードは出さず、読み直しだけできるようにする
             sid = session["id"]
             with self._lock:
-                self._put(sid, {**self._get(sid), **FORGET, "state": "connected", "plan_id": plan_id, "job_id": job_id})
+                rec = self._get(sid)
+                self._put(sid, {**rec, **FORGET, "state": "connected", "plan_id": plan_id, "job_id": job_id})
+            if (rec.get("approval") or rec.get("read")) and str(rec.get("plan_id")) != plan_id:
+                self._void(session, rec["plan_id"])
         return {"card": False}
 
     def _plan_of_job(self, session: dict, job_id: str) -> str | None:
@@ -207,20 +223,36 @@ class KaipokeWaits:
             self.svc.store.set_plan_status(plan_id, "stale")
             self.svc.bus.emit(sid, self.svc._plan_event(session, self.svc.store.get_plan_by_id(plan_id)))
 
+    def _void_all(self, session: dict) -> None:
+        """この会話の、カイポケへ行く案（読む・取り込む・送る）の番号を全部使えなくする。待ちの記録は見ない。"""
+        for p in self.svc.store.list_plans(session["id"]):
+            if plan_purpose(p["plan_json"]):
+                self._void(session, p["id"])
+
     def supersede(self, session: dict) -> None:
-        """人が新しく何か伝えた。覚えていた番号（書く・読む）を、その場で使えなくする。"""
+        """人が新しく何か伝えた。カードを出した後（待っている間も、つながった後も）なら、前の番号を全部使えなくする。"""
         sid = session["id"]
         with self._lock:
             rec = self._get(sid)
-            if not (rec.get("approval") or rec.get("read")):
+            if rec.get("state") not in ("open", "connected"):
                 return
-            self._put(sid, {**rec, **FORGET, "superseded": True})
-        self._void(session, rec["plan_id"])
+            job = {k: rec.get(k) for k in ("plan_id", "job_id")} if rec.get("job_id") else {}
+            self._put(sid, {**rec, **FORGET, **job, "superseded": True, "stopped": self._last_approval(sid)})
+        self._void_all(session)
+
+    def answered(self, session: dict, answers: Any) -> None:
+        """質問カードのボタンで「やめる」を選んだときも、前の番号を使えなくする。"""
+        texts = answers.values() if isinstance(answers, dict) else [answers]
+        if any(_STOP_ANSWER.search(str(a)) for a in texts):
+            self.supersede(session)
 
     async def cancel(self, session: dict, user: Any, card_id: str) -> None:
         """［続けない］。待つのをやめ、番号も使えなくする。つながっても続きは始めない。"""
         if not self._take(session["id"], card_id, "cancelled"):
-            raise Refused("この確認は、もう待っていません", 409)
+            rec = self._get(session["id"])
+            if rec.get("state") != "connected" or rec.get("card_id") != card_id:
+                raise Refused("この確認は、もう待っていません", 409)
+            self.supersede(session)  # 押すのと同時につながった。続きは始めさせない
         try:
             await self.svc._send_cli(session, f"{HEAD}{user.username or '管理者'}さんが、カイポケの続きをやめると決めました。"
                                               "送信も取り込みも読み取りも始めないでください。前の了承は使えません。")
@@ -239,9 +271,11 @@ class KaipokeWaits:
                 return False
             gone = {} if state == "connected" else {
                 **FORGET, "done": [*(rec.get("done") or []), *([rec["job_id"]] if rec.get("job_id") else [])][-20:]}
+            if state == "cancelled":
+                gone["stopped"] = self._last_approval(session_id)
             self._put(session_id, {**rec, **gone, "state": state})
-        if state != "connected" and (rec.get("approval") or rec.get("read")):
-            self._void({"id": session_id}, rec["plan_id"])
+        if state != "connected":
+            self._void_all({"id": session_id})
         self.svc.bus.emit(session_id, {"type": "kaipoke.assist.result", "card_id": card_id, "state": state})
         return True
 
@@ -252,6 +286,17 @@ class KaipokeWaits:
         rows = await asyncio.to_thread(self._records)
         if session_id is not None:
             rows = {k: v for k, v in rows.items() if k == session_id}
+        for sid, rec in list(rows.items()):  # 時間切れを先に見る（中継が長く止まった後に、急に続きを始めない）
+            if self.svc.now() - datetime.fromisoformat(rec["opened_at"]) <= WAIT_MAX:
+                continue
+            del rows[sid]
+            if rec.get("state") == "open":
+                self._take(sid, rec["card_id"], "expired")
+            else:  # つながったまま、質問への答えを待っていた
+                with self._lock:
+                    self._put(sid, {**self._get(sid), **FORGET, "state": "expired", "resume": False})
+                self._void_all({"id": sid})
+                self._notice(sid, "時間がたったので、カイポケの続きは始めていません。続けるときは、もう一度お願いしてください")
         if not rows:
             return False
         try:
@@ -260,18 +305,15 @@ class KaipokeWaits:
             return False
         connected = is_connected(state)
         for sid, rec in rows.items():
-            late = self.svc.now() - datetime.fromisoformat(rec["opened_at"]) > WAIT_MAX
+            if not connected:
+                continue
             if rec.get("resume"):  # つながったが、先に質問への答えを待っていた
-                if late or (connected and not self._asking(sid)):
+                if not self._asking(sid):
                     with self._lock:
                         self._put(sid, {**self._get(sid), "resume": False})
-                    if not late:
-                        await self._resume(sid)
-            elif connected:
-                if self._take(sid, rec["card_id"], "connected"):
                     await self._resume(sid)
-            elif late:
-                self._take(sid, rec["card_id"], "expired")
+            elif self._take(sid, rec["card_id"], "connected"):
+                await self._resume(sid)
         return connected
 
     def _asking(self, sid: str) -> bool:
@@ -340,12 +382,12 @@ class KaipokeWaits:
         read_job = (f"python -m rk.ops.kaipoke_read diff --week-start <月曜> --job {job} --out <案> で読む案を作り、"
                     "rk plan submit で了承を取ってから、送れた分・送れていない分・人が確かめる分を分けて伝えてください。")
         if rec.get("superseded") or rec.get("request_seq") != self.svc.store.last_event_seq(sid, "user.message"):
-            return (f"{HEAD}カイポケにつながりました。待っている間に新しい依頼が来ています。新しい依頼に従ってください"
+            return (f"{HEAD}カイポケにつながりました。待っている間に新しい依頼か答えが来ています。それに従ってください"
                     f"（「やめる」「送らない」なら、始めずにそう答える）。{NEW_PLAN_JA}。"
                     + (f"\n{stopped_ja}確かめるときは、{read_job}" if job else ""))
         head = f"{HEAD}カイポケにつながりました。前の依頼の続きを始めてください。\n"
         if job and not self._same_request(sid, rec.get("plan_id")):
-            return head + stopped_ja + read_job
+            return head + stopped_ja + read_job + f"{NEW_PLAN_JA}。"
         if job:
             return head + (
                 "途中で止まった送信があります。前のシートは送り直さないでください。"
@@ -391,11 +433,17 @@ class KaipokeWaits:
         if kaipoke_ops(plan):
             self._gate(purpose or "read", lambda info: HumanCheckNeeded(self.open(session, info)))
 
+    def _last_approval(self, sid: str) -> int:
+        return self.svc.store.last_event_seq(sid, "approval.result")
+
     def _same_request(self, sid: str, plan_id: str | None) -> bool:
-        """その案が今も最新で、了承を求めた後に新しい依頼（人の文）が来ていないか。"""
+        """その案が今も最新で、了承した後に新しい依頼（人の文）が来ておらず、人が止めてもいないか。"""
         latest = self.svc.store.latest_plan(sid)
-        last = self.svc.store.last_event_seq
-        return bool(latest) and str(latest["id"]) == str(plan_id) and last(sid, "user.message") < last(sid, "approval.request")
+        if latest is None or str(latest["id"]) != str(plan_id):
+            return False
+        since = max(self.svc.store.last_event_seq(sid, "user.message"), self._get(sid).get("stopped") or 0)
+        return any(e["type"] == "approval.result" and e.get("kind") == "apply" and e.get("decision") == "approve"
+                   and e.get("version") == latest["version"] for e in self.svc.store.list_events(sid, after=since))
 
     # ---------- 読むだけの案 ----------
     def _read_again(self, session: dict, code: str, sha: str) -> dict | None:
@@ -436,8 +484,7 @@ class KaipokeWaits:
             # 覚えていた続きは、ここで使い切る。もう 1 回の分は、読んでいる途中で止まったときだけ残す
             done = [*(rec.get("read_done") or []), *([code] if again else [])][-20:]
             self._put(sid, {**rec, **FORGET, "read_done": done})
-        if rec.get("state") == "open":
-            self._take(sid, rec["card_id"], "connected")
+        self._close_card(sid, rec)
         self.svc.store.set_plan_status(prow["id"], "applying")
 
         def stopped(info: dict) -> HumanCheckNeeded:
@@ -491,8 +538,7 @@ class KaipokeWaits:
             if now.get("approval") != code:
                 raise Refused(f"この番号での読み直しは、もう始めています。{NEW_PLAN_JA}", 409)
             self._put(sid, {**now, **FORGET, "spent": [*(now.get("spent") or []), code][-20:]})
-        if rec.get("state") == "open":
-            self._take(sid, rec["card_id"], "connected")
+        self._close_card(sid, now)
         try:
             res = self._recheck(session, plan, None, stopped)
         except Refused:  # 読めなかった。確かめないまま送らないよう、番号も終わりにする
@@ -507,6 +553,19 @@ class KaipokeWaits:
         self._void(session, prow["id"])
         raise Refused(f"{why}まだ何も書いていません。下の読み直した内容で新しい案を作り、rk plan submit で"
                       f"もう一度了承を取ってください\n{json.dumps(res, ensure_ascii=False, default=str)}", 409)
+
+    def _close_card(self, sid: str, rec: dict) -> None:
+        """続ける前に、待っているカードを済みにする。その間に人がやめていたら（ほかで閉じられたら）続けない。"""
+        if rec.get("state") == "open" and not self._take(sid, rec["card_id"], "connected"):
+            raise Refused(f"この確認は、もう待っていません。{NEW_PLAN_JA}", 409)
+
+    def before_write(self, session: dict, plan: dict, prow: dict) -> None:
+        """書く直前（番号を使い、バックアップも取った後）。了承の後に人が何か伝えていたら、始めない。"""
+        if not plan_purpose(plan) or self._same_request(session["id"], prow["id"]):
+            return
+        self.svc.store.set_plan_status(prow["id"], "stale")
+        self.svc.bus.emit(session["id"], self.svc._plan_event(session, self.svc.store.get_plan_by_id(prow["id"])))
+        raise Refused(f"了承の後に新しい依頼が来たので、始めていません（まだ何も送っていません）。それに従ってください。{NEW_PLAN_JA}", 409)
 
     def recheck(self, session: dict, job_id: str | None) -> dict:
         """承認番号を使った後に止まったものの読み直し。この相談で了承された案の範囲を、1 回の停止につき 1 回だけ。"""
@@ -531,8 +590,7 @@ class KaipokeWaits:
             if now.get("plan_id") != rec["plan_id"] or now.get("job_id") != job_id:
                 raise only_once
             self._put(sid, {**now, **FORGET, "done": [*(now.get("done") or []), *([job_id] if job_id else [])][-20:]})
-        if rec.get("state") == "open":
-            self._take(sid, rec["card_id"], "connected")
+        self._close_card(sid, now)
         return self._recheck(session, plan["plan_json"], job_id, stopped,
                              sent=bool(job_id or (rec.get("progress") or [0])[0]))
 

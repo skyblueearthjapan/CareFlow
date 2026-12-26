@@ -727,6 +727,7 @@ class RelayService:
         live = self.live.get(session["id"])
         if live is None:
             raise Refused("この質問はもう閉じています", 409)
+        self.kaipoke.answered(session, answers)  # 「やめる」なら、AI が動き出す前に、カイポケの前の番号を使えなくする
         try:
             await live.runner.answer(question_id, answers)
         except KeyError:
@@ -965,6 +966,7 @@ class RelayService:
             except RkError as e:
                 self.store.set_plan_status(prow["id"], "failed")
                 raise Refused(f"バックアップを取れないので反映しません: {e}", 500) from None
+            self.kaipoke.before_write(session, plan, prow)
             api = self.kaipoke.watching(self.api_factory(code, ap["user_id"]), sid, prow["id"])
             approved = f"画面の承認 {code}（user {ap['user_id']}・{ap['device']}・{now.isoformat()}）"
             res = apply_plan(self.rk_cfg, plan, api, approved, backup=backup["path"], now=self.now(),

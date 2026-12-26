@@ -125,6 +125,9 @@ def run_read(api: Api, op: dict) -> dict:
         if len(months) > 1:  # 読むのは 1 回。送る案だけを月ごとに分ける（それぞれの item_ids）
             out["send_by_month"] = {m: [str(it["id"]) for it in items if it.get("include")
                                         and (item_date(it, ws) or date.min).strftime("%Y-%m") == m] for m in months}
+            other = sum(1 for it in items if it.get("include")) - sum(map(len, out["send_by_month"].values()))
+            if other:  # 日付が決まらず、どちらの月でも送れない行（件数だけ。人に確かめてもらう）
+                out["send_by_month"]["other"] = other
         if op.get("job_id"):  # 途中で止まった送信を、読み直した中身で決める
             job = job_status(one, op["job_id"]) or {}
             old = str((job.get("params") or {}).get("sheet_id") or "")

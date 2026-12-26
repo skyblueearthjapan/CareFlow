@@ -308,12 +308,13 @@ def item_key(item: dict) -> tuple:
 #: 根拠: backend sync_report_items.REASON_LABELS と RPA（commands/auto_apply.py・lib/kaipoke_apply.py）。
 #: ここに無い理由（register_failed・delete_not_verified・old_row_remains_*・add_failed_* など）は、押した後に
 #: 確かめられなかった・一部を書いたかもしれないので「分からない」にする。知らない理由も同じ。
+#: entry_not_found・ambiguous_entry・delete_button_not_found・staff_*・job_division_* も「分からない」。RPA は例外のとき
+#: 同じ行を頭からやり直すので、1 回目で書けた後の 2 回目に付くことがある（auto_apply.run_auto_apply の max_retries）。
 NOT_SENT_REASONS = frozenset({
     "past", "unassigned", "rpa_unsupported", "month_boundary", "staff_qualification_missing",
     "staff_qualification_ambiguous", "patient_insurance_missing", "patient_office_missing", "visit_time_invalid",
-    "user_not_found", "entry_not_found", "ambiguous_entry", "delete_button_not_found", "staff_select_not_shown",
-    "staff_not_found", "job_division_unset", "job_division_mismatch", "invalid_date_from", "new_date_row_exists",
-    "not_attempted_page_broken", "not_attempted_after_unknown", "human_check",
+    "user_not_found", "invalid_date_from", "new_date_row_exists", "not_attempted_page_broken",
+    "not_attempted_after_unknown", "human_check",
 })
 
 
@@ -376,12 +377,12 @@ def settle_rows(job: dict, sheet_items: list[dict], fresh: list[dict], week_star
     """読み直した差分（fresh）で、止まった送信の行を決める。
 
     同じ違いがまだある = not_sent／その方のその日に違いが無い = sent／形の違う違いがある = check（人が確かめる）。
+    同じ中身の行がいくつかあるときは数も見て、減り切っていない・増えているときは check。
     日の移動は元の日と新しい日の両方を見る。読んだ週の外の日は確かめられないので check。
     only = この操作で送った行の id（同じシートを月ごとに分けて送ったとき、行を 2 度数えない）。
     """
     by_id = {str(it.get("id")): it for it in sheet_items}
-    now_keys = {item_key(it) for it in fresh}
-
+    old_n, now_n = Counter(map(item_key, sheet_items)), Counter(map(item_key, fresh))
     left = {x for it in fresh for x in _person_days(it, week_start)}
     out: dict[str, list[dict]] = {"sent": [], "not_sent": [], "check": []}
     for r in _job_rows(job):
@@ -393,8 +394,8 @@ def settle_rows(job: dict, sheet_items: list[dict], fresh: list[dict], week_star
         it = by_id.get(rid)
         if it is None:
             kind = "check"
-        elif item_key(it) in now_keys:
-            kind = "not_sent"
+        elif now_n[item_key(it)]:
+            kind = "not_sent" if now_n[item_key(it)] == old_n[item_key(it)] else "check"
         else:
             days = _person_days(it, week_start)
             unsure = not days or any(d is None for _, d in days) or days & left

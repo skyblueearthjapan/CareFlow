@@ -80,7 +80,8 @@ def test_week_across_two_months_is_read_once_and_split_for_sending():
     p = build_read_plan("diff", "2026-09-28")
     assert len(p["ops"]) == 1 and check_plan(p) == []
     rows = [{"id": i, "action": "add", "include": inc, "before": {}, "after": {"user_name": "試験", "date": d, "staff1": "鈴木"}}
-            for i, d, inc in (("a", "29", True), ("b", "1", True), ("c", "2", False))]
+            for i, d, inc in (("a", "29", True), ("b", "1", True), ("c", "2", False),
+                              ("d", "", True), ("e", "15", True), ("f", "", False))]
     calls = []
 
     def get(path, params=None):
@@ -90,4 +91,4 @@ def test_week_across_two_months_is_read_once_and_split_for_sending():
         calls.append(a)
         return {"sheetId": "sh"}
     res = kaipoke_read.run_read(SimpleNamespace(get=get, call=call), p["ops"][0])
-    assert len(calls) == 1 and res["send_by_month"] == {"2026-09": ["a"], "2026-10": ["b"]}
+    assert len(calls) == 1 and res["send_by_month"] == {"2026-09": ["a"], "2026-10": ["b"], "other": 2}

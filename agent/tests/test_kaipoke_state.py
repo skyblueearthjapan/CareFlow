@@ -138,7 +138,7 @@ def test_apply_result_carries_the_shape_and_counts_nothing_written(tmp_path, mon
 def stopped_job(*rows):
     items = [{"status": o, "content": {"kind": "row", "date": "2026-10-20", "start": "09:30", "user_name": n,
                                        "action": "add", "outcome": o, "reason_label": None,
-                                       "reason": "entry_not_found" if o == "failed" else None,
+                                       "reason": "user_not_found" if o == "failed" else None,
                                        "ref": {"sheet_item_id": f"it{i}"}}} for i, (n, o) in enumerate(rows, 1)]
     return {"id": "job-1", "status": "failed", "result_summary": {"error_code": "human_check"},
             "params": {"op": "apply", "sheet_id": OLD}, "items": items}
@@ -283,7 +283,10 @@ REPORT_ITEMS = Path(__file__).resolve().parents[2] / "backend/app/services/kaipo
 #: 書いたかもしれない・一部を書いた理由。カイポケを読み直すまで、送れたとも送れていないとも言わない
 UNSURE = {"delete_not_accepted", "delete_not_verified", "register_failed", "add_failed_nothing_deleted",
           "old_row_remains_duplicate", "add_failed_rolled_back", "rolled_back_without_staff", "grade_change_rollback",
-          "add_failed_row_lost", "add_may_have_registered", "add_failed_old_row_intact", "unknown", "no_rpa_result"}
+          "add_failed_row_lost", "add_may_have_registered", "add_failed_old_row_intact", "unknown", "no_rpa_result",
+          # 例外の後の 2 回目に付きうる（1 回目で書けていることがある）
+          "entry_not_found", "ambiguous_entry", "delete_button_not_found", "staff_select_not_shown", "staff_not_found",
+          "job_division_unset", "job_division_mismatch"}
 #: イベントの送信だけの理由（訪問の行には出ない）
 EVENTS_ONLY = {"already_gone", "shared_detail", "event_expect_mismatch", "delete_not_enabled", "event_delete_guard",
                "no_delete_result"}
@@ -299,7 +302,9 @@ def _row(outcome, reason=None):
     ("success", None, "sent"), ("skipped", "already_applied", "sent"), ("skipped", "user_not_found", "not_sent"),
     ("skipped", "user_not_confirmed_on_retry", "unknown"), ("skipped", None, "unknown"), ("skipped", "new_code", "unknown"),
     ("failed", "human_check", "not_sent"), ("failed", "not_attempted_page_broken", "not_sent"),
-    ("failed", "not_attempted_after_unknown", "not_sent"), ("failed", "ambiguous_entry", "not_sent"),
+    ("failed", "not_attempted_after_unknown", "not_sent"), ("failed", "ambiguous_entry", "unknown"),
+    ("failed", "entry_not_found", "unknown"), ("failed", "staff_not_found", "unknown"),
+    ("failed", "job_division_unset", "unknown"), ("failed", "delete_button_not_found", "unknown"),
     ("failed", "register_failed", "unknown"), ("failed", "old_row_remains_duplicate", "unknown"),
     ("failed", "old_row_remains_ambiguous", "unknown"), ("failed", "recovery_failed", "unknown"),
     ("failed", "delete_error", "unknown"), ("failed", None, "unknown"),
@@ -362,3 +367,12 @@ def test_two_sends_of_one_week_read_kaipoke_once(monkeypatch, impl):
     res = kaipoke_state.recheck_plan(api, plan, "job-1")
     assert len(api.robot) == 1 and res["same"] is False
     assert "rows" in res["ops"][0] and "rows" not in res["ops"][1]  # 止まった送信の行は、その差分シートとだけ比べる
+
+
+@pytest.mark.parametrize("now,want", [(0, "sent"), (1, "check"), (2, "not_sent"), (3, "check")])
+def test_identical_rows_are_settled_by_count(impl, now, want):
+    old = [item(1, name="甲"), item(2, name="甲")]  # 同じ中身の行が 2 つ。1 つだけ送れたかもしれない
+    fresh = [item(10 + i, name="甲") for i in range(now)]
+    res = impl.recheck(Api(live(), sheets={OLD: old, NEW: fresh}, job=stopped_job(("甲", "unknown"), ("甲", "unknown"))),
+                       op(), "job-1")
+    assert {k: len(v) for k, v in res["rows"].items() if v} == {want: 2}

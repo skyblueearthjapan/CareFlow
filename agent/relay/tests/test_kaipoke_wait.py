@@ -468,7 +468,7 @@ def test_the_wait_record_has_no_person_or_screen(t):
     rec = t.rig.store.get_setting("kaipoke_wait:" + t.sid)
     assert datetime.fromisoformat(rec["opened_at"]) == T0
     assert set(rec) == {"card_id", "state", "request_seq", "opened_at", "approval", "sha", "plan_id", "job_id", "done",
-                        "read", "read_done", "spent", "progress", "superseded"}
+                        "read", "read_done", "spent", "progress", "superseded", "stopped"}
     assert "u-admin" not in json.dumps(rec)
 
 
@@ -1000,3 +1000,183 @@ def test_failed_read_of_a_stopped_send_does_not_say_nothing_was_written(t, job, 
     t.kp.fail_on_read = True
     r = t.apply(p, code)
     assert r.status_code == 409 and want in r.json()["rk_error"]
+
+
+# ---------- 再レビューの指摘（12-26） ----------
+STOPS = {"cancel": lambda t: cancel(t), "say": lambda t: t.say("やっぱり送らないで")}
+
+
+@pytest.mark.parametrize("make", [send_plan, lambda: build_read_plan("diff", WEEK)])
+@pytest.mark.parametrize("how", list(STOPS))
+def test_stop_also_kills_an_approval_the_wait_does_not_know(t, how, make):
+    """場面 1: 了承の後、AI が先に状態を見て、番号なしでカードが出た。"""
+    p = make()
+    code = t.approve(p)
+    t.kp.blocked = True
+    t.wait()
+    STOPS[how](t)
+    t.kp.blocked = False
+    t.check()
+    assert t.apply(p, code).status_code == 409 and not t.kp.robot and not t.kp.writes
+
+
+def test_message_right_after_connecting_also_kills_it(t):
+    p = send_plan()
+    code = t.approve(p)
+    t.kp.blocked = True
+    t.wait()
+    t.kp.blocked = False
+    t.check()
+    t.say("やっぱり送らないで")
+    assert t.apply(p, code).status_code == 409 and not t.kp.robot
+
+
+@pytest.mark.parametrize("how", [*STOPS, None])
+@pytest.mark.parametrize("known_first", [False, True])
+def test_a_second_stopped_send_does_not_hide_the_first_approval(t, how, known_first):
+    """場面 2: 送信 A の途中で止まり、了承済みの案 B も止まった。どちらを先に知っても、B の番号は残さない。"""
+    a = send_plan("A")
+    t.apply(a, t.approve(a))
+    b = send_plan("B")
+    code = t.approve(b)
+    t.kp.robot.clear()
+    t.kp.blocked, t.kp.job = True, stopped_job()
+    if known_first:
+        t.pub.portal.call(t.rig.svc.sweep)
+    assert t.apply(b, code).status_code == 503
+    t.pub.portal.call(t.rig.svc.sweep)
+    if how:
+        STOPS[how](t)
+    t.kp.blocked = False
+    t.check()
+    assert all(code not in s for s in t.told())
+    if how is None:  # A を確かめるのが先。B は新しい了承から
+        assert f"--job {JOB}" in t.told()[0] and "前の了承は使えません" in t.told()[0]
+    assert t.apply(b, code).status_code == 409 and not t.kp.robot
+
+
+@pytest.mark.parametrize("paused", [True, False])
+def test_message_during_the_backup_stops_the_send(t, monkeypatch, paused):
+    p = send_plan()
+    code = t.approve(p)
+    if paused:
+        t.kp.blocked = True
+        t.apply(p, code)
+        t.kp.blocked = False
+        t.check()
+    real = t.rig.svc.backup_taker.take
+
+    def slow(label):
+        t.say("やっぱり送らないで")
+        return real(label)
+    monkeypatch.setattr(t.rig.svc.backup_taker, "take", slow)
+    r = t.apply(p, code)
+    assert r.status_code == 409 and "送っていません" in r.json()["rk_error"] and "apply" not in t.kp.robot
+    assert t.apply(p, code).status_code == 409 and "apply" not in t.kp.robot
+
+
+def test_cancel_during_the_backup_stops_the_send(t, monkeypatch):
+    p = send_plan()
+    code = t.approve(p)
+    t.kp.blocked = True
+    t.apply(p, code)
+    t.kp.blocked = False
+    t.check()
+    card, real = t.cards()[0]["card_id"], t.rig.svc.backup_taker.take
+
+    def slow(label):  # つながった直後に、画面にまだ残っていた［続けない］が押された
+        assert cancel(t, card).status_code == 200
+        return real(label)
+    monkeypatch.setattr(t.rig.svc.backup_taker, "take", slow)
+    assert t.apply(p, code).status_code == 409 and "apply" not in t.kp.robot
+
+
+def test_long_stopped_relay_does_not_suddenly_continue(t):
+    p = send_plan()
+    code = t.approve(p)
+    t.kp.blocked = True
+    t.apply(p, code)
+    t.rig.clock.advance(minutes=61)
+    t.kp.blocked = False  # 中継が止まっていた間に、つながっていた
+    t.check()
+    assert t.cards()[-1]["state"] == "expired" and not t.told()
+    assert t.rig.store.get_approval(code)["decision"] != "approve"
+
+
+def _question(t):
+    for _ in range(200):
+        q = [e for e in t.rig.store.list_events(t.sid) if e["type"] == "question"]
+        if q:
+            return q[0]["question_id"]
+        time.sleep(0.01)
+    raise AssertionError("質問が来ない")
+
+
+@pytest.mark.parametrize("t", ["claude_ask_then_tool.jsonl"], indirect=True)
+def test_question_left_for_an_hour_forgets_the_approval(t):
+    q = _question(t)
+    p = send_plan()
+    code = t.approve(p)
+    t.kp.blocked = True
+    t.apply(p, code)
+    t.kp.blocked = False
+    t.check()
+    t.rig.clock.advance(minutes=61)
+    t.pub.portal.call(t.rig.svc.kaipoke.check)
+    rec = t.rig.store.get_setting("kaipoke_wait:" + t.sid)
+    assert not rec["approval"] and not rec["resume"] and t.rig.store.get_approval(code)["decision"] != "approve"
+    t.pub.post(f"/agent-relay/sessions/{t.sid}/answers", json={"question_id": q, "choice": "赤"}, headers=H)
+    t.pub.portal.call(t.rig.svc.kaipoke.check)
+    assert not t.told()
+
+
+@pytest.mark.parametrize("t", ["claude_ask_then_tool.jsonl"], indirect=True)
+@pytest.mark.parametrize("choice,kept", [("やめる", False), ("今は送らない", False), ("赤", True)])
+def test_choosing_stop_on_the_question_card_kills_the_approval(t, choice, kept):
+    q = _question(t)
+    p = send_plan()
+    code = t.approve(p)
+    t.kp.blocked = True
+    t.apply(p, code)
+    t.kp.blocked = False
+    t.check()
+    r = t.pub.post(f"/agent-relay/sessions/{t.sid}/answers", json={"question_id": q, "choice": choice}, headers=H)
+    assert r.status_code == 200
+    t.pub.portal.call(t.rig.svc.kaipoke.check)
+    assert len(t.told()) == 1 and (code in t.told()[0]) is kept
+    assert (t.apply(p, code).status_code == 200) is kept
+
+
+@pytest.mark.parametrize("make", [send_plan, lambda: build_read_plan("diff", WEEK)])
+def test_card_closed_by_someone_else_stops_the_continuation(t, monkeypatch, make):
+    p = make()
+    code = t.approve(p)
+    t.kp.blocked = True
+    t.apply(p, code)
+    t.kp.blocked = False
+    monkeypatch.setattr(t.rig.svc.kaipoke, "_take", lambda *a: False)
+    assert t.apply(p, code).status_code == 409 and not t.kp.robot
+    assert t.apply(p, code).status_code == 409 and not t.kp.robot
+
+
+def test_card_closed_by_someone_else_stops_the_recheck(t, monkeypatch):
+    _stop_midway(t)
+    t.wait(job_id=JOB)
+    t.kp.blocked = False
+    monkeypatch.setattr(t.rig.svc.kaipoke, "_take", lambda *a: False)
+    assert t.recheck().status_code == 409 and not t.kp.robot
+
+
+@pytest.mark.parametrize("card_before", [False, True])
+def test_talking_before_the_approval_does_not_block_the_send(t, card_before):
+    """案を見て質問してから了承した。了承は文より後なので、そのまま送れる。"""
+    if card_before:  # 前にカードが出て、つながった会話でも同じ
+        t.kp.blocked = True
+        t.wait()
+        t.kp.blocked = False
+        t.check()
+    p = send_plan()
+    v = t.cp.post("/rk/plans", json={"plan": p}, headers=t.tok).json()["version"]
+    t.say("これは何件ですか")
+    assert t.pub.post(f"/agent-relay/sessions/{t.sid}/plans/{v}/approve", json={}, headers=H).status_code == 200
+    assert t.apply(p, t.rig.sent_code(t.sid)).status_code == 200 and t.kp.robot == ["apply"]
