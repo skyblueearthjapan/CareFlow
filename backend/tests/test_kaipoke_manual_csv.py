@@ -1,0 +1,390 @@
+"""職員が保存したカイポケの CSV の取り込み (kaipoke-human-check-design-2026-12-26 段階 2)。"""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
+from uuid import UUID
+
+import httpx
+import pytest
+from sqlalchemy import select
+
+from app.models.audit_log import AuditLog
+from app.models.kaipoke_csv_snapshot import KaipokeCsvSnapshot
+from app.models.kaipoke_job import KaipokeJob
+from app.models.staff import StaffEvent
+from app.models.user import User
+from app.models.visit import Visit
+from app.services.kaipoke import manual_csv
+from app.services.kaipoke.csv_builder import build_csv
+from tests.test_kaipoke_human_check import Rpa, rpa  # noqa: F401 — fixture
+from tests.test_kaipoke_inbound import (
+    MONTH,
+    PATIENT_NAME,
+    STAFF_NAME,
+    WEEK_START,
+    _kp_row,
+    _seed_course,
+    _seed_week,
+)
+from tests.test_kaipoke_smart_inbound import _add_checkin, _bearer, _make_admin
+
+URL = "/api/v1/integrations/smart-inbound-preview/csv"
+APPLY = "/api/v1/integrations/smart-inbound-apply"
+ACTIVE = "/api/v1/integrations/smart-inbound-preview/active"
+CROSS_MONDAY = date(2026, 10, 26)  # 10/26〜11/1
+
+NINE, NINE_END = time(9, 0), time(9, 35)
+
+
+def _bytes(*rows: Any, encoding: str = "cp932") -> bytes:
+    return build_csv(list(rows), encoding=encoding)
+
+
+def _week_file(encoding: str = "cp932") -> bytes:
+    """7/6 の週: 火が時刻変更・木はそのまま・金が増えた (水は無くなった)。別の週の行も入る。"""
+    return _bytes(
+        _kp_row(date(2026, 7, 7), time(14, 0), time(14, 35)),
+        _kp_row(date(2026, 7, 9), NINE, NINE_END),
+        _kp_row(date(2026, 7, 10), NINE, NINE_END),
+        _kp_row(date(2026, 7, 20), NINE, NINE_END),
+        encoding=encoding,
+    )
+
+
+async def _send(client, user, files: dict[str, bytes], week: date = WEEK_START) -> httpx.Response:
+    return await client.post(
+        URL,
+        headers=_bearer(user),
+        data={"weekStart": week.isoformat(), "months": list(files)},
+        files=[("files", (f"{m}.csv", raw, "text/csv")) for m, raw in files.items()],
+    )
+
+
+async def _apply(client, user, preview: dict[str, Any], **extra: Any) -> httpx.Response:
+    return await client.post(
+        APPLY,
+        headers=_bearer(user),
+        json={
+            "weekStart": preview["weekStart"],
+            "sheetId": preview["sheetId"],
+            "dryRun": False,
+            "previewJobId": preview["manualCsv"]["previewJobId"],
+            **extra,
+        },
+    )
+
+
+async def _visits(db) -> list[tuple[date, str]]:
+    rows = await db.execute(
+        select(Visit.visit_date, Visit.start_time).where(
+            Visit.deleted_at.is_(None), Visit.status == "planned"
+        )
+    )
+    return sorted((d, t.strftime("%H:%M")) for d, t in rows)
+
+
+async def _snaps(db) -> dict[str, tuple[str, int]]:
+    rows = await db.execute(
+        select(
+            KaipokeCsvSnapshot.division, KaipokeCsvSnapshot.source_op, KaipokeCsvSnapshot.row_count
+        )
+    )
+    return {division: (op, count) for division, op, count in rows}
+
+
+# --- 読む → 取り込む (停止中でも動く) -------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding", ["cp932", "utf-8-sig"])
+async def test_preview_and_apply_while_blocked(client, db, rpa: Rpa, encoding) -> None:  # noqa: F811
+    seeded = await _seed_week(db)
+    await _seed_course(db, office=seeded["office"], staff=seeded["staff"], weekday=1, code="A")
+    await _add_checkin(db, seeded, "tue")  # 火 = 差分・ほかの日 = 置換
+    event = StaffEvent(
+        staff_id=seeded["staff"].id,
+        event_type="other",
+        starts_at=datetime(2026, 7, 10, 9, 0),
+        ends_at=datetime(2026, 7, 10, 10, 0),
+        title="会議",
+        source="kaipoke",
+        external_id="k-1",
+    )
+    db.add(event)
+    await db.commit()
+    admin = await _make_admin(db)
+
+    res = await _send(client, admin, {MONTH: _week_file(encoding)})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    preview = body["preview"]
+    assert body["status"] == "completed"
+    assert preview["protectedDays"] == ["2026-07-07"] and len(preview["replaceDays"]) == 5
+    assert preview["sheetId"] is not None
+    assert preview["replace"]["wiped"] == 2 and preview["replace"]["inserted"] == 2
+    assert preview["manualCsv"]["months"] == [{"month": MONTH, "rows": 4}]
+    assert preview["manualCsv"]["weekRows"] == 3
+    assert preview["manualCsv"]["warnings"] == []
+    assert await _snaps(db) == {
+        "upload": ("manual-csv-preview", 3),
+        "plan": ("manual-csv-preview", 3),
+    }
+
+    # 画面へ戻ったときの復元も、RPA で読んだときと同じ口で出る。
+    active = await client.get(
+        ACTIVE, params={"weekStart": WEEK_START.isoformat()}, headers=_bearer(admin)
+    )
+    assert active.json()["jobId"] == body["jobId"]
+    assert active.json()["preview"]["manualCsv"] == preview["manualCsv"]
+
+    res = await _apply(client, admin, preview)
+    assert res.status_code == 200, res.text
+    assert res.json()["diff"]["updated"] == 1 and res.json()["replace"]["inserted"] == 2
+    assert await _visits(db) == [
+        (date(2026, 7, 7), "14:00"),
+        (date(2026, 7, 9), "09:00"),
+        (date(2026, 7, 10), "09:00"),
+    ]
+    assert await _snaps(db) == {"plan": ("manual-csv", 3)}
+    # イベントは触らない。RPA は一度も呼ばない。
+    assert (await db.scalars(select(StaffEvent.title))).all() == ["会議"]
+    assert rpa.calls == []
+    job = await db.get(KaipokeJob, UUID(body["jobId"]))
+    assert job.params["source"] == "manual-csv"
+
+    # 同じプレビューは 2 度使えない。
+    assert (await _apply(client, admin, preview)).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_cross_month_week_needs_both_files(client, db, rpa: Rpa) -> None:  # noqa: F811
+    await _seed_week(db)
+    admin = await _make_admin(db)
+    oct_file = _bytes(
+        _kp_row(date(2026, 10, 1), NINE, NINE_END),  # 11/1 と同じ「1 日」。混ざってはいけない
+        _kp_row(date(2026, 10, 27), NINE, NINE_END),
+    )
+    nov_file = _bytes(
+        _kp_row(date(2026, 11, 1), NINE, NINE_END), _kp_row(date(2026, 11, 27), NINE, NINE_END)
+    )
+    res = await _send(client, admin, {"2026-10": oct_file}, CROSS_MONDAY)
+    assert res.status_code == 422 and "2026年11月の CSV が足りません" in res.json()["detail"]
+
+    res = await _send(client, admin, {"2026-10": oct_file, "2026-11": nov_file}, CROSS_MONDAY)
+    assert res.status_code == 200, res.text
+    preview = res.json()["preview"]
+    assert preview["manualCsv"]["weekRows"] == 2
+    assert preview["replace"]["inserted"] == 1  # 10/27 だけ (11/1 は日曜で対象外)
+
+
+# --- 合わない CSV は取り込まない --------------------------------------------------------
+
+
+def _edit(raw: bytes, old: str, new: str) -> bytes:
+    text = raw.decode("cp932")
+    assert old in text
+    return text.replace(old, new).encode("cp932")
+
+
+_GOOD = _week_file()
+_BAD: list[tuple[str, bytes, str]] = [
+    ("empty", b"", "列が"),
+    ("encoding", b"\x81\xff\xfe\x00" * 10, "文字を読めません"),
+    ("header", _edit(_GOOD, "事業所名", "拠点"), "列が"),
+    ("actual", _edit(_GOOD, ",備考", ",記録Ⅱ開始時間,記録Ⅱ終了時間,備考"), "実績の CSV です"),
+    ("no rows", _bytes(), "1 件もありません"),
+    ("short row", _GOOD + b"a,b,c\r\n", "列の数が違います"),
+    ("other month", _bytes(_kp_row(date(2026, 8, 7), NINE, NINE_END)), "ファイルではないようです"),
+    ("no such day", _edit(_GOOD, ",20,月,", ",32,月,"), "ファイルではないようです"),
+    ("office", _edit(_GOOD, "稲毛", "別の事業所"), "事業所名が"),
+    ("other week", _bytes(_kp_row(date(2026, 7, 20), NINE, NINE_END)), "この週の予定が 1 件も"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "raw", "reason"), _BAD, ids=[b[0] for b in _BAD])
+async def test_bad_files_are_refused_without_patient_names(
+    client, db, caplog, name, raw, reason
+) -> None:
+    await _seed_week(db)
+    admin = await _make_admin(db)
+    before = await _visits(db)
+    with caplog.at_level(logging.INFO):
+        res = await _send(client, admin, {MONTH: raw})
+    assert res.status_code == 422, res.text
+    assert reason in res.json()["detail"]
+    assert "山田" not in res.json()["detail"] and "山田" not in caplog.text
+    assert await _visits(db) == before
+    assert await _snaps(db) == {}
+    assert (await db.scalars(select(KaipokeJob))).all() == []
+
+
+@pytest.mark.asyncio
+async def test_too_large_same_file_and_wrong_month_set(client, db, monkeypatch) -> None:
+    await _seed_week(db)
+    admin = await _make_admin(db)
+    res = await _send(client, admin, {MONTH: _GOOD, "2026-08": _GOOD + b"\r\n"})
+    assert res.status_code == 422 and "要らない月" in res.json()["detail"]
+    res = await _send(client, admin, {"2026-10": _GOOD, "2026-11": _GOOD}, CROSS_MONDAY)
+    assert res.status_code == 422 and "同じファイル" in res.json()["detail"]
+    monkeypatch.setattr(manual_csv, "MAX_FILE_BYTES", 100)
+    res = await _send(client, admin, {MONTH: _GOOD})
+    assert res.status_code == 422 and "大きすぎます" in res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_kaipoke_office_name_is_used_when_registered(client, db) -> None:
+    seeded = await _seed_week(db)
+    seeded["office"].kaipoke_name = "試験ステーション　本店"
+    await db.commit()
+    admin = await _make_admin(db)
+    assert (await _send(client, admin, {MONTH: _GOOD})).status_code == 422
+    ok = _edit(_GOOD, "稲毛", "試験ステーション 本店")  # 空白の幅の違いは同じとみなす
+    assert (await _send(client, admin, {MONTH: ok})).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_staff_role_cannot_upload(client, db) -> None:
+    user = User(email="csv-staff@example.com", password_hash="x", role="staff")
+    db.add(user)
+    await db.commit()
+    assert (await _send(client, user, {MONTH: _GOOD})).status_code == 403
+
+
+# --- 反映はサーバーの控えで確かめ直す -------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_apply_refuses_replaced_or_foreign_preview(client, db) -> None:
+    await _seed_week(db)
+    admin = await _make_admin(db)
+    first = (await _send(client, admin, {MONTH: _GOOD})).json()["preview"]
+    other = _bytes(
+        _kp_row(date(2026, 7, 7), NINE, NINE_END), _kp_row(date(2026, 7, 9), NINE, NINE_END)
+    )
+    second = (await _send(client, admin, {MONTH: other})).json()["preview"]
+    before = await _visits(db)
+    # 前のプレビュー (中身が入れ替わった)・違う週・違うシート。
+    assert (await _apply(client, admin, first)).status_code == 409
+    assert (await _apply(client, admin, second, weekStart="2026-07-13")).status_code == 409
+    assert (await _apply(client, admin, second, sheetId=str(UUID(int=1)))).status_code == 409
+    assert await _visits(db) == before
+    assert (await _apply(client, admin, second)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_apply_refuses_after_thirty_minutes(client, db) -> None:
+    await _seed_week(db)
+    admin = await _make_admin(db)
+    preview = (await _send(client, admin, {MONTH: _GOOD})).json()["preview"]
+    job = await db.get(KaipokeJob, UUID(preview["manualCsv"]["previewJobId"]))
+    job.completed_at = datetime.now(UTC) - timedelta(minutes=31)
+    await db.commit()
+    res = await _apply(client, admin, preview)
+    assert res.status_code == 409 and "もう一度読み込んで" in res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_sheet_from_csv_cannot_be_applied_without_the_check(client, db, rpa: Rpa) -> None:  # noqa: F811
+    seeded = await _seed_week(db)
+    await _add_checkin(db, seeded, "tue")
+    admin = await _make_admin(db)
+    preview = (await _send(client, admin, {MONTH: _GOOD})).json()["preview"]
+    assert preview["sheetId"] is not None
+    assert (await _apply(client, admin, preview, previewJobId=None)).status_code == 409
+
+
+# --- 大きく減るとき -------------------------------------------------------------------
+
+
+async def _seed_many(db, seeded, per_day: int = 3) -> None:
+    """月〜金に 3 件ずつ足す (週の予定を 18 件にする)。"""
+    for offset in range(5):
+        for i in range(per_day):
+            db.add(
+                Visit(
+                    patient_id=seeded["patient"].id,
+                    visit_date=WEEK_START + timedelta(days=offset),
+                    start_time=time(13 + i, 0),
+                    end_time=time(13 + i, 35),
+                    type="regular",
+                    status="planned",
+                    source="auto",
+                    required_staff_count=1,
+                    primary_staff_id=seeded["staff"].id,
+                )
+            )
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_shrink_needs_confirmation_and_keeps_the_last_snapshot(client, db) -> None:
+    seeded = await _seed_week(db)
+    await _seed_many(db, seeded)
+    admin = await _make_admin(db)
+    preview = (await _send(client, admin, {MONTH: _GOOD})).json()["preview"]
+    keys = {w["key"] for w in preview["manualCsv"]["warnings"]}
+    assert {"rakusuke:total", "rakusuke:day:2026-07-06", "rakusuke:day:2026-07-08"} <= keys
+    assert not any(PATIENT_NAME[:2] in w["message"] for w in preview["manualCsv"]["warnings"])
+    # 警告があるうちは「最後に見たカイポケの姿」を置き換えない。
+    assert set(await _snaps(db)) == {"upload"}
+
+    before = await _visits(db)
+    res = await _apply(client, admin, preview)
+    assert res.status_code == 422 and "大きく減って" in res.json()["detail"]
+    assert await _visits(db) == before
+    res = await _apply(client, admin, preview, confirmShrink=True)
+    assert res.status_code == 200, res.text
+    assert await _snaps(db) == {"plan": ("manual-csv", 3)}
+
+
+@pytest.mark.asyncio
+async def test_new_kind_of_shrink_at_apply_asks_to_read_again(client, db) -> None:
+    seeded = await _seed_week(db)
+    admin = await _make_admin(db)
+    preview = (await _send(client, admin, {MONTH: _GOOD})).json()["preview"]
+    assert preview["manualCsv"]["warnings"] == []
+    await _seed_many(db, seeded)  # 見せた後に、らく助の予定が増えた
+    res = await _apply(client, admin, preview, confirmShrink=True)
+    assert res.status_code == 409, res.text
+
+
+def test_compare_rows_finds_a_missing_staff_member() -> None:
+    days = [WEEK_START + timedelta(days=i) for i in range(7)]
+
+    def rows(*names: str) -> list[list[str]]:
+        text = _bytes(
+            *[
+                _kp_row(days[i % 5], time(8 + i, 0), time(8 + i, 30), staff_name=n)
+                for i, n in enumerate(names)
+            ],
+            encoding="utf-8-sig",
+        ).decode("utf-8-sig")
+        return manual_csv._week_rows(text, days)
+
+    a, b = STAFF_NAME, "鈴木　試験"
+    got = manual_csv.compare_rows(
+        rows(*[a] * 8, *[b] * 3), rows(*[a] * 10), days, kind="previous", label="前回"
+    )
+    assert [w.key for w in got] == ["previous:staff:鈴木試験"]
+    assert manual_csv.compare_rows(rows(a, a), rows(a), days, kind="previous", label="前回") == []
+
+
+@pytest.mark.asyncio
+async def test_audit_log_does_not_keep_the_file(client, db) -> None:
+    import asyncio
+
+    await _seed_week(db)
+    admin = await _make_admin(db)
+    await _send(client, admin, {MONTH: _GOOD})
+    await asyncio.sleep(0.05)
+    rows = (await db.scalars(select(AuditLog).where(AuditLog.path == URL))).all()
+    assert all("山田" not in str(vars(r)) for r in rows)
+    from app.middleware.audit import _skips_body_buffering
+
+    assert _skips_body_buffering("POST", URL, "multipart/form-data; boundary=x") == {
+        "_multipart": True
+    }

@@ -212,7 +212,11 @@ async def _seen_names(db: AsyncSession, today: date) -> tuple[set[str], set[str]
     base = today.year * 12 + today.month - 1 - SEEN_MONTHS_BACK
     since = f"{base // 12:04d}-{base % 12 + 1:02d}"
     texts = await db.scalars(
-        select(KaipokeCsvSnapshot.csv_text).where(KaipokeCsvSnapshot.month >= since)
+        select(KaipokeCsvSnapshot.csv_text).where(
+            KaipokeCsvSnapshot.month >= since,
+            # 職員が選んだだけで、まだ取り込んでいない CSV (manual_csv.UPLOAD_DIVISION) は見ない。
+            KaipokeCsvSnapshot.division != "upload",
+        )
     )
     staff: set[str] = set()
     users: set[str] = set()

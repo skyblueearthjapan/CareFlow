@@ -57,7 +57,7 @@ from app.services.kaipoke.sources import (
     SourceFetchResult,
     SourceJobCancelledError,
 )
-from app.services.kaipoke_client import KaipokeApiError
+from app.services.kaipoke_client import KaipokeApiError, human_check_reason
 from app.services.leave_calendar import leave_type_on, load_overrides_between
 from app.services.leave_compare import (
     DIFF_STAFF_NOT_FOUND,
@@ -518,8 +518,10 @@ async def _apply_and_wait(
     monday: date,
     rpa_items: list[dict[str, Any]],
     deadline: datetime,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], str | None]:
     """RPA の個別業務の作成を 1 週ぶん呼び、結果 (``results[]``) を受け取るまで待つ。
+
+    2 つ目は、途中でカイポケの確認画面が出て止まったときの理由 (済んだ行は結果に入っている)。
 
     RPA の空き確認・待ち・再試行は段階 0 の ``call_when_idle``。待つのはジョブ全体の
     締め切り (``deadline``) まで。取れなければ ``RuntimeError`` (理由つき)。
@@ -566,7 +568,7 @@ async def _apply_and_wait(
         results = (rpa.get("result") or {}).get("results")
         if not isinstance(results, list):
             raise RuntimeError("カイポケの送信の結果の形が不正です")
-        return [r for r in results if isinstance(r, dict)]
+        return [r for r in results if isinstance(r, dict)], human_check_reason(rpa)
 
 
 def _deadline_message() -> str:
@@ -701,7 +703,7 @@ async def send_leave_week(
             error = _deadline_message()
         else:
             try:
-                results = await _apply_and_wait(
+                results, error = await _apply_and_wait(
                     db,
                     client,
                     job_id=job_id,

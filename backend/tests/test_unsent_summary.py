@@ -670,7 +670,8 @@ async def test_diff_local_persists_snapshot_then_unsent_summary_uses_it(
         headers=_bearer(admin),
     )
     assert res.status_code == 202, res.text
-    assert [c[0] for c in stub_kaipoke.calls] == ["export"]
+    # 始める前に、カイポケの確認画面で止まっていないかを 1 回だけ見る。
+    assert [c[0] for c in stub_kaipoke.calls] == ["status", "export"]
 
     snap = await get_latest(db, month=_month_of(week_start))
     assert snap is not None

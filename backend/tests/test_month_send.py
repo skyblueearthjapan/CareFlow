@@ -540,8 +540,8 @@ async def test_api_start_get_stop_and_retry(client, db, stub_kaipoke, no_backgro
     run_id = body["active"]["id"]
     assert body["active"]["state"] == "running"
     assert len(no_background) == 1
-    # 始めるときにカイポケは呼ばない (背景で順に呼ぶ)。
-    assert stub_kaipoke.calls == []
+    # 始めるときは止まっていないかを見るだけで、カイポケへは行かない (背景で順に呼ぶ)。
+    assert set(stub_kaipoke.calls) == {"status"}
 
     # 2 本目は 409。
     res = await client.post(
@@ -1460,8 +1460,8 @@ async def test_week_and_actual_sends_wait_while_a_month_send_runs(client, db, st
     )
     assert res.status_code == 409, res.text
     assert res.json()["detail"] == ms.MSG_SENDING_GUARD
-    # カイポケは呼ばない。
-    assert stub_kaipoke.calls == []
+    # 止まっていないかを見るだけで、カイポケへは行かない。
+    assert set(stub_kaipoke.calls) == {"status"}
 
 
 @pytest.mark.asyncio

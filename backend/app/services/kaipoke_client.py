@@ -9,6 +9,9 @@ Behaviour:
   * 30 second timeout, single retry on 5xx.
   * 409 Conflict (kaipoke "busy") raised as `KaipokeBusyError`.
   * Other non-2xx raised as `KaipokeApiError(status, body)`.
+  * ``error_code == "human_check"`` (カイポケの「人の確認」の画面で止まっている) は、やり直さずに
+    `KaipokeHumanCheckError`。結果を読む GET (``*/result``) だけは投げず、``status: "error"`` と
+    日本語の理由にそろえて返す (ポーリング側は例外を「つながらない」と見て待ち続けるため)。
 """
 
 from __future__ import annotations
@@ -38,6 +41,40 @@ class KaipokeBusyError(KaipokeApiError):
 
     def __init__(self, body: Any) -> None:
         super().__init__(409, body, message="kaipoke-api is busy (409)")
+
+
+#: RPA が「人の確認」の画面で止まっているときの ``error_code``。
+HUMAN_CHECK_CODE = "human_check"
+#: 画面とジョブの失敗理由に出す文 (RPA が理由を返さなかったとき)。
+HUMAN_CHECK_MESSAGE = (
+    "カイポケの確認画面が出たため、連携を止めています。"
+    "カイポケの確認が済むまで、読み込みと送信はできません"
+)
+
+
+class KaipokeHumanCheckError(KaipokeApiError):
+    """RPA がカイポケの「人の確認」の画面で止まっている。``str(exc)`` はそのまま画面に出せる。"""
+
+    def __init__(self, body: Any = None) -> None:
+        reason = human_check_reason(body) or HUMAN_CHECK_MESSAGE
+        super().__init__(
+            503, body or {"error_code": HUMAN_CHECK_CODE, "error": reason}, message=reason
+        )
+
+
+def human_check_reason(body: Any) -> str | None:
+    """応答の最上位か ``result`` が確認画面の停止なら日本語の理由、違えば None。"""
+    if not isinstance(body, Mapping):
+        return None
+    parts = [p for p in (body, body.get("result")) if isinstance(p, Mapping)]
+    if not any(p.get("error_code") == HUMAN_CHECK_CODE for p in parts):
+        return None
+    # 理由は最上位か result にある (月の実績の result の "error" は件数なので読まない)。
+    for part in parts:
+        reason = part.get("error")
+        if isinstance(reason, str) and reason.strip():
+            return reason
+    return HUMAN_CHECK_MESSAGE
 
 
 class KaipokeClient:
@@ -209,6 +246,10 @@ class KaipokeClient:
         """
         return await self._request("POST", "/api/stop")
 
+    async def clear_human_check(self) -> dict[str, Any]:
+        """確認画面の停止を解く (ログインはしない)。古い RPA は 404 (``KaipokeApiError``)。"""
+        return await self._request("POST", "/api/human-check/clear")
+
     # --- Internals --------------------------------------------------------
 
     def _headers(self) -> dict[str, str]:
@@ -247,16 +288,35 @@ class KaipokeClient:
         except httpx.RequestError as exc:
             raise KaipokeApiError(502, {"error": "network"}, message=str(exc)) from exc
 
-        if resp.status_code >= 500 and retry:
-            # Single retry with brief backoff on 5xx.
-            await asyncio.sleep(0.25)
-            return await self._request(method, path, json=json, retry=False, timeout=timeout)
-
         body: Any
         try:
             body = resp.json() if resp.content else {}
         except ValueError:
             body = {"raw": resp.text}
+
+        human_check = human_check_reason(body) if path != "/api/status" else None
+        if human_check is not None:
+            if body.get("status") == "completed" or (
+                resp.status_code < 400 and body.get("success") is True and "result" in body
+            ):
+                # 送っている途中で止まった: 済んだ行の結果が入っているので、中身は変えずに渡す。
+                # 呼ぶ側は行を取り込んだ後で human_check_reason() を見る。
+                return {**body, "error_code": HUMAN_CHECK_CODE}
+            if method == "GET":
+                # 状態が "failed" の応答 (展開の結果) はそのまま。理由だけ最上位にそろえる。
+                state = "failed" if body.get("status") == "failed" else "error"
+                return {
+                    **body,
+                    "status": state,
+                    "error_code": HUMAN_CHECK_CODE,
+                    "error": human_check,
+                }
+            raise KaipokeHumanCheckError(body)
+
+        if resp.status_code >= 500 and retry:
+            # Single retry with brief backoff on 5xx.
+            await asyncio.sleep(0.25)
+            return await self._request(method, path, json=json, retry=False, timeout=timeout)
 
         if resp.status_code == 409:
             raise KaipokeBusyError(body)

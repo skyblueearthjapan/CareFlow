@@ -31,6 +31,7 @@ from app.models.leave import LeaveCompareRun, LeaveMonth
 from app.models.user import User
 from app.services import leave_compare
 from app.services.kaipoke import leave_outbound
+from app.services.kaipoke.human_check import ensure_not_blocked
 from app.services.kaipoke.sources import (
     OP_LEAVE_COMPARE,
     OP_LEAVE_OUTBOUND,
@@ -54,6 +55,14 @@ MonthQuery = Annotated[str, Query(pattern=_MONTH_PATTERN, description="YYYY-MM")
 def _kaipoke_dep() -> KaipokeClient:
     """RPA のクライアント (試験は ``kaipoke_client.set_test_client`` で差し替える)。"""
     return get_kaipoke_client()
+
+
+async def _kaipoke_ready_dep(
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+) -> KaipokeClient:
+    """カイポケへ行く操作を始める口用: 確認画面で止まっている間は 503 で断る。"""
+    await ensure_not_blocked(kaipoke)
+    return kaipoke
 
 
 class MonthRequest(BaseModel):
@@ -158,7 +167,7 @@ async def start_compare(
     background: BackgroundTasks,
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> dict[str, Any]:
     try:
         job, plan = await leave_compare.start_leave_compare(
@@ -278,7 +287,7 @@ async def start_outbound(
     background: BackgroundTasks,
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> dict[str, Any]:
     """照合がまだの月・送る休みが無いときは 422 (理由)。他のジョブが動いていれば 409。"""
     try:

@@ -84,6 +84,7 @@ REASON_LABELS: dict[str, str] = {
     "not_attempted_after_unknown": "前の行が書けたか分からないため送っていない",
     # 本モジュールが付ける理由
     "no_rpa_result": "RPA から結果が返らなかった（要目視）",
+    "human_check": "カイポケの確認画面が出たため、送っていません",
     # イベントをカイポケから消す (kaipoke-event-delete-design-2026-12-06 §3-4)。
     "already_gone": "カイポケにもう無かった（消す必要なし）",
     "shared_detail": (

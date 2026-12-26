@@ -48,6 +48,7 @@ from app.services.kaipoke.actual_gap import (
 from app.services.kaipoke.inbound import NOTE_STAMP_PREFIX, load_checked_in_visit_ids
 from app.services.kaipoke.plan_actual_compare import parse_rows
 from app.services.kaipoke.sources import KIND_ACTUAL_CSV, STATUS_OK, fetch_month_csv
+from app.services.kaipoke_client import KaipokeHumanCheckError
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -116,7 +117,10 @@ async def fetch_week_actuals(
     days = past_week_days(week_start, today)
     if not days:
         raise ActualGapNotChecked(MSG_FUTURE)
-    busy = await _rpa_busy_reason(db, client, job_id=None)
+    try:
+        busy = await _rpa_busy_reason(db, client, job_id=None)
+    except KaipokeHumanCheckError as exc:
+        raise ActualGapNotChecked(str(exc)) from exc
     if busy is not None:
         # 状態を確かめられなかったときは「読めなかった」(塞がっているとは限らない)。
         raise ActualGapNotChecked(
@@ -128,6 +132,8 @@ async def fetch_week_actuals(
         result = await fetch_month_csv(db, client, KIND_ACTUAL_CSV, month, wait=False)
         if result.status == STATUS_OK:
             fetched.append(month)
+        elif result.human_check:
+            raise ActualGapNotChecked(result.error or MSG_ACTUAL_FAILED)
         elif result.error is not None:
             failed = True
     if not fetched:

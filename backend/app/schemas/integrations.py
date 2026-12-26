@@ -110,6 +110,15 @@ class KaipokeStatusRead(BaseModel):
     error: str | None = None
 
 
+class HumanCheckRead(BaseModel):
+    """カイポケの「人の確認」の画面で RPA が止まっているか (欄の無い古い RPA は blocked=False)。"""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    blocked: bool = False
+    since: datetime | None = None
+
+
 class LiveSnapshotRead(BaseModel):
     """Merged live view of the single-slot kaipoke worker for the monitor UI.
 
@@ -138,6 +147,7 @@ class LiveSnapshotRead(BaseModel):
     logs: list[str] = Field(default_factory=list)
     monitor_url: str | None = Field(default=None, alias="monitorUrl")
     latest_job: KaipokeJobRead | None = Field(default=None, alias="latestJob")
+    human_check: HumanCheckRead = Field(default_factory=HumanCheckRead, alias="humanCheck")
     error: str | None = None
 
 
@@ -902,6 +912,32 @@ class RakusukeAdjustedReplacedRead(BaseModel):
     change: str = Field(description="どう変わるか (利用者向け日本語)")
 
 
+class ManualCsvMonthRead(BaseModel):
+    """確かめた 1 か月分のファイル (件数はその月の全部の行)。"""
+
+    model_config = ConfigDict(extra="forbid")
+    month: str
+    rows: int
+
+
+class ManualCsvWarningRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key: str
+    message: str
+
+
+class ManualCsvRead(BaseModel):
+    """職員が選んだ CSV から作ったプレビューの出どころ (RPA で読んだときは付かない)。"""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    #: 反映のときに ``previewJobId`` として渡す。
+    preview_job_id: UUID = Field(alias="previewJobId")
+    months: list[ManualCsvMonthRead]
+    week_rows: int = Field(alias="weekRows")
+    #: 前回の控え・今のらく助の予定から大きく減るところ。あれば人が確かめてから反映する。
+    warnings: list[ManualCsvWarningRead] = Field(default_factory=list)
+
+
 class SmartInboundPreviewRead(BaseModel):
     """統合プレビュー: 打刻あり日=差分 (🔒実績保護)・なし日=置換、をシステムが自動判別。"""
 
@@ -918,6 +954,7 @@ class SmartInboundPreviewRead(BaseModel):
     # 置換で上書きされる「らく助で調整した訪問」(source が manual_week / manual)。
     # 0 件なら画面は何も出さない。キーは snake_case のまま返す。
     rakusuke_adjusted_replaced: list[RakusukeAdjustedReplacedRead] = Field(default_factory=list)
+    manual_csv: ManualCsvRead | None = Field(default=None, alias="manualCsv")
 
 
 class SmartInboundPreviewStatusRead(BaseModel):
@@ -942,6 +979,10 @@ class SmartInboundApplyRequest(BaseModel):
     week_start: date = Field(alias="weekStart")
     sheet_id: UUID | None = Field(default=None, alias="sheetId")
     dry_run: bool = Field(default=True, alias="dryRun")
+    # 職員が選んだ CSV のプレビューを反映するとき (無ければ今までどおり RPA で読み直す)。
+    preview_job_id: UUID | None = Field(default=None, alias="previewJobId")
+    # 大きく減る警告を人が確かめた印。警告があるのに無ければ反映しない。
+    confirm_shrink: bool = Field(default=False, alias="confirmShrink")
 
 
 class SmartInboundApplyResult(BaseModel):

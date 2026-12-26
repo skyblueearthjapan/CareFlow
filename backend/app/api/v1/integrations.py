@@ -15,7 +15,17 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    UploadFile,
+    status,
+)
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, delete, func, select, update
@@ -66,6 +76,7 @@ from app.schemas.integrations import (
     ExpandStatusRead,
     GeneratedCsvRead,
     GeocodingCacheRead,
+    HumanCheckRead,
     InactiveGroup,
     InboundApplyRequest,
     InboundApplyResult,
@@ -87,6 +98,9 @@ from app.schemas.integrations import (
     KaipokeStatusRead,
     LeaveConflictRead,
     LiveSnapshotRead,
+    ManualCsvMonthRead,
+    ManualCsvRead,
+    ManualCsvWarningRead,
     MasterReconcileGroup,
     MasterReconcileNotation,
     MasterReconcileQualification,
@@ -117,6 +131,7 @@ from app.schemas.integrations import (
 )
 from app.schemas.v2.feasibility import ImportFeasibilityRead
 from app.services.diff.engine import service_grade
+from app.services.kaipoke.csv_snapshot import count_csv_rows
 from app.services.kaipoke.expand_month import (
     allowed_expand_months,
     count_users,
@@ -124,11 +139,15 @@ from app.services.kaipoke.expand_month import (
     merge_followups,
     trim_expand_result,
 )
+from app.services.kaipoke.human_check import ensure_not_blocked, parse_human_check
 from app.services.kaipoke_client import (
+    HUMAN_CHECK_CODE,
     KaipokeApiError,
     KaipokeBusyError,
     KaipokeClient,
+    KaipokeHumanCheckError,
     get_kaipoke_client,
+    human_check_reason,
 )
 from app.services.patient_status_sync import is_schedulable_status, status_label
 from app.utils.db import try_advisory_xact_lock
@@ -363,6 +382,14 @@ def _kaipoke_dep() -> KaipokeClient:
     return get_kaipoke_client()
 
 
+async def _kaipoke_ready_dep(
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+) -> KaipokeClient:
+    """カイポケへ行く操作を始める口用: 確認画面で止まっている間は 503 で断る。"""
+    await ensure_not_blocked(kaipoke)
+    return kaipoke
+
+
 async def _kaipoke_credentials(db) -> dict[str, str] | None:
     """アプリ内設定のカイポケ認証情報 (C-1)。未設定は None (RPA は env フォールバック)。"""
     from app.services.kaipoke.credentials import get_credentials_payload
@@ -560,6 +587,9 @@ async def _notify_apply_result(db, job: KaipokeJob) -> None:
     if is_failed:
         title = "カイポケ反映が失敗しました"
         body = f"{month} の反映がエラーで終了しました。カイポケ連携画面で確認してください。"
+        summary = job.result_summary or {}
+        if summary.get("error_code") == HUMAN_CHECK_CODE:
+            body += f"\n理由: {summary.get('error')}"
     else:
         parts = []
         if failed > 0:
@@ -674,9 +704,21 @@ async def _reconcile_latest_job(
         # 展開の結果は /api/expand/result にしか無い。ここに来る apply / export の結果は
         # 別の処理のものなので取り込まず、「結果が分からない」で閉じる (12/5 レビュー)。
         payload = {}
-    if payload.get("status") == "error" or payload.get("error"):
+    _human_check = human_check_reason(payload)
+    if payload.get("status") == "error" or payload.get("error") or _human_check:
         job.status = "failed"
-        job.result_summary = {**(job.result_summary or {}), "error": payload.get("error")}
+        job.result_summary = {
+            **(job.result_summary or {}),
+            "error": payload.get("error") or _human_check,
+        }
+        if _human_check:
+            job.result_summary = {**job.result_summary, "error_code": HUMAN_CHECK_CODE}
+            # 途中まで書けた行の結果を捨てない (捨てると、送れた行まで結果不明になる)。
+            _partial = payload.get("result")
+            if isinstance(_partial, dict) and isinstance(_partial.get("details"), list):
+                job.result_summary["result"] = {
+                    k: v for k, v in _partial.items() if k != "csv_content"
+                }
     elif not payload:
         # Worker idle but no result surfaced (result lost from the ring buffer,
         # or the op — e.g. expand — has no /result endpoint). Mark completed but
@@ -704,7 +746,8 @@ async def _reconcile_latest_job(
             )
             if sheet is not None and sheet.status == "applying":
                 sheet.status = "applied" if job.status == "completed" else "failed"
-                if sheet.status == "applied":
+                # 確認画面で途中で止まったときも、送れた行があるかもしれないので同じく捨てる。
+                if sheet.status == "applied" or _human_check:
                     # 送信が通った = 保存CSV(送信前の姿)はもうカイポケと一致しない。
                     # 残すと「送ったばかりの変更」が再び未送信に見えるので捨て、
                     # 「🔄突合で取り直してください」へフェイルクローズする。
@@ -794,6 +837,7 @@ async def get_live_snapshot(
     task = raw.get("current_task") or {}
     command = task.get("command")
     running = bool(task.get("running"))
+    human_check = parse_human_check(raw)
 
     phase = processed = total = current_name = None
     success = failed = skipped = unknown = None
@@ -851,8 +895,32 @@ async def get_live_snapshot(
         logs=log_lines,
         monitor_url=settings.kaipoke_novnc_url,
         latest_job=_latest_job_read(latest),
+        human_check=HumanCheckRead(blocked=human_check.blocked, since=human_check.since),
         error=None,
     )
+
+
+@router.post(
+    "/human-check/clear",
+    response_model=HumanCheckRead,
+    summary="カイポケの確認画面による停止を解く (admin・ログインはしない)",
+)
+async def clear_human_check(
+    _user: Annotated[User, Depends(require_role("admin"))],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+) -> HumanCheckRead:
+    """RPA の停止を解くだけ。カイポケから回答をもらった後に、管理者が画面から押す。"""
+    try:
+        await kaipoke.clear_human_check()
+    except KaipokeApiError as exc:
+        detail = (
+            "今のカイポケ連携のプログラムには、停止を解く機能がありません"
+            if exc.status_code == 404
+            else "カイポケ連携のプログラムにつながらず、停止を解けませんでした。"
+            "少し待ってからもう一度押してください"
+        )
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=detail) from exc
+    return HumanCheckRead()
 
 
 @router.get(
@@ -1289,11 +1357,18 @@ async def _settle_async_expand_jobs(db, kaipoke: KaipokeClient) -> None:
         summary = dict(job.result_summary or {})
         if r_job_id == str(job.id):
             if r_status == "completed":
-                job.status = "completed"
                 summary["result"] = trim_expand_result(res.get("result"))
-            elif r_status == "failed":
+                stopped = human_check_reason(res)
+                # 途中で止まった月は「展開済み」にしない (済んだ方の結果は残す)。
+                job.status = "failed" if stopped else "completed"
+                if stopped:
+                    summary["error"] = stopped
+                    summary["error_code"] = HUMAN_CHECK_CODE
+            elif r_status in ("failed", "error"):
                 job.status = "failed"
                 summary["error"] = str(res.get("error") or "展開が失敗しました")
+                if res.get("error_code") == HUMAN_CHECK_CODE:
+                    summary["error_code"] = HUMAN_CHECK_CODE
             elif r_status == "running":
                 continue
             else:
@@ -1502,6 +1577,8 @@ async def trigger_expand(
                     "もう一度展開するときは、画面で確かめてから押してください。"
                 ),
             )
+    # 月と重なりを確かめた後で、確認画面の停止を見る (断る依頼では RPA に聞かない)。
+    await ensure_not_blocked(kaipoke)
     params: dict[str, Any] = {"op": "expand", "month": payload.month, "dry_run": False}
     if payload.mode is not None:
         params["mode"] = payload.mode
@@ -1543,6 +1620,9 @@ async def trigger_expand(
         job.status = "failed"
         job.completed_at = datetime.now(UTC)
         job.result_summary = {"error": str(exc), "body": exc.body}
+        if isinstance(exc, KaipokeHumanCheckError):
+            # 確認画面で止まっている間、RPA はログインせずに断る = 何も書いていない。
+            job.result_summary = {**job.result_summary, "not_started": True}
         # RPA が書く前に断った (4xx)・RPA につながらなかった (接続の失敗) ときは、
         # カイポケに何も書いていない。画面で「送っていません」と出し、前の結果を残す。
         _connect_failed = (
@@ -1589,7 +1669,7 @@ async def trigger_export(
     payload: IntegrationExportRequest,
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> JobAccepted:
     await _raise_if_source_job_running(db)
     job = KaipokeJob(
@@ -1637,7 +1717,7 @@ async def trigger_diff(
     payload: IntegrationDiffRequest,
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> DiffAccepted:
     await _raise_if_source_job_running(db)
     job = KaipokeJob(
@@ -1869,7 +1949,7 @@ async def trigger_diff_local(
     payload: IntegrationDiffRequest,
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> DiffAccepted:
     """差分の「正」を CareFlow に一本化する統合エンドポイント (K-2b)。
 
@@ -1990,7 +2070,7 @@ async def trigger_plan_actual_compare(
     background: BackgroundTasks,
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> JobAccepted:
     """RPA に export を 2 回 (予定 → 実績) 頼み、スナップショットとして保存する。
 
@@ -2083,7 +2163,7 @@ async def master_reconcile(
     payload: MasterReconcileRequest,
     db: DbDep,
     _user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> MasterReconcileRead:
     """カイポケ現況CSV (対象月のスケジュールに現れた氏名) を名簿の近似として、
     らく助の患者/スタッフマスタと突合する (PO発案 2026-08-21)。
@@ -2196,7 +2276,7 @@ async def trigger_apply(
     payload: IntegrationApplyRequest,
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> JobAccepted:
     await _raise_if_source_job_running(db)
     # 月をまとめて送っている途中は 409 (まとめて送る本体が中で呼ぶときだけ通る・§15)。
@@ -2634,7 +2714,7 @@ async def put_kaipoke_credentials(
 async def test_kaipoke_credentials(
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> KaipokeLoginTestResult:
     """RPA の単一スロットを短時間占有して実ログインを1回試す (noVNC で目視可)。"""
     await _raise_if_source_job_running(db)
@@ -3013,7 +3093,7 @@ async def trigger_diff_inbound(
     payload: IntegrationDiffRequest,
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> DiffAccepted:
     """提供中の週にカイポケ側で入った直し込みを差分として可視化する (書込なし)。
 
@@ -4170,7 +4250,7 @@ async def start_month_send(
     background: BackgroundTasks,
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> dict[str, Any]:
     from app.services.kaipoke import month_send as ms
 
@@ -4232,7 +4312,7 @@ async def retry_month_send(
     background: BackgroundTasks,
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> dict[str, Any]:
     from app.services.kaipoke import month_send as ms
 
@@ -4517,7 +4597,7 @@ async def events_inbound_preview(
     payload: EventsInboundPreviewRequest,
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> EventsInboundPreviewRead:
     """カイポケ個別業務(イベント)を取得して staff_events との差分計画を返す。
 
@@ -4604,7 +4684,7 @@ async def events_inbound_preview_start(
     payload: EventsInboundPreviewRequest,
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> EventsInboundStartRead:
     """イベント差分プレビューの RPA 取得を非同期で起動する (202 即返し)。
 
@@ -5058,7 +5138,7 @@ async def events_outbound_apply_start(
     payload: EventsOutboundStartRequest,
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> EventsOutboundStartRead:
     """イベント送信を非同期起動する (202 即返し・job_id で status をポーリング)。"""
     await _raise_if_source_job_running(db)
@@ -5289,6 +5369,7 @@ async def events_outbound_apply_status(
         rs = job.result_summary or {}
         return EventsOutboundStatusRead(
             status="completed",
+            error=rs.get("error"),
             summary=rs.get("summary"),
             results=rs.get("results"),
             delete_results=rs.get("delete_results"),
@@ -5351,6 +5432,14 @@ async def events_outbound_apply_status(
         "results": add_results,
         "delete_results": delete_results,
     }
+    # 途中で確認画面が出て止まった: 送れた行は上で取り込み済み。残りの理由を付ける。
+    stopped = human_check_reason(rpa)
+    if stopped:
+        job.result_summary = {
+            **job.result_summary,
+            "error": stopped,
+            "error_code": HUMAN_CHECK_CODE,
+        }
     # 連携結果レポートの明細を確定 (external_ref で突合)。
     from app.services.kaipoke.sync_report_items import finalize_event_items
 
@@ -5358,6 +5447,7 @@ async def events_outbound_apply_status(
     await _commit_or_409(db)
     return EventsOutboundStatusRead(
         status="completed",
+        error=stopped,
         summary=summary,
         results=add_results,
         delete_results=delete_results,
@@ -5408,7 +5498,7 @@ async def replace_inbound(
     payload: ReplaceInboundRequest,
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> ReplaceInboundResult:
     """対象週のらく助訪問を白紙化し、カイポケ現況で丸ごと書き直す (全置換)。
 
@@ -5840,6 +5930,7 @@ async def _compute_smart_preview(
     credentials: dict[str, str] | None,
     user_id: UUID | None,
     now: datetime,
+    csv_content: str | None = None,
 ) -> tuple[SmartInboundPreviewRead, dict[str, Any]]:
     """統合プレビューの本体 (export → 差分シート作成 → 置換 dry-run)。
 
@@ -5848,6 +5939,7 @@ async def _compute_smart_preview(
     差分シートは ``db`` に書くだけでコミットはしない (呼び出し側がジョブと一緒に
     コミットする)。export の失敗は ``KaipokeBusyError`` / ``KaipokeApiError`` の
     まま、0 件は ``_SmartPreviewEmptyError`` で返す。
+    ``csv_content`` を渡すと、RPA を呼ばずにその週の CSV を使う (職員が選んだファイル)。
 
     戻り値は (画面に返すプレビュー, ジョブの ``result_summary`` に入れる要約)。
     """
@@ -5855,13 +5947,14 @@ async def _compute_smart_preview(
     from app.services.kaipoke.local_diff import build_local_diff, export_current_week_csv
     from app.services.kaipoke.replace_inbound import replace_week_from_kaipoke
 
-    csv_content = await export_current_week_csv(
-        kaipoke=kaipoke,
-        week_start=week_start,
-        credentials=credentials,
-        db=db,
-        source_op="smart-preview",
-    )
+    if csv_content is None:
+        csv_content = await export_current_week_csv(
+            kaipoke=kaipoke,
+            week_start=week_start,
+            credentials=credentials,
+            db=db,
+            source_op="smart-preview",
+        )
 
     entries = parse_csv_from_content(csv_content, "kaipoke")
     if not entries:
@@ -5962,7 +6055,7 @@ async def smart_inbound_preview(
     payload: SmartInboundPreviewRequest,
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> SmartInboundPreviewRead:
     """打刻あり日=差分シート作成・なし日=置換dry-run、を1回のexportで実行する。
 
@@ -6166,7 +6259,7 @@ async def smart_inbound_preview_start(
     background: BackgroundTasks,
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> JobAccepted:
     """統合プレビューのジョブを立ててすぐ 202 を返し、実体はバックグラウンドで走らせる。
 
@@ -6239,6 +6332,179 @@ async def smart_inbound_preview_start(
         credentials=credentials,
     )
     return JobAccepted(job_id=job.id, kaipoke_job_id=None, status="running")
+
+
+@router.post(
+    "/smart-inbound-preview/csv",
+    response_model=SmartInboundPreviewStatusRead,
+    summary="職員が選んだカイポケの CSV から統合プレビューを作る (RPA を使わない・admin)",
+)
+async def smart_inbound_preview_csv(
+    db: DbDep,
+    user: Annotated[User, Depends(require_role("admin"))],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    week_start: Annotated[date, Form(alias="weekStart")],
+    months: Annotated[list[str], Form(description="files と同じ順の対象月 (YYYY-MM)")],
+    files: Annotated[list[UploadFile], File(description="カイポケのスケジュール表の CSV")],
+) -> SmartInboundPreviewStatusRead:
+    """確認画面で連携が止まっている間の取り込みの入口。差分・置換・反映は今のまま。
+
+    ファイルはここで確かめ (``manual_csv.build_week_csv``)、週に絞った中身をサーバーに
+    置く。反映は画面から CSV を受け取らず、置いたものを使う (見せたものと同じ CSV)。
+    ジョブは RPA で読んだときと同じ op で残すので、画面へ戻ったときの復元も同じ。
+    """
+    from app.services.kaipoke import manual_csv
+
+    await _raise_if_source_job_running(db)
+    await _smart_preview_gate(db, week_start)
+    if len(months) != len(files) or len(set(months)) != len(months) or len(files) > 2:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="月ごとに 1 つずつ、CSV のファイルを選んでください",
+        )
+    contents = {
+        m: await f.read(manual_csv.MAX_FILE_BYTES + 1) for m, f in zip(months, files, strict=True)
+    }
+    _raise_if_smart_preview_running(await _settle_smart_preview_stale(db))
+    if not await try_advisory_xact_lock(db, _SMART_PREVIEW_START_LOCK_KEY):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "ほかの方が訪問の読み込みを開始しています。少し待ってから、もう一度お試しください"
+            ),
+        )
+    try:
+        csv_content, counts = await manual_csv.build_week_csv(
+            db, week_start=week_start, files=contents
+        )
+    except manual_csv.ManualCsvError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+
+    warnings = await manual_csv.shrink_warnings(db, week_start=week_start, csv_text=csv_content)
+    protected_days, replace_days = await _smart_classify(db, week_start)
+    now = datetime.now(UTC)
+    preview, summary = await _compute_smart_preview(
+        db,
+        kaipoke=kaipoke,
+        week_start=week_start,
+        protected_days=protected_days,
+        replace_days=replace_days,
+        credentials=None,
+        user_id=user.id,
+        now=now,
+        csv_content=csv_content,
+    )
+    held = await manual_csv.hold_upload(db, week_start=week_start, csv_text=csv_content)
+    if not warnings:
+        # RPA で読んだときと同じく「最後に見たカイポケの姿」にする。大きく減っている
+        # ときは、人が確かめて反映するまで置き換えない (偽の未送信を出さないため)。
+        await manual_csv.save_plan(
+            db,
+            week_start=week_start,
+            csv_text=csv_content,
+            source_op=manual_csv.SOURCE_OP_PREVIEW,
+        )
+    job = KaipokeJob(
+        job_type="fetch",
+        week_start=week_start,
+        params={
+            "op": "smart-preview",
+            "week_start": week_start.isoformat(),
+            "protected_days": [d.isoformat() for d in protected_days],
+            "async": True,
+            "source": _MANUAL_CSV_SOURCE,
+        },
+        status="completed",
+        started_at=now,
+        created_by_user_id=user.id,
+    )
+    db.add(job)
+    await db.flush()
+    preview.manual_csv = ManualCsvRead(
+        preview_job_id=job.id,
+        months=[ManualCsvMonthRead(month=m, rows=n) for m, n in counts.items()],
+        week_rows=count_csv_rows(csv_content),
+        warnings=[ManualCsvWarningRead(key=w.key, message=w.message) for w in warnings],
+    )
+    job.completed_at = datetime.now(UTC)
+    job.result_summary = {
+        **summary,
+        "csv_sha256": held,
+        "preview": preview.model_dump(mode="json", by_alias=True),
+    }
+    await _commit_or_409(db)
+    return await _smart_preview_status_read(db, job)
+
+
+#: ``KaipokeJob.params["source"]``: 職員が選んだ CSV から作ったジョブの印。
+_MANUAL_CSV_SOURCE = "manual-csv"
+
+_MANUAL_CSV_STALE_DETAIL = (
+    "読み込んでから時間がたったか、この週がほかの取り込みで変わりました。"
+    "CSV をもう一度読み込んでください"
+)
+
+
+async def _manual_csv_for_apply(db: AsyncSession, payload: SmartInboundApplyRequest) -> str | None:
+    """反映に使う職員の CSV。RPA で読み直す反映なら None。
+
+    画面から来るのはプレビューのジョブの番号だけなので、週・シート・中身の一致を
+    サーバーの記録で確かめ、大きく減る警告も今の予定でもう一度確かめる。
+    """
+    from app.services.kaipoke import manual_csv
+
+    if payload.preview_job_id is None:
+        if payload.sheet_id is not None:
+            # 職員の CSV から作ったシートを、確かめを通らない口で反映させない。
+            jobs = (
+                await db.scalars(
+                    select(KaipokeJob).where(KaipokeJob.week_start == payload.week_start)
+                )
+            ).all()
+            if any(
+                (j.params or {}).get("source") == _MANUAL_CSV_SOURCE
+                and ((j.result_summary or {}).get("preview") or {}).get("sheetId")
+                == str(payload.sheet_id)
+                for j in jobs
+            ):
+                raise HTTPException(status.HTTP_409_CONFLICT, detail=_MANUAL_CSV_STALE_DETAIL)
+        return None
+
+    job = await db.get(KaipokeJob, payload.preview_job_id)
+    summary = (job.result_summary or {}) if job is not None else {}
+    shown = summary.get("preview") or {}
+    if (
+        job is None
+        or (job.params or {}).get("op") != "smart-preview"
+        or (job.params or {}).get("source") != _MANUAL_CSV_SOURCE
+        or job.week_start != payload.week_start
+        or shown.get("sheetId") != (str(payload.sheet_id) if payload.sheet_id else None)
+        or not await _smart_preview_restorable(db, job)
+    ):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=_MANUAL_CSV_STALE_DETAIL)
+    csv_content = await manual_csv.load_upload(
+        db, week_start=payload.week_start, expected=summary.get("csv_sha256")
+    )
+    if csv_content is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=_MANUAL_CSV_STALE_DETAIL)
+
+    warnings = await manual_csv.shrink_warnings(
+        db, week_start=payload.week_start, csv_text=csv_content
+    )
+    seen = {w.get("key") for w in (shown.get("manualCsv") or {}).get("warnings") or []}
+    if any(w.key not in seen for w in warnings):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=_MANUAL_CSV_STALE_DETAIL)
+    if seen and not payload.confirm_shrink:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "CSV の予定が、前回や今の予定より大きく減っています。"
+                "画面の注意を確かめて、印を付けてから取り込んでください"
+            ),
+        )
+    return csv_content
 
 
 async def _settle_smart_preview_stale(db: AsyncSession) -> list[KaipokeJob]:
@@ -6502,8 +6768,13 @@ async def smart_inbound_apply(
             detail=_EVENTS_GATE_DETAIL,
         )
 
+    manual_csv_content = await _manual_csv_for_apply(db, payload)
+
     # 実行時に再分類 (プレビュー後の打刻進行を安全側で反映)
     protected_days, replace_days = await _smart_classify(db, week_start)
+    if manual_csv_content is None and replace_days:
+        # この先で RPA を呼ぶ。確認画面で止まっている間は、控えを作る前に断る。
+        await ensure_not_blocked(kaipoke)
     now = datetime.now(UTC)
 
     feasibility_before: set[str] | None = None
@@ -6523,7 +6794,9 @@ async def smart_inbound_apply(
 
     # 置換対象日があるときのみ再取得 (差分のみの週は RPA 不要)
     entries = None
-    if replace_days:
+    if manual_csv_content is not None:
+        entries = parse_csv_from_content(manual_csv_content, "kaipoke")
+    elif replace_days:
         credentials = await _kaipoke_credentials(db)
         try:
             csv_content = await export_current_week_csv(
@@ -6705,6 +6978,16 @@ async def smart_inbound_apply(
         if replace_plan is not None:
             await rebase_days(db, replace_plan.per_day, now=now)
         await advance_visits(db, applied_visit_ids(diff_item_results), now=now)
+        if manual_csv_content is not None:
+            from app.services.kaipoke import manual_csv
+
+            await manual_csv.save_plan(
+                db,
+                week_start=week_start,
+                csv_text=manual_csv_content,
+                source_op=manual_csv.SOURCE_OP_APPLY,
+            )
+            await manual_csv.drop_upload(db, week_start=week_start)
         job = KaipokeJob(
             job_type="fetch",
             week_start=week_start,
@@ -6715,6 +6998,7 @@ async def smart_inbound_apply(
                 "replace_days": [d.isoformat() for d in replace_days],
                 # 跨ぎ date_change が未適用のため置換を見送った日 (監査用)。
                 "held_days": [d.isoformat() for d in sorted(held_days)],
+                **({"source": _MANUAL_CSV_SOURCE} if manual_csv_content is not None else {}),
             },
             status="completed",
             started_at=now,

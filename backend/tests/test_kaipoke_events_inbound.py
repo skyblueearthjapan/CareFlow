@@ -1358,11 +1358,12 @@ _GUARD_EXEMPT = {
     "reconcile_jobs",
     "start_month_send",
     "retry_month_send",
+    "clear_human_check",  # 停止を解くだけ (カイポケへは行かない)
 }
 
 
 def test_every_rpa_post_entry_checks_source_jobs() -> None:
-    """``_kaipoke_dep`` に依存する POST の入口は、段階 0 の取り直しの 409 を必ず通る。"""
+    """RPA へ行く POST の入口は、段階 0 の取り直しの 409 を必ず通る。"""
     import ast
     from pathlib import Path
 
@@ -1378,7 +1379,8 @@ def test_every_rpa_post_entry_checks_source_jobs() -> None:
             isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr == "post"
             for d in node.decorator_list
         )
-        if not is_post or "_kaipoke_dep" not in ast.unparse(node.args):
+        args = ast.unparse(node.args)
+        if not is_post or not ("_kaipoke_dep" in args or "_kaipoke_ready_dep" in args):
             continue
         checked += 1
         guarded = any(

@@ -36,7 +36,9 @@ from app.models.kaipoke_job import KaipokeJob, KaipokeJobItem
 from app.models.kaipoke_month_send import KaipokeMonthSend
 from app.models.user import User
 from app.models.visit import Visit
+from app.services.kaipoke.human_check import read_human_check
 from app.services.kaipoke.send_check import INCOMPLETE_REASON, empty_send_check
+from app.services.kaipoke_client import HUMAN_CHECK_MESSAGE, KaipokeHumanCheckError
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -102,6 +104,7 @@ _PLAIN_REASONS: Final = {
     "grade_change_rollback": "追加できず、前の予定に戻しました",
     "add_failed_row_lost": "追加できず、前の予定も消えました（カイポケで入れてください）",
     "add_failed_old_row_intact": "追加できませんでした（前の予定はそのままです）",
+    "human_check": "カイポケの確認画面が出たため、送っていません",
     "not_attempted_page_broken": "通信や画面の失敗が続いたため、送っていません",
     "not_attempted_after_unknown": "前の行が書けたか分からないため、送っていません",
     "invalid_date_from": "変える前の日付が読めませんでした",
@@ -746,10 +749,14 @@ class DueTick:
         return {"started": self.started, "waiting": self.waiting, "dropped": self.dropped}
 
 
-async def run_due(db: AsyncSession, now: datetime | None = None) -> DueTick:
+async def run_due(
+    db: AsyncSession, now: datetime | None = None, *, client: KaipokeClient | None = None
+) -> DueTick:
     """予約の時刻を過ぎた 1 回を始める (cron から)。呼び出し側は ``started`` を背景で流す。
 
     ほかのカイポケの操作が動いていれば次の回まで待つ。3 時間を過ぎたら取り下げて知らせる。
+    ``client`` を渡すと、カイポケの確認画面で止まっている間も同じように待つ (予約は残し、
+    解けたら次の回に始める。3 時間を過ぎたら、止めていたことを理由に書いて取り下げる)。
     """
     from app.services.kaipoke.sources import active_rpa_jobs
 
@@ -770,12 +777,17 @@ async def run_due(db: AsyncSession, now: datetime | None = None) -> DueTick:
     )
     if run is None:
         return tick
+    blocked = client is not None and (await read_human_check(client)).blocked
     at = _aware(run.scheduled_at)
     if at is not None and current - at > SCHEDULE_GIVE_UP:
-        if await _drop(
-            db, run, "予約の時刻から 3 時間を過ぎても始められませんでした（送っていません）"
-        ):
+        reason = "予約の時刻から 3 時間を過ぎても始められませんでした（送っていません）"
+        if blocked:
+            reason += f"。{HUMAN_CHECK_MESSAGE}"
+        if await _drop(db, run, reason):
             tick.dropped.append(str(run.id))
+        return tick
+    if blocked:
+        tick.waiting.append(str(run.id))
         return tick
     # 週ごとの送信がジョブを作る間は待つ (同じ鍵・下の commit で外れる)。
     try:
@@ -846,7 +858,8 @@ async def _drop(db: AsyncSession, run: KaipokeMonthSend, reason: str) -> bool:
 class Steps:
     """週ごとの 1 歩 (試験で差し替える)。既定は ``default_steps`` (今の口の関数を呼ぶ)。"""
 
-    #: カイポケが塞がっていれば理由、空いていれば None。
+    #: カイポケが塞がっていれば理由、空いていれば None。確認画面で止まっていれば
+    #: ``KaipokeHumanCheckError`` (``diff``・``apply`` も同じ)。
     busy: Callable[[AsyncSession], Awaitable[str | None]]
     #: 読み直して比べる → シートの id。StepConflictError / StepFailedError。
     diff: Callable[[AsyncSession, User, date], Awaitable[uuid.UUID]]
@@ -878,6 +891,8 @@ def default_steps(client: KaipokeClient) -> Steps:
             res = await api.trigger_diff_local(payload, db, user, client)
         except HTTPException as exc:
             await db.rollback()
+            if isinstance(exc.__cause__, KaipokeHumanCheckError):
+                raise exc.__cause__ from exc
             if exc.status_code == 409:
                 raise StepConflictError(str(exc.detail)) from exc
             raise StepFailedError("カイポケを読み直せませんでした") from exc
@@ -889,6 +904,8 @@ def default_steps(client: KaipokeClient) -> Steps:
             res = await api.trigger_apply(payload, db, user, client)
         except HTTPException as exc:
             await db.rollback()
+            if isinstance(exc.__cause__, KaipokeHumanCheckError):
+                raise exc.__cause__ from exc
             if exc.status_code == 409:
                 raise StepConflictError(str(exc.detail)) from exc
             if exc.status_code == 422:
@@ -1205,9 +1222,12 @@ async def _run_month_send(
                 break
     except _StoppedError:
         final_state = "stopped"
-        for w in weeks:
-            if w["state"] in (W_READING, W_SENDING) and not w.get("apply_job_id"):
-                w["state"] = W_WAITING
+        _back_to_waiting(weeks)
+    except KaipokeHumanCheckError as exc:
+        # カイポケの確認画面で止まっている: 待っても空かないので、残りの週へ進まない。
+        await db.rollback()
+        final_state, error = "failed", str(exc)
+        _back_to_waiting(weeks)
     except asyncio.CancelledError:
         # らく助が止まるとき: 例外のときと同じに、途中の週を閉じてから終える。
         # 書きかけのトランザクションを捨ててから閉じる (止まり方によっては残っているため)。
@@ -1222,6 +1242,13 @@ async def _run_month_send(
         _close_interrupted(weeks)
     await _finish(db, run_id, weeks, state=final_state, error=error)
     return await _load(db, run_id)
+
+
+def _back_to_waiting(weeks: list[dict[str, Any]]) -> None:
+    """まだ送っていない途中の週を待ちに戻す (``_finish`` が「送っていない」で閉じる)。"""
+    for w in weeks:
+        if w["state"] in (W_READING, W_SENDING) and not w.get("apply_job_id"):
+            w["state"] = W_WAITING
 
 
 async def _close_cancelled(

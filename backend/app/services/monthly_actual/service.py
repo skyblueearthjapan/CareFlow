@@ -48,6 +48,7 @@ from app.services.checkin.actuals import as_utc, load_actuals
 from app.services.kaipoke import sources
 from app.services.kaipoke.credentials import get_credentials_payload
 from app.services.kaipoke.csv_snapshot import get_latest, save_snapshot
+from app.services.kaipoke.human_check import read_human_check
 from app.services.kaipoke.plan_actual_compare import VISIT_BUSINESS_TYPES, norm_time
 from app.services.kaipoke.plan_actual_fetch import _export_one
 from app.services.kaipoke.sources import (
@@ -56,7 +57,7 @@ from app.services.kaipoke.sources import (
     RpaJobConflictError,
     SourceJobCancelledError,
 )
-from app.services.kaipoke_client import KaipokeApiError
+from app.services.kaipoke_client import HUMAN_CHECK_MESSAGE, KaipokeApiError, human_check_reason
 from app.services.monthly_actual import judge as rules
 
 if TYPE_CHECKING:
@@ -1202,6 +1203,10 @@ async def ingest_rpa_result(
         done_by_phase[phase] = len(rows)
         summary["done_by_phase"] = done_by_phase
         summary["done"] = sum(int(n or 0) for n in done_by_phase.values())
+        # 途中で確認画面が出て止まった: 済んだ行は上で書いた。続きを送らず、理由を付けて閉じる。
+        stopped = human_check_reason(rpa)
+        if stopped:
+            summary["human_check"] = stopped
         job.result_summary = summary
         job.updated_at = now
     await db.commit()
@@ -1604,8 +1609,12 @@ async def run_apply(
             ok = await _run_phase(
                 db, client, job_id, phase=phase, body={**base, "items": items}, deadline=deadline
             )
+            job = await db.get(KaipokeJob, job_id, populate_existing=True)
             if not ok:
-                return await db.get(KaipokeJob, job_id, populate_existing=True)
+                return job
+            stopped = ((job.result_summary if job else None) or {}).get("human_check")
+            if stopped:
+                return await finish_apply(db, job_id, error=stopped)
 
         job = await db.get(KaipokeJob, job_id, populate_existing=True)
         assert job is not None
@@ -1676,7 +1685,8 @@ async def poll_apply_status(db: AsyncSession, client: KaipokeClient, run: Monthl
             await db.rollback()
         return
     if outcome == "completed" and stale:
-        await finish_apply(db, job.id)
+        job = await db.get(KaipokeJob, job.id, populate_existing=True) or job
+        await finish_apply(db, job.id, error=(job.result_summary or {}).get("human_check"))
 
 
 # --- 取り直し -------------------------------------------------------------------------
@@ -1832,12 +1842,15 @@ class ScheduleTick:
         return {"started": self.started, "waiting": self.waiting, "dropped": self.dropped}
 
 
-async def run_due_schedules(db: AsyncSession, now: datetime | None = None) -> ScheduleTick:
+async def run_due_schedules(
+    db: AsyncSession, now: datetime | None = None, *, client: KaipokeClient | None = None
+) -> ScheduleTick:
     """予約の時刻を過ぎた月の反映を始める (cron から)。始めたジョブは ``started[].job_id``。
 
     ほかの RPA のジョブが動いていれば次の回まで待つ (予約を残す)。予約の時刻から 3 時間を
     過ぎていれば、理由を問わず (cron が止まっていた・ずっと塞がっていた) 予約を取り下げて
     管理者に知らせる。送る行が無い・試しを通っていなければ取り下げる。
+    ``client`` を渡すと、カイポケの確認画面で止まっている間も同じように予約を残して待つ。
     呼び出し側は ``started`` のジョブを ``run_apply_job`` で背景に流す。
     """
     current = now or datetime.now(UTC)
@@ -1854,12 +1867,17 @@ async def run_due_schedules(db: AsyncSession, now: datetime | None = None) -> Sc
     ]
     await db.commit()
     tick = ScheduleTick(started=[], waiting=[], dropped=[])
+    blocked = bool(plans) and client is not None and (await read_human_check(client)).blocked
     for month, dry_run, user_id, at in plans:
         if at is not None and current - at > SCHEDULE_GIVE_UP:
-            await _drop_schedule(
-                db, month, "予約の時刻から 3 時間を過ぎても始められませんでした（流していません）"
-            )
+            reason = "予約の時刻から 3 時間を過ぎても始められませんでした（流していません）"
+            if blocked:
+                reason += f"。{HUMAN_CHECK_MESSAGE}"
+            await _drop_schedule(db, month, reason)
             tick.dropped.append({"month": month, "reason": "late"})
+            continue
+        if blocked:
+            tick.waiting.append({"month": month})
             continue
         try:
             job = await start_apply(db, month=month, user_id=user_id, dry_run=dry_run)

@@ -48,6 +48,7 @@ from app.schemas.v2.acceptance_matrix import (
     WeekOverrideRead,
     WeekOverrideUpsert,
 )
+from app.services.kaipoke.human_check import ensure_not_blocked
 from app.services.kaipoke.sources import OP_ACCEPTANCE_REFRESH, RpaJobConflictError
 from app.services.kaipoke_client import KaipokeClient, get_kaipoke_client
 from app.services.scheduling.acceptance_matrix_service import compute_acceptance_matrix
@@ -73,6 +74,14 @@ router = APIRouter()
 def _kaipoke_dep() -> KaipokeClient:
     """RPA のクライアント (試験は ``kaipoke_client.set_test_client`` で差し替える)。"""
     return get_kaipoke_client()
+
+
+async def _kaipoke_ready_dep(
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+) -> KaipokeClient:
+    """カイポケへ行く操作を始める口用: 確認画面で止まっている間は 503 で断る。"""
+    await ensure_not_blocked(kaipoke)
+    return kaipoke
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +139,7 @@ async def refresh_strict_sources(
     background: BackgroundTasks,
     db: DbDep,
     user: Annotated[User, Depends(require_role("admin"))],
-    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)],
 ) -> dict[str, Any]:
     """取る月・週を決め、段階 0 の仕組みでジョブを立てる。RPA を使う他のジョブがあれば 409。
 

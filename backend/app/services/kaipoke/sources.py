@@ -38,10 +38,15 @@ from app.models.kaipoke_source_snapshot import KaipokeSourceSnapshot
 from app.services.kaipoke.credentials import get_credentials_payload
 from app.services.kaipoke.events_inbound import EventsFetchError
 from app.services.kaipoke.events_inbound import fetch_week_tasks as rpa_fetch_week_tasks
+from app.services.kaipoke.human_check import raise_if_blocked
 from app.services.kaipoke.inbound import load_staff_name_index
 from app.services.kaipoke.name_match import match_name
 from app.services.kaipoke.plan_actual_fetch import _export_one
-from app.services.kaipoke_client import KaipokeApiError, KaipokeBusyError
+from app.services.kaipoke_client import (
+    KaipokeApiError,
+    KaipokeBusyError,
+    KaipokeHumanCheckError,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -176,6 +181,8 @@ class SourceFetchResult:
     snapshot_id: uuid.UUID | None = None
     #: らく助の職員に結び付かなかった名前 → 件数 (黙って捨てない)。
     unmatched_names: dict[str, int] = field(default_factory=dict)
+    #: カイポケの確認画面で止まっていて取れなかった (残りも取れないので、ここで打ち切る)。
+    human_check: bool = False
 
     def as_summary(self) -> dict[str, Any]:
         return {
@@ -367,7 +374,10 @@ async def finish_source_job(
 async def _rpa_busy_reason(
     db: AsyncSession, client: KaipokeClient, *, job_id: uuid.UUID | None
 ) -> str | None:
-    """RPA が使えなければ理由、使えれば None。読んだらトランザクションを閉じてから RPA を見る。"""
+    """RPA が使えなければ理由、使えれば None。読んだらトランザクションを閉じてから RPA を見る。
+
+    カイポケの確認画面で止まっているときは、待っても空かないので ``KaipokeHumanCheckError``。
+    """
     others = await active_rpa_jobs(db, exclude_job_id=job_id)
     await db.commit()
     if others:
@@ -376,6 +386,7 @@ async def _rpa_busy_reason(
         raw = await client.status()
     except KaipokeApiError as exc:
         return f"カイポケの状態を確かめられませんでした（{exc}）"
+    raise_if_blocked(raw)
     if bool((raw.get("current_task") or {}).get("running")):
         return _MSG_RPA_BUSY
     return None
@@ -597,9 +608,11 @@ async def fetch_month_csv(
         else:
             csv_text = await _call()
     except (RpaUnavailableError, KaipokeApiError) as exc:
-        return await _store(
+        failed = await _store(
             db, kind=kind, period_start=period_start, job_id=job_id, error=_short(exc)
         )
+        failed.human_check = isinstance(exc, KaipokeHumanCheckError)
+        return failed
 
     rows = parse_csv_rows(csv_text)
     names = [
@@ -644,9 +657,11 @@ async def fetch_week_tasks(
             # 次の本へ (次の呼び出しが動いている取得の結果の置き場を上書きしないように)。
             if not await _wait_rpa_idle(db, client, job_id=job_id):
                 error = _short(f"{error}（時間切れのあと{_MSG_RPA_BUSY}）")
-        return await _store(
+        failed = await _store(
             db, kind=KIND_TASKS, period_start=week_start, job_id=job_id, error=error
         )
+        failed.human_check = isinstance(exc, KaipokeHumanCheckError)
+        return failed
 
     tasks = list(result.get("tasks") or [])
     names = [
@@ -690,6 +705,7 @@ async def run_source_job(
 
     * 1 本ごとに保存・commit し、ジョブの ``updated_at`` と進み具合を書き戻す。
     * 1 本の失敗は ``result_summary.failed[]`` に入れて次へ (最後は ``completed``)。
+    * カイポケの確認画面で止まっていたら、残りを取りに行かずに ``failed`` で閉じる。
     * 途中でジョブが取り消されたら、そこで止めて書き換えない。
     * 思わぬ例外のときは rollback して ``finish_source_job(error=...)`` で ``failed`` に閉じる。
     """
@@ -702,6 +718,8 @@ async def run_source_job(
                 month = f"{spec.period.year:04d}-{spec.period.month:02d}"
                 result = await fetch_month_csv(db, client, spec.kind, month, job_id=job_id)
             results.append(result)
+            if result.human_check:
+                return await finish_source_job(db, job_id, results, error=result.error)
     except SourceJobCancelledError:
         await db.rollback()
         return await db.get(KaipokeJob, job_id, populate_existing=True)

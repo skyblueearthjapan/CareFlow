@@ -18,6 +18,10 @@ os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 os.environ["JWT_SECRET"] = "test-secret-key-which-is-32-chars-long!"
 os.environ["APP_ENV"] = "test"
 os.environ["CORS_ORIGINS"] = "http://localhost:3000"
+# クライアントを差し替えていない試験が、本物の RPA (kaipoke-api) へつながらないようにする。
+# ポート 9 はどこも待ち受けていないので、すぐ「つながらない」になる。
+os.environ["KAIPOKE_API_BASE_URL"] = "http://127.0.0.1:9"
+os.environ["KAIPOKE_API_TOKEN"] = ""
 
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402

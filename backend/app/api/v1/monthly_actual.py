@@ -41,6 +41,7 @@ from app.core.deps import DbDep, ViewAllUser, require_role
 from app.models.business_profile import BusinessProfile
 from app.models.kaipoke_job import KaipokeJob
 from app.models.user import User
+from app.services.kaipoke.human_check import ensure_not_blocked
 from app.services.kaipoke.sources import RpaJobConflictError, evening_warning
 from app.services.kaipoke_client import KaipokeApiError, KaipokeClient, get_kaipoke_client
 from app.services.monthly_actual import service as svc
@@ -61,7 +62,16 @@ def _kaipoke_dep() -> KaipokeClient:
     return get_kaipoke_client()
 
 
+async def _kaipoke_ready_dep(
+    kaipoke: Annotated[KaipokeClient, Depends(_kaipoke_dep)],
+) -> KaipokeClient:
+    """カイポケへ行く操作を始める口用: 確認画面で止まっている間は 503 で断る。"""
+    await ensure_not_blocked(kaipoke)
+    return kaipoke
+
+
 KaipokeDep = Annotated[KaipokeClient, Depends(_kaipoke_dep)]
+KaipokeReadyDep = Annotated[KaipokeClient, Depends(_kaipoke_ready_dep)]
 
 
 class RowPatch(BaseModel):
@@ -157,7 +167,7 @@ async def run_scheduled(
     if sending is not None and sending.state == "running":
         out: dict[str, Any] = {"started": [], "waiting": [], "dropped": [], "held": True}
     else:
-        tick = await svc.run_due_schedules(db)
+        tick = await svc.run_due_schedules(db, client=kaipoke)
         for started in tick.started:
             background.add_task(
                 svc.run_apply_job, job_id=uuid.UUID(started["job_id"]), client=kaipoke
@@ -166,7 +176,7 @@ async def run_scheduled(
     # 連携の画面の「月をまとめて送る」の今夜 22 時の予約も、この cron で始める
     # (VPS の cron を増やさない・設計 renkei-page-redesign §15-1)。月の実績が始めた直後は
     # カイポケが塞がっているので、そちらは次の回まで待つ。
-    month_tick = await month_send.run_due(db)
+    month_tick = await month_send.run_due(db, client=kaipoke)
     for run_id in month_tick.started:
         background.add_task(month_send.run_month_send_job, run_id=uuid.UUID(run_id), client=kaipoke)
     out["month_send"] = month_tick.as_dict()
@@ -217,7 +227,7 @@ async def refresh_month(
     background: BackgroundTasks,
     db: DbDep,
     user: AdminDep,
-    kaipoke: KaipokeDep,
+    kaipoke: KaipokeReadyDep,
 ) -> dict[str, Any]:
     await _ensure_rpa_idle(kaipoke)
     try:
@@ -282,7 +292,7 @@ async def apply_month(
     background: BackgroundTasks,
     db: DbDep,
     user: AdminDep,
-    kaipoke: KaipokeDep,
+    kaipoke: KaipokeReadyDep,
 ) -> dict[str, Any]:
     """過去の月だけ。反映の途中・送る行が無い・同じカイポケの行を 2 件が指す → 409 / 422。
 
@@ -355,7 +365,11 @@ async def apply_status(
 
 @router.post("/{month}/schedule", summary="月の実績: 夜に流す予約 (既定は今夜 22:00 JST・admin)")
 async def schedule_month(
-    month: MonthPath, payload: ScheduleRequest, db: DbDep, user: AdminDep
+    month: MonthPath,
+    payload: ScheduleRequest,
+    db: DbDep,
+    user: AdminDep,
+    _kaipoke: KaipokeReadyDep,
 ) -> dict[str, Any]:
     """予約の時刻を過ぎると、VPS の cron (``POST /monthly-actual/scheduled/run``) が反映を始める。"""
     try:
