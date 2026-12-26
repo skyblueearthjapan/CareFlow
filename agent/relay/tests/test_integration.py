@@ -14,14 +14,13 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from relaykit import AGENT, FIXTURES, Rig, fake_auth, plan
+from relaykit import AGENT, FIXTURES, Rig, fake_auth, file_store, plan
 from relay.checkpoint import create_checkpoint_app
 from relay.config import RelayConfig, sqlalchemy_url
 from relay.normalize import ClaudeNormalizer
 from relay.public import PLAN_CSP, create_public_app
 from relay.runner import FORBIDDEN_ENV, RunnerSession, claude_env
 from relay.service import RelayService, default_runner_factory
-from relay.store import SqlStore
 
 from rk.transport import RELAY_TOKEN_HEADER
 
@@ -159,7 +158,7 @@ DEPLOY_ENV = {
 }
 
 
-def test_config_reads_deploy_names(monkeypatch):
+def test_config_reads_deploy_names(monkeypatch, tmp_path):
     for k in list(DEPLOY_ENV) + ["RK_IDENTIFIER", "RK_PASSWORD", "AGENT_RELAY_LAUNCH", "AGENT_RELAY_DB_URL"]:
         monkeypatch.delenv(k, raising=False)
     for k, v in DEPLOY_ENV.items():
@@ -179,7 +178,7 @@ def test_config_reads_deploy_names(monkeypatch):
     assert c.backup_dir == Path("/backups") and c.max_cli == 1 and c.min_mem_mb == 900
     import os
     assert os.environ["RK_IDENTIFIER"] == "rakusuke-agent" and os.environ["RK_PASSWORD"] == "pw"
-    svc = RelayService(c, SqlStore("sqlite://"))
+    svc = RelayService(c, file_store(tmp_path))
     assert default_runner_factory(c).__qualname__.startswith("sandbox_runner_factory")
     assert svc.runner_factory.__qualname__.startswith("sandbox_runner_factory")
 
@@ -356,3 +355,22 @@ def test_cors_only_for_allowed_origin(tmp_path):
         bad = c.options("/agent-relay/sessions", headers={"Origin": "https://evil.example",
                                                           "Access-Control-Request-Method": "POST"})
         assert "access-control-allow-origin" not in bad.headers
+
+
+def test_rig_store_stands_concurrent_use(tmp_path):
+    """試験の store を、いくつもの処理から同時に使っても、記録が消えず例外も出ない。"""
+    from concurrent.futures import ThreadPoolExecutor
+    rig = Rig(tmp_path)
+    s, _ = rig.session()
+
+    def work(n):
+        for i in range(25):
+            rig.store.append_event(s["id"], 0, {"type": "status", "state": "working"})
+            rig.store.set_setting(f"k{n}", i)
+            rig.store.update_session(s["id"], title=f"{n}-{i}")
+            rig.store.list_events(s["id"])
+            assert rig.store.get_setting(f"k{n}") == i
+    with ThreadPoolExecutor(6) as ex:
+        for f in [ex.submit(work, n) for n in range(6)]:
+            f.result()
+    assert [e["seq"] for e in rig.store.list_events(s["id"])] == list(range(1, 151))

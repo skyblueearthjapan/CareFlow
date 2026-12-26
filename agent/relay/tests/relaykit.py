@@ -9,6 +9,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import sqlalchemy as sa
 
 AGENT = Path(__file__).resolve().parents[2]
 if str(AGENT) not in sys.path:
@@ -18,6 +19,7 @@ from rk.opsbase import Op, register  # noqa: E402
 
 from relay.auth import User  # noqa: E402
 from relay.config import RelayConfig  # noqa: E402
+from relay.db import Base  # noqa: E402
 from relay.execs import record_backup  # noqa: E402
 from relay.normalize import ClaudeNormalizer  # noqa: E402
 from relay.runner import FakeSession  # noqa: E402
@@ -133,14 +135,38 @@ def plan(to="S9", title="試験の案", **extra):
     return p
 
 
+_STORES: list[tuple[SqlStore, Path]] = []
+
+
+def file_store(folder: Path) -> SqlStore:
+    """一時フォルダーのファイルの SQLite。メモリの SQLite は 1 本の接続を分け合うので、同時に使うと記録が消える。"""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"relay-test-{len(_STORES)}.db"
+    store = SqlStore(f"sqlite:///{path.as_posix()}", create=False)
+    # 試験の記録は残さなくてよいので、ディスクへの書き込みを待たない（速さのため）
+    sa.event.listen(store.engine.pool, "connect",
+                    lambda c, _: c.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF;").close())
+    Base.metadata.create_all(store.engine)
+    _STORES.append((store, path))
+    return store
+
+
+def close_stores() -> None:
+    """接続を閉じてから消す（Windows は、開いているファイルを消せない）。"""
+    while _STORES:
+        store, path = _STORES.pop()
+        store.engine.dispose()
+        path.unlink(missing_ok=True)
+
+
 class Rig:
-    """中継一式（SQLite のメモリ・偽の backend・偽の CLI）。"""
+    """中継一式（一時ファイルの SQLite・偽の backend・偽の CLI）。"""
 
     def __init__(self, tmp_path: Path, fixture: str | None = "claude_ask_then_tool.jsonl", disk=None, **cfg_kw):
         self.clock = Clock()
         self.cfg = RelayConfig(enabled=True, db_url="sqlite://", data_dir=tmp_path, agent_dir=AGENT,
                                allowed_origins=["https://carelink.kaipoke-api.net"], **cfg_kw)
-        self.store = SqlStore("sqlite://")
+        self.store = file_store(tmp_path)
         self.backend = FakeBackend()
         self.sql = FakeSql()
         self.fixture = fixture
