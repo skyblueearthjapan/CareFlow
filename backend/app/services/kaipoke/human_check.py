@@ -70,7 +70,8 @@ def parse_human_check(raw: Any) -> HumanCheckState:
         and assist.get("enabled") is True
         and isinstance(hold, dict)
         and hold.get("held") is not True
-        and bool(hold.get("lost_reason"))
+        # つながっている間に確認画面が出て止まったときは、確認画面の文のままにする。
+        and hold.get("lost_reason") not in (None, "", HUMAN_CHECK_CODE)
     )
     return HumanCheckState(blocked=True, since=since, lost=lost)
 

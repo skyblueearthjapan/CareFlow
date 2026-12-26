@@ -70,7 +70,8 @@ import {
   flagChips,
   pendingRows,
   record2ReasonLabel,
-  resultReasonLabel,
+  record2Note,
+  resultNote,
 } from '../_components/monthly-actual/monthlyActualFormat';
 
 function makeRow(over: Partial<MonthlyActualRow> = {}): MonthlyActualRow {
@@ -729,8 +730,17 @@ describe('記録書Ⅱ', () => {
       '保存後に時刻のほかの欄も違った・カイポケで確かめる',
     );
     expect(record2ReasonLabel('human_check')).toBe('カイポケの確認画面が出たため、送っていません');
-    expect(resultReasonLabel('human_check')).toBe('カイポケの確認画面が出たため、送っていません');
-    expect(resultReasonLabel(null)).toBeNull();
+    expect(resultNote('human_check')).toBe('カイポケの確認画面が出たため、送っていません');
+    expect(resultNote(null)).toBeNull();
+    expect(resultNote('exception', '通信が切れました')).toBe('通信が切れました');
+    // つながりが切れたときは決まった文だけを出し、カイポケ側の文を重ねない。
+    const lost = 'カイポケとのつながりが切れたため、送っていません';
+    expect(resultNote('login_lost', 'カイポケのログインが切れたため送っていません')).toBe(lost);
+    expect(record2Note('login_lost', 'カイポケのログインが切れたため送っていません')).toBe(lost);
+    expect(record2Note('login_held', '保っているログインでは動かせない処理のため')).toBe(
+      '今のつながり方では送れない処理のため、送っていません',
+    );
+    expect(record2Note('no_change', '補足')).toBe('同じ時刻 / 補足');
     expect(record2ReasonLabel('locked')).toBe('時刻を選べない画面だった・カイポケで確かめる');
   });
 

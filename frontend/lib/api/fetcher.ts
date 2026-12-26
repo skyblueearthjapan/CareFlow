@@ -43,6 +43,7 @@ export interface FetcherOptions extends RequestInit {
 
 export async function refreshAccessToken(
   refreshToken: string,
+  signal?: AbortSignal,
 ): Promise<{ accessToken: string; refreshToken: string } | null> {
   try {
     const res = await fetch(`${resolveBaseUrl()}/api/v1/auth/refresh`, {
@@ -50,6 +51,7 @@ export async function refreshAccessToken(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refresh_token: refreshToken }),
       cache: 'no-store',
+      signal,
     });
     if (!res.ok) return null;
     const body = (await res.json()) as { access_token?: string; refresh_token?: string };

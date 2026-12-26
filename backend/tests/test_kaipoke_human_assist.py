@@ -350,14 +350,25 @@ async def test_cancel_that_lost_the_race_says_passed(client, db, rpa) -> None:
 
 
 @pytest.mark.asyncio
-async def test_start_that_cannot_be_recorded_is_cancelled(client, db, rpa, monkeypatch) -> None:
+@pytest.mark.parametrize("rollback_fails", [False, True])
+async def test_start_that_cannot_be_recorded_is_cancelled(
+    client, db, rpa, monkeypatch, rollback_fails
+) -> None:
     from app.api.v1 import kaipoke_assist
 
+    me = await _user(db, "me")
+
     async def broken(*_a, **_k):
+        if rollback_fails:
+            monkeypatch.setattr(db, "rollback", down)
         raise RuntimeError("db")
 
+    async def down():
+        monkeypatch.undo()
+        assert rpa.paths() == [f"{RPA}/start", f"{RPA}/a-1/cancel"]  # 先に「やめる」を送っている
+        raise RuntimeError("db is gone")
+
     monkeypatch.setattr(kaipoke_assist, "record", broken)
-    me = await _user(db, "me")
     res = await client.post(f"{ASSIST}/start", headers=me)
     assert res.status_code == 502 and "記録を残せなかった" in res.json()["detail"]
     assert rpa.paths() == [f"{RPA}/start", f"{RPA}/a-1/cancel"]
@@ -512,7 +523,11 @@ async def test_stop_says_not_connected_when_the_login_was_lost(client, db, rpa) 
     assert live["humanCheck"]["blocked"] is True and live["humanCheck"]["lost"] is True
     assert parse_human_check(rpa.status).message.startswith("カイポケとつながっていないため")
     # 旗が切のとき・確認画面で止まったときは、今までの文。
-    for other in ({"human_assist": {"enabled": False}}, {"session_hold": {"held": False}}):
+    for other in (
+        {"human_assist": {"enabled": False}},
+        {"session_hold": {"held": False}},
+        {"session_hold": {"held": False, "lost_reason": "human_check"}},
+    ):
         state = parse_human_check({**rpa.status, **other})
         assert state.blocked and not state.lost and "確認画面が出たため" in state.message
 
@@ -569,6 +584,7 @@ async def test_start_uses_the_saved_credentials(client, db, rpa, monkeypatch) ->
     [
         ("login_rejected", "接続設定"),
         ("office_number_mismatch", "事業所番号"),
+        ("office_number_unset", "保守の担当へ伝えて"),
         ("hold_check_failed", "今のつながり"),
         ("state_not_saved", "つながりを残せません"),
         ("login_failed", "ログインできません"),

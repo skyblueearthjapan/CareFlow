@@ -48,7 +48,11 @@ from app.services.checkin.actuals import as_utc, load_actuals
 from app.services.kaipoke import sources
 from app.services.kaipoke.credentials import get_credentials_payload
 from app.services.kaipoke.csv_snapshot import get_latest, save_snapshot
-from app.services.kaipoke.human_check import HumanCheckState, read_human_check
+from app.services.kaipoke.human_check import (
+    NOT_CONNECTED_MESSAGE,
+    HumanCheckState,
+    read_human_check,
+)
 from app.services.kaipoke.plan_actual_compare import VISIT_BUSINESS_TYPES, norm_time
 from app.services.kaipoke.plan_actual_fetch import _export_one
 from app.services.kaipoke.sources import (
@@ -57,7 +61,13 @@ from app.services.kaipoke.sources import (
     RpaJobConflictError,
     SourceJobCancelledError,
 )
-from app.services.kaipoke_client import KaipokeApiError, human_check_reason
+from app.services.kaipoke.sync_report_items import stop_reason
+from app.services.kaipoke_client import (
+    HUMAN_CHECK_CODE,
+    HUMAN_CHECK_MESSAGE,
+    KaipokeApiError,
+    human_check_reason,
+)
 from app.services.monthly_actual import judge as rules
 
 if TYPE_CHECKING:
@@ -1120,6 +1130,24 @@ async def ingest_rpa_result(
     dry_run = bool((job.params or {}).get("dry_run"))
     now = datetime.now(UTC)
     by_id: dict[uuid.UUID, dict[str, Any]] = {}
+    # 止めた訳は、文の無い行もあるので、同じ結果のほかの行の文でも見分ける。
+    notes = " ".join(
+        str(text)
+        for d in details
+        if isinstance(d, dict)
+        for text in (d.get("message"), _care_record_message(d))
+        if text
+    )
+
+    reasons: set[str] = set()
+
+    def _reason(value: Any, own: str | None) -> str | None:
+        if not value:
+            return None
+        code = (stop_reason(str(value), own or notes) or "")[:40]
+        reasons.add(code)
+        return code
+
     for d in details:
         if not isinstance(d, dict):
             continue
@@ -1155,26 +1183,24 @@ async def ingest_rpa_result(
             continue
         if care_phase:
             row.care_record_status = str(d.get("status") or RPA_ERROR)[:16]
-            row.care_record_reason = (str(d["reason"])[:40]) if d.get("reason") else None
             row.care_record_message = _detail_message(d)
+            row.care_record_reason = _reason(d.get("reason"), row.care_record_message)
             row.care_record_dry_run = dry_run
             row.care_record_at = now
             if dry_run:
                 row.dry_run_ok_sig = dry_run_sig(row) if _care_record_ok(row) else None
             continue
         row.apply_status = str(d.get("status") or RPA_ERROR)[:16]
-        row.apply_reason = (str(d["reason"])[:40]) if d.get("reason") else None
         row.apply_message = _detail_message(d)
+        row.apply_reason = _reason(d.get("reason"), row.apply_message)
         row.apply_dry_run = dry_run
         row.applied_at = now
         if with_care:
             care_status = d.get("care_record_status")
             # 記録書Ⅱの結果が無い (記録書Ⅱを扱わない RPA など) ときは、送っていない扱いに戻す。
             row.care_record_status = str(care_status)[:16] if care_status else None
-            row.care_record_reason = (
-                str(d["care_record_reason"])[:40] if d.get("care_record_reason") else None
-            )
             row.care_record_message = _care_record_message(d)
+            row.care_record_reason = _reason(d.get("care_record_reason"), row.care_record_message)
             row.care_record_dry_run = dry_run if care_status else None
             row.care_record_at = now if care_status else None
         if dry_run:
@@ -1203,8 +1229,15 @@ async def ingest_rpa_result(
         done_by_phase[phase] = len(rows)
         summary["done_by_phase"] = done_by_phase
         summary["done"] = sum(int(n or 0) for n in done_by_phase.values())
-        # 途中で確認画面が出て止まった: 済んだ行は上で書いた。続きを送らず、理由を付けて閉じる。
-        stopped = human_check_reason(rpa)
+        # 途中で止まった: 済んだ行は上で書いた。続きを送らず、理由を付けて閉じる。
+        # RPA の結果の error は件数で訳が分からないので、行の理由から決める (確認画面が先)。
+        # 最後の行で切れたときは送っていない行が無いので、結果の login_lost も見る。
+        if HUMAN_CHECK_CODE in reasons:
+            stopped: str | None = HUMAN_CHECK_MESSAGE
+        elif "login_lost" in reasons or result.get("login_lost") is True:
+            stopped = NOT_CONNECTED_MESSAGE
+        else:
+            stopped = human_check_reason(rpa)
         if stopped:
             summary["human_check"] = stopped
         job.result_summary = summary

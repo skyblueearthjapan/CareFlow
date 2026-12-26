@@ -23,6 +23,7 @@ from app.models.staff_event_kaipoke_delete import StaffEventKaipokeDelete
 from app.services import kaipoke_client as kc
 from app.services.kaipoke import leave_outbound as lo
 from app.services.kaipoke import sources
+from app.services.kaipoke.human_check import NOT_CONNECTED_MESSAGE
 from app.services.kaipoke.sync_report_items import REASON_LABELS, classify_apply_detail
 from app.services.monthly_actual import service as svc
 from tests import test_kaipoke_events_outbound as eo
@@ -33,6 +34,8 @@ from tests.test_kaipoke_human_check import BASE, REASON, Rpa, rpa  # noqa: F401 
 from tests.test_kaipoke_smart_inbound import _bearer, _make_admin
 
 NOT_SENT = "カイポケの確認画面が出たため、送っていません"
+LOST = "カイポケのログインが切れたため送っていません"
+HELD = "保っているログインでは動かせない処理のため、新しいログインはせずに止めました"
 
 
 def _partial(job_id: str | None, result: dict[str, Any]) -> dict[str, Any]:
@@ -149,7 +152,15 @@ async def test_events_keep_sent_rows_and_deletes(client, db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_leave_keeps_sent_day_and_external_id(db, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("note", "shown"),
+    [
+        (NOT_SENT, NOT_SENT),
+        (LOST, "カイポケとのつながりが切れたため、送っていません"),
+        (HELD, "今のつながり方では送れない処理のため、送っていません"),
+    ],
+)
+async def test_leave_keeps_sent_day_and_external_id(db, monkeypatch, note, shown) -> None:
     monkeypatch.setattr(lo, "APPLY_POLL_SECONDS", 0.0)
     monkeypatch.setattr(sources, "RETRY_INTERVAL_SECONDS", 0.0)
     staff = await leave._staff(db)
@@ -179,7 +190,7 @@ async def test_leave_keeps_sent_day_and_external_id(db, monkeypatch) -> None:
                 "external_ref": results[1]["external_ref"],
                 "outcome": "failed",
                 "reason": "not_attempted_page_broken",
-                "error": NOT_SENT,
+                "error": note,
             }
             return await _through(_partial(normal["job_id"], {"results": results}))
 
@@ -192,16 +203,25 @@ async def test_leave_keeps_sent_day_and_external_id(db, monkeypatch) -> None:
         assert (await leave._record(db, staff.id, day)).sent_type is None
     assert len(fake.applied) == 1  # 次の週は頼まない
     assert [i["outcome"] for i in job.result_summary["items"]] == ["sent", "failed", "failed"]
-    assert job.result_summary["items"][1]["reason"] == NOT_SENT
+    assert job.result_summary["items"][1]["reason"] == shown
     assert REASON in str(job.result_summary["failed"])
     events = await db.scalars(select(StaffEvent.external_id).where(StaffEvent.title == "休み"))
     assert first.kaipoke_external_id in events.all()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stale_poll", [False, True])
+@pytest.mark.parametrize(
+    ("stale_poll", "note", "reason", "care_note"),
+    [
+        (False, NOT_SENT, "human_check", None),
+        (True, NOT_SENT, "human_check", None),
+        (False, LOST, "login_lost", None),
+        # 確認画面が出た行が 1 つでもあれば、ジョブの理由は確認画面。
+        (False, LOST, "login_lost", NOT_SENT),
+    ],
+)
 async def test_monthly_actual_keeps_done_rows_and_skips_the_next_phase(
-    client, db, monkeypatch, stale_poll
+    client, db, monkeypatch, stale_poll, note, reason, care_note
 ) -> None:
     monkeypatch.setattr(svc, "APPLY_POLL_SECONDS", 0.0)
     monkeypatch.setattr(sources, "RETRY_INTERVAL_SECONDS", 0.0)
@@ -218,13 +238,15 @@ async def test_monthly_actual_keeps_done_rows_and_skips_the_next_phase(
                 return normal
             details = normal["result"]["details"]
             assert len(details) == 2
+            details.sort(key=lambda d: "care_record_status" in d)  # 記録書Ⅱもある行を後に
             details[1] = {
                 **details[1],
                 "status": "skipped",
                 "reason": "human_check",
-                "message": NOT_SENT,
+                "message": note,
                 "care_record_status": "skipped",
                 "care_record_reason": "human_check",
+                "care_record_detail": {"message": care_note} if care_note else None,
             }
             return await _through(
                 _partial(
@@ -264,7 +286,11 @@ async def test_monthly_actual_keeps_done_rows_and_skips_the_next_phase(
             job = await svc.run_apply(db, fake, job_id)  # type: ignore[arg-type]
         assert fake.calls == ["actual"] and fake.exports == []  # 記録書Ⅱの口・確かめへ進まない
         assert job.status == "failed"
-        assert job.result_summary["error"] == kc.HUMAN_CHECK_MESSAGE
+        assert job.result_summary["error"] == (
+            NOT_CONNECTED_MESSAGE
+            if reason == "login_lost" and not care_note
+            else kc.HUMAN_CHECK_MESSAGE
+        )
         rows = {
             r.apply_status: r
             for r in (
@@ -274,8 +300,10 @@ async def test_monthly_actual_keeps_done_rows_and_skips_the_next_phase(
             ).all()
         }
         assert set(rows) == {"success", "skipped"}
-        assert rows["skipped"].apply_reason == "human_check"
-        assert rows["skipped"].apply_message == NOT_SENT
+        assert rows["skipped"].apply_reason == reason
+        assert rows["skipped"].apply_message == note
+        # 文の無い記録書Ⅱも同じ訳
+        assert rows["skipped"].care_record_reason == ("human_check" if care_note else reason)
         assert "success" in str(job.result_summary["sent_results"])
         waiting = await db.scalars(
             select(MonthlyActualRow).where(MonthlyActualRow.care_record_status == "queued")
@@ -286,7 +314,54 @@ async def test_monthly_actual_keeps_done_rows_and_skips_the_next_phase(
 
 
 @pytest.mark.asyncio
-async def test_expand_keeps_done_users_and_is_not_expanded(client, db, rpa: Rpa) -> None:  # noqa: F811
+@pytest.mark.parametrize("lost", [True, False])
+async def test_monthly_actual_job_reason_when_it_stops_after_the_last_row(
+    client, db, monkeypatch, lost
+) -> None:
+    """最後の行を書いた後に切れたら、送っていない行が無くても、ジョブの理由はつながり切れ。"""
+    monkeypatch.setattr(svc, "APPLY_POLL_SECONDS", 0.0)
+    monkeypatch.setattr(sources, "RETRY_INTERVAL_SECONDS", 0.0)
+
+    async def no_background(*, job_id, client):
+        return None
+
+    monkeypatch.setattr(svc, "run_apply_job", no_background)
+
+    class Stopping(k2.FakeKaipoke):
+        async def actual_time_result(self) -> dict[str, Any]:
+            normal = await super().actual_time_result()
+            if normal["result"]["dry_run"]:
+                return normal
+            out = _partial(normal["job_id"], {**normal["result"], "error": 0})
+            if lost:
+                out["result"]["login_lost"] = True
+            return await _through(out)
+
+    fake = Stopping()
+    try:
+        admin, _ = await k2._setup(client, db, fake)
+        await k2._apply(client, db, admin, fake, dry_run=True)
+        res = await client.post(
+            f"{ma.URL}/apply", json={"dry_run": False}, headers=ma._bearer(admin)
+        )
+        job = await svc.run_apply(db, fake, uuid.UUID(res.json()["job_id"]))  # type: ignore[arg-type]
+        assert job.status == "failed"
+        assert job.result_summary["error"] == (
+            NOT_CONNECTED_MESSAGE if lost else kc.HUMAN_CHECK_MESSAGE
+        )
+    finally:
+        kc.set_test_client(None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("note", "reason"), [(NOT_SENT, "human_check"), (LOST, "login_lost")])
+async def test_expand_keeps_done_users_and_is_not_expanded(
+    client,
+    db,
+    rpa: Rpa,  # noqa: F811
+    note,
+    reason,
+) -> None:
     admin = await _make_admin(db)
     job = KaipokeJob(
         job_type="fetch",
@@ -305,7 +380,7 @@ async def test_expand_keeps_done_users_and_is_not_expanded(client, db, rpa: Rpa)
             "user_id": "102",
             "status": "not_attempted",
             "reason": "human_check",
-            "message": NOT_SENT,
+            "message": note,
         },
     ]
     rpa.replies["/api/expand/result"] = httpx.Response(
@@ -322,7 +397,7 @@ async def test_expand_keeps_done_users_and_is_not_expanded(client, db, rpa: Rpa)
         ("101", "success"),
         ("102", "not_attempted"),
     ]
-    assert body["users"][1]["reason"] == "human_check"
+    assert body["users"][1]["reason"] == reason
 
 
 @pytest.mark.asyncio
@@ -392,6 +467,8 @@ async def test_week_send_keeps_details_with_the_reason(client, db, rpa: Rpa) -> 
     [
         ("not_attempted_page_broken", NOT_SENT, "human_check"),
         ("not_attempted_page_broken", NOT_SENT.replace("、", ""), "human_check"),
+        ("not_attempted_page_broken", LOST, "login_lost"),
+        ("not_attempted_page_broken", HELD, "login_held"),
         ("not_attempted_page_broken", "通信の失敗が続いたため", "not_attempted_page_broken"),
         ("not_attempted_page_broken", "前の行が書いたか分からない", "not_attempted_after_unknown"),
     ],

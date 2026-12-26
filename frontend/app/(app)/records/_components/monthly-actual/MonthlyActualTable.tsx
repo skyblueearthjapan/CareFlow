@@ -20,8 +20,8 @@ import {
   diffMinutes,
   flagChips,
   isLockedStatus,
-  record2ReasonLabel,
-  resultReasonLabel,
+  record2Note,
+  resultNote,
   resultLabel,
   shortDate,
   timeRange,
@@ -202,12 +202,7 @@ export function MonthlyActualTable({ counts, rows, onToggle, disabled }: Monthly
                   (r.new_end && r.new_end !== r.rk_end);
                 const result = resultLabel(r.result_status);
                 const record2 = record2Result(r.record2_result_status);
-                const record2Note = [
-                  record2ReasonLabel(r.record2_result_reason),
-                  r.record2_result_message,
-                ]
-                  .filter(Boolean)
-                  .join(' / ');
+                const record2Text = record2Note(r.record2_result_reason, r.record2_result_message);
                 return (
                   <tr
                     key={r.id}
@@ -340,7 +335,7 @@ export function MonthlyActualTable({ counts, rows, onToggle, disabled }: Monthly
                           </span>
                           {(r.result_message || r.result_reason) && (
                             <div className="text-text-muted">
-                              {r.result_message || resultReasonLabel(r.result_reason)}
+                              {resultNote(r.result_reason, r.result_message)}
                             </div>
                           )}
                         </div>
@@ -351,7 +346,7 @@ export function MonthlyActualTable({ counts, rows, onToggle, disabled }: Monthly
                           <span className={record2.ok ? 'text-success' : 'font-bold text-error'}>
                             {record2.label}
                           </span>
-                          {record2Note && <div className="text-text-muted">{record2Note}</div>}
+                          {record2Text && <div className="text-text-muted">{record2Text}</div>}
                         </div>
                       )}
                     </td>
