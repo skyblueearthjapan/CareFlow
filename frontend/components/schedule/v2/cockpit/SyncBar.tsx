@@ -1282,7 +1282,7 @@ export function SyncBar({
         <div className="px-3 pb-2">
           <KaipokeHumanCheckNotice
             since={rec.humanCheck.since}
-            csvHref="/integrations/kaipoke#trouble-csv"
+            csvHref={`/integrations/kaipoke?week=${weekStartIso}#trouble-csv`}
           />
         </div>
       ) : null}

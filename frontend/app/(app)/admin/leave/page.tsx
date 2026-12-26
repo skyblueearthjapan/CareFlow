@@ -31,6 +31,7 @@ import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/sonner';
 import { RakusukeTitle } from '@/components/brand/Rakusuke';
+import { KaipokeBlockedGate } from '@/components/integrations/KaipokeBlockedGate';
 import { BulkApproveDialog } from '@/components/leave/BulkApproveDialog';
 import { ClosedDaysDialog } from '@/components/leave/ClosedDaysDialog';
 import { LeaveCellPopover } from '@/components/leave/LeaveCellPopover';
@@ -715,11 +716,13 @@ function LeaveSheetPage() {
                     readOnly={readOnly}
                   />
                 ) : (
-                  <LeaveComparePanel
-                    key={month}
-                    month={month}
-                    recordActuals={view.record_actuals}
-                  />
+                  <KaipokeBlockedGate>
+                    <LeaveComparePanel
+                      key={month}
+                      month={month}
+                      recordActuals={view.record_actuals}
+                    />
+                  </KaipokeBlockedGate>
                 )}
               </div>
             )}

@@ -54,6 +54,8 @@ vi.mock('@tanstack/react-query', async (importOriginal) => ({
   useQueryClient: () => qc,
 }));
 
+import { KaipokeBlockedProvider } from '@/components/integrations/KaipokeHumanCheck';
+
 import { DailySyncDialog, useDailySyncBand } from '../DailySyncBar';
 import { DailySyncPanel, canCheck, describeItem, groupsFor } from '../DailySyncPanel';
 
@@ -159,6 +161,17 @@ describe('部品', () => {
 });
 
 describe('DailySyncPanel', () => {
+  it('カイポケの確認画面で止まっている間は、開いても読まず、読むボタンも押せない', () => {
+    render(
+      <KaipokeBlockedProvider value={true}>
+        <DailySyncPanel kind="plan_import" officeId="o" autoRead />
+      </KaipokeBlockedProvider>,
+    );
+    expect(state.startMutate).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'カイポケを読む' })).toBeDisabled();
+    expect(screen.getByTestId('kaipoke-blocked-note')).toBeInTheDocument();
+  });
+
   it('開くと読む・まとまりごとに出す・押すボタンはまだ使えない', async () => {
     const user = userEvent.setup();
     const changed = item({ skipped_yesterday: true });

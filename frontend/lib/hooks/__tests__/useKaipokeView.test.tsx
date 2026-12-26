@@ -81,11 +81,11 @@ describe('useKaipokeView', () => {
     expect(window.localStorage.getItem(KAIPOKE_VIEW_KEY)).toBe('old');
   });
 
-  it('setView を呼ぶと ?month= (1 回だけの指定) も一緒に外す', () => {
+  it('setView を呼ぶと ?month=・?week= (1 回だけの指定) も一緒に外す', () => {
     window.history.replaceState(
       null,
       '',
-      '/integrations/kaipoke?view=new&month=2026-12#prep-step-2',
+      '/integrations/kaipoke?view=new&month=2026-12&week=2026-12-21#prep-step-2',
     );
     const { result } = renderHook(() => useKaipokeView());
     act(() => result.current.setView('old'));

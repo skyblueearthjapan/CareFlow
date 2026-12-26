@@ -6,6 +6,7 @@
  *
  * 連携の画面では KaipokeBlockedProvider で囲み、読む・送る・展開のボタンが
  * useKaipokeBlocked() を見て押せなくなる。囲んでいない所では「止まっていない」。
+ * ほかの画面では KaipokeBlockedGate で囲む。
  */
 import { createContext, useContext, useState } from 'react';
 import Link from 'next/link';
@@ -29,8 +30,18 @@ const BlockedContext = createContext(false);
 export const KaipokeBlockedProvider = BlockedContext.Provider;
 export const useKaipokeBlocked = () => useContext(BlockedContext);
 
+/** 押せない理由の 1 行。止まっていないときは何も出さない (大きな知らせが無い画面で使う)。 */
+export function KaipokeBlockedNote() {
+  if (!useKaipokeBlocked()) return null;
+  return (
+    <p role="status" className="text-sm text-warning-strong" data-testid="kaipoke-blocked-note">
+      カイポケの確認画面が出たため、連携を止めています。確認が済むまで、読み込みと送信はできません。
+    </p>
+  );
+}
+
 /** 「12/26 14:05」。読めない時刻なら空。 */
-function sinceLabel(since: string | null | undefined): string {
+export function sinceLabel(since: string | null | undefined): string {
   if (!since) return '';
   const d = new Date(since);
   if (Number.isNaN(d.getTime())) return '';

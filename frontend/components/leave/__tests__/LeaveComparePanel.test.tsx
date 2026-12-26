@@ -104,7 +104,9 @@ vi.mock('@/lib/queries/leaveKaipoke', () => ({
 }));
 
 import { toast } from '@/components/ui/sonner';
+import { KaipokeBlockedProvider } from '@/components/integrations/KaipokeHumanCheck';
 import { LeaveComparePanel } from '../LeaveComparePanel';
+import { LeaveOutboundDialog } from '../LeaveOutboundDialog';
 import type { LeaveRecordReadiness } from '@/lib/schemas/leave';
 
 const S1 = '11111111-1111-4111-8111-111111111111';
@@ -878,5 +880,35 @@ describe('カイポケへ送る', () => {
       '送信の進み具合を読めませんでした',
     );
     expect(dlg).not.toHaveTextContent('カイポケへ送信中');
+  });
+});
+
+describe('カイポケの確認画面で止まっているとき', () => {
+  it('比べる・送るを押せず、開いてあった送る窓からも送れない', () => {
+    setLatest(null);
+    preview = {
+      month: '2026-11',
+      blocked_reason: null,
+      evening_warning: null,
+      sendable_count: 1,
+      baseline_count: 0,
+      sent_count: 0,
+      items: [],
+      needs_action: [],
+    } as unknown as OutboundPreview;
+    const view = (value: boolean) => (
+      <KaipokeBlockedProvider value={value}>
+        <LeaveComparePanel month="2026-11" recordActuals={null} />
+        <LeaveOutboundDialog open onOpenChange={() => {}} month="2026-11" />
+      </KaipokeBlockedProvider>
+    );
+    const { rerender } = render(view(false));
+    const button = (name: string) => screen.getByRole('button', { name, hidden: true });
+    expect(button('カイポケと比べる')).toBeEnabled();
+    expect(button('カイポケへ送る（1 件）')).toBeEnabled();
+    rerender(view(true));
+    for (const name of ['カイポケと比べる', 'カイポケへ送る…', 'カイポケへ送る（1 件）']) {
+      expect(button(name)).toBeDisabled();
+    }
   });
 });

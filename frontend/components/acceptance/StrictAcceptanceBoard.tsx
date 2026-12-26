@@ -10,6 +10,7 @@
  */
 import { useMemo, useState, type ReactNode } from 'react';
 
+import { KaipokeBlockedNote, useKaipokeBlocked } from '@/components/integrations/KaipokeHumanCheck';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import {
@@ -144,6 +145,7 @@ export function StrictAcceptanceBoard({
   const [nWeeks, setNWeeks] = useState<WeekChoice>(4);
   const [sel, setSel] = useState<string | null>(null);
 
+  const blocked = useKaipokeBlocked();
   const summary = useMemo(
     () => summarize(data, selected, nWeeks, mode),
     [data, selected, nWeeks, mode],
@@ -323,11 +325,12 @@ export function StrictAcceptanceBoard({
               <Button
                 type="button"
                 size="sm"
-                disabled={running || refresh.starting}
+                disabled={running || refresh.starting || blocked}
                 onClick={() => refresh.start('recent')}
               >
                 カイポケから取り直す
               </Button>
+              <KaipokeBlockedNote />
               {running && job && (
                 <div role="status" className="space-y-1">
                   <div className="h-2 overflow-hidden rounded bg-bg-muted">
@@ -344,7 +347,7 @@ export function StrictAcceptanceBoard({
               <button
                 type="button"
                 className="block text-xs text-teal-700 underline disabled:opacity-50"
-                disabled={running || refresh.starting}
+                disabled={running || refresh.starting || blocked}
                 onClick={() => refresh.start('all')}
               >
                 8 週ぶんをすべて取り直す（15 分ほどかかります）

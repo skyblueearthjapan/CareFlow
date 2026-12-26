@@ -10,6 +10,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
+import { KaipokeBlockedNote, useKaipokeBlocked } from '@/components/integrations/KaipokeHumanCheck';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -122,7 +123,10 @@ export function LeaveOutboundDialog({ open, onOpenChange, month }: LeaveOutbound
   const p = preview.data;
   // 夕方の注意は開いたときの時刻で決める (時間が過ぎていれば出さない)
   const evening = isEveningJst() ? (warning ?? p?.evening_warning ?? null) : null;
-  const canSend = !!p && !p.blocked_reason && p.sendable_count > 0 && !sending && !jobId;
+  // 窓を開いている間に止まることもある。
+  const blocked = useKaipokeBlocked();
+  const canSend =
+    !!p && !p.blocked_reason && p.sendable_count > 0 && !sending && !jobId && !blocked;
 
   /** 閉じる (×・外を押す・「閉じる」のどれでも同じ)。送り終わっていれば次は新しい一覧から。 */
   const close = () => {
@@ -240,6 +244,7 @@ export function LeaveOutboundDialog({ open, onOpenChange, month }: LeaveOutbound
         )}
 
         <OutboundJobProgress state={jobState} />
+        <KaipokeBlockedNote />
 
         <DialogFooter>
           <Button type="button" variant="outline" onClick={close}>

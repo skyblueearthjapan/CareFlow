@@ -1987,7 +1987,7 @@ describe('SyncBar — カイポケの確認画面で止まっているとき', (
     await waitFor(() => expect(unsentMutateAsync).toHaveBeenCalled());
     expect(screen.getByTestId('kaipoke-human-check')).toHaveAttribute(
       'data-href',
-      '/integrations/kaipoke#trouble-csv',
+      `/integrations/kaipoke?week=${WEEK_START}#trouble-csv`,
     );
     for (const id of ['sync-open-in', 'sync-open-out', 'sync-open-check']) {
       expect(screen.getByTestId(id)).toBeDisabled();

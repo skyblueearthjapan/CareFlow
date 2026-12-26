@@ -34,6 +34,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { RakusukeNote, RakusukeTitle } from '@/components/brand/Rakusuke';
+import { KaipokeBlockedGate } from '@/components/integrations/KaipokeBlockedGate';
+import { KaipokeBlockedNote } from '@/components/integrations/KaipokeHumanCheck';
 import { RecordDetailDialog } from '@/components/records/RecordDetailDialog';
 import {
   acceptUuid,
@@ -212,9 +214,14 @@ function RecordsPageInner() {
             {t.key === 'history' ? (
               <VisitHistoryTab />
             ) : t.key === 'monthly' ? (
-              <MonthlyActualTab />
+              <KaipokeBlockedGate>
+                <KaipokeBlockedNote />
+                <MonthlyActualTab />
+              </KaipokeBlockedGate>
             ) : t.key === 'actual_send' ? (
-              <ActualSendTab offices={dailySyncOffices} />
+              <KaipokeBlockedGate>
+                <ActualSendTab offices={dailySyncOffices} />
+              </KaipokeBlockedGate>
             ) : (
               <VoiceRecordsTab />
             )}

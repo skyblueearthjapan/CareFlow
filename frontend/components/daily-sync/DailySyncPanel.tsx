@@ -14,6 +14,7 @@
 import * as React from 'react';
 import { toast } from 'sonner';
 
+import { KaipokeBlockedNote, useKaipokeBlocked } from '@/components/integrations/KaipokeHumanCheck';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -220,6 +221,7 @@ export function DailySyncPanel({ kind, officeId, autoRead = false }: DailySyncPa
   const [anchor, setAnchor] = React.useState('');
   const [jobId, setJobId] = React.useState<string | null>(null);
   const [evening, setEvening] = React.useState<string | null>(null);
+  const blocked = useKaipokeBlocked();
   const start = useStartDailySyncRead();
   const view = useDailySyncRead(kind, jobId);
   const patch = usePatchDailySyncItem(kind, jobId);
@@ -254,8 +256,8 @@ export function DailySyncPanel({ kind, officeId, autoRead = false }: DailySyncPa
       setEvening(recent.evening);
       return;
     }
-    read();
-  }, [autoRead, read, qc, kind, slot]);
+    if (!blocked) read(); // 止まっている間はカイポケを読みに行かない
+  }, [autoRead, read, qc, kind, slot, blocked]);
 
   const data = view.data;
   // 一覧を読めなかった (404・500・つながらない) ときは回し続けず、理由と［もう一度読む］を出す。
@@ -327,10 +329,11 @@ export function DailySyncPanel({ kind, officeId, autoRead = false }: DailySyncPa
             </span>
           </label>
         ) : null}
-        <Button type="button" onClick={read} disabled={reading}>
+        <Button type="button" onClick={read} disabled={reading || blocked}>
           {jobId ? 'カイポケを読み直す' : 'カイポケを読む'}
         </Button>
       </div>
+      <KaipokeBlockedNote />
       {evening ? <p className="text-xs text-warning">{evening}</p> : null}
 
       {start.isError ? (

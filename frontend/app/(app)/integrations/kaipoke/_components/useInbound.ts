@@ -138,6 +138,22 @@ export function mergeImportFeasibility(
  */
 export const MAX_FUTURE_WEEKS = Number.POSITIVE_INFINITY;
 
+/** URL の週として受け付ける、今週からの離れ (約 1 年)。これより先・前は打ち間違いとみなす。 */
+const URL_WEEK_RANGE = 53;
+
+/**
+ * ?week=YYYY-MM-DD (スケジュールの帯の「保存した CSV を読み込む」から) → 今週から何週ずれているか。
+ * 月曜でない・日付として読めない・離れすぎているときは今週 (0)。
+ */
+export function weekOffsetFromUrl(search: string, thisMonday: Date): number {
+  const asked = new URLSearchParams(search).get('week') ?? '';
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(asked) ? new Date(`${asked}T00:00:00`) : null;
+  // 2/30 のような無い日は別の日に読み替えられるので、書き直して同じかを見る。
+  if (!d || Number.isNaN(d.getTime()) || fmtLocalDate(d) !== asked || d.getDay() !== 1) return 0;
+  const offset = Math.round((d.getTime() - thisMonday.getTime()) / (7 * 24 * 60 * 60 * 1000));
+  return Math.abs(offset) <= URL_WEEK_RANGE && offset <= MAX_FUTURE_WEEKS ? offset : 0;
+}
+
 export function useInbound({
   busy,
   credentialsConfigured = true,
@@ -150,7 +166,10 @@ export function useInbound({
   const blocked = useKaipokeBlocked();
 
   // 0=今週・負=過去週 (無制限)・正=未来週 (MAX_FUTURE_WEEKS まで)
-  const [weekOffset, setWeekOffset] = useState(0);
+  // 開いたときに 1 回だけ URL の週を読む。
+  const [weekOffset, setWeekOffset] = useState(() =>
+    typeof window === 'undefined' ? 0 : weekOffsetFromUrl(window.location.search, thisMonday),
+  );
   const weekStart = useMemo(() => {
     const m = new Date(thisMonday);
     m.setDate(m.getDate() + weekOffset * 7);
@@ -533,7 +552,7 @@ export function useInbound({
     retrySmartPreview,
     readManualCsv,
     readingCsv,
-    /** 表示中の結果が保存した CSV のものなら、その中身 (月と件数・大きく減る警告) */
+    /** 表示中の結果が保存した CSV のものなら、その中身 (月と件数・保存した時刻・警告) */
     manualCsv,
     /** 画面へ戻って、実行中だった訪問の読み込みの待ち受けを再開している */
     resumed,

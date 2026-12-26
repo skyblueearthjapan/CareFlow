@@ -793,9 +793,18 @@ export type RakusukeAdjustedReplaced = z.infer<typeof RakusukeAdjustedReplacedSc
 /** 職員が保存した CSV から作ったプレビューの出どころ (RPA で読んだときは無い)。 */
 export const ManualCsvSchema = z.object({
   previewJobId: z.string().uuid(),
-  months: z.array(z.object({ month: z.string(), rows: z.number().int() })).default([]),
+  months: z
+    .array(
+      z.object({
+        month: z.string(),
+        rows: z.number().int(),
+        /** ファイルを保存した時刻 (ブラウザの申告)。分からなければ null。 */
+        savedAt: z.string().nullable().optional(),
+      }),
+    )
+    .default([]),
   weekRows: z.number().int().default(0),
-  /** 前に見たカイポケ・今のらく助の予定から大きく減るところ。 */
+  /** 大きく減る・ほかの月らしい・古いなど。あれば人が確かめてから取り込む。 */
   warnings: z.array(z.object({ key: z.string(), message: z.string() })).default([]),
 });
 export type ManualCsv = z.infer<typeof ManualCsvSchema>;

@@ -52,7 +52,7 @@ import { ApiError } from '@/lib/api-client';
 
 import { InboundControls } from '../_components/InboundControls';
 import { weekMonths } from '../_components/ManualCsvSection';
-import { fmtLocalDate, useInbound } from '../_components/useInbound';
+import { fmtLocalDate, useInbound, weekOffsetFromUrl } from '../_components/useInbound';
 
 const monday = (() => {
   const d = new Date();
@@ -63,8 +63,9 @@ const monday = (() => {
 const WEEK = fmtLocalDate(monday);
 const MONTHS = weekMonths(monday);
 const JOB = '11111111-1111-4111-8111-111111111111';
+const SAVED = new Date(2026, 11, 26, 9, 5).toISOString();
 
-function status(warnings: { key: string; message: string }[] = []) {
+function status(warnings: { key: string; message: string }[] = [], savedAt: string | null = SAVED) {
   return {
     jobId: JOB,
     weekStart: WEEK,
@@ -80,7 +81,7 @@ function status(warnings: { key: string; message: string }[] = []) {
       replace: null,
       manualCsv: {
         previewJobId: JOB,
-        months: MONTHS.map((month) => ({ month, rows: 40 })),
+        months: MONTHS.map((month) => ({ month, rows: 40, savedAt })),
         weekRows: 12,
         warnings,
       },
@@ -88,14 +89,14 @@ function status(warnings: { key: string; message: string }[] = []) {
   };
 }
 
-function Harness() {
-  const vm = useInbound({ busy: false });
+function Harness({ credentialsConfigured }: { credentialsConfigured?: boolean }) {
+  const vm = useInbound({ busy: false, credentialsConfigured });
   return <InboundControls vm={vm} typeCount={false} />;
 }
-const show = (blocked: boolean) =>
+const show = (blocked: boolean, credentialsConfigured?: boolean) =>
   render(
     <KaipokeBlockedProvider value={blocked}>
-      <Harness />
+      <Harness credentialsConfigured={credentialsConfigured} />
     </KaipokeBlockedProvider>,
   );
 
@@ -142,6 +143,7 @@ describe('保存した CSV からの取り込み', () => {
       files: MONTHS.map((month) => ({ month, file: expect.any(File) })),
     });
     expect(await screen.findByTestId('manual-csv-result')).toHaveTextContent('この週 12 件');
+    expect(screen.getByTestId('manual-csv-result')).toHaveTextContent('12/26 09:05 に保存');
     await user.click(screen.getByTestId('smart-apply-button'));
     await user.click(screen.getByRole('button', { name: '取り込む' }));
     await waitFor(() =>
@@ -172,6 +174,39 @@ describe('保存した CSV からの取り込み', () => {
     await waitFor(() =>
       expect(m.apply).toHaveBeenCalledWith(expect.objectContaining({ confirmShrink: true })),
     );
+  });
+
+  it('保存した時刻が分からないときは、そう書く', async () => {
+    m.active = status([], null);
+    show(true);
+    expect(await screen.findByTestId('manual-csv-result')).toHaveTextContent('保存した時刻は不明');
+  });
+
+  it('接続設定が無くても、CSV を読んだ後は取り込める (カイポケへつながない)', async () => {
+    m.active = status();
+    show(false, false);
+    expect(await screen.findByTestId('smart-apply-button')).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^カイポケを読んで確かめる/ })).toBeDisabled();
+  });
+
+  it('?week= の週で開く。形がおかしい・月曜でない・離れすぎた週は今週で開く', () => {
+    const base = new Date(2026, 11, 21);
+    expect(weekOffsetFromUrl('?week=2027-01-04', base)).toBe(2);
+    expect(weekOffsetFromUrl('?week=2026-12-14', base)).toBe(-1);
+    for (const bad of ['', '?week=', '?week=x', '?week=2027-01-05', '?week=2027-02-30']) {
+      expect(weekOffsetFromUrl(bad, base)).toBe(0);
+    }
+    expect(weekOffsetFromUrl('?week=2099-01-05', base)).toBe(0);
+
+    const next = new Date(monday);
+    next.setDate(next.getDate() + 14);
+    window.history.replaceState(null, '', `?week=${fmtLocalDate(next)}`);
+    try {
+      show(true);
+      expect(screen.getByTestId('inbound-week-label')).toHaveTextContent('2週後');
+    } finally {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
   });
 
   it('合わない CSV は、サーバーの理由を出す', () => {

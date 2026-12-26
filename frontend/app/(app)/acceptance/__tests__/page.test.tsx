@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 
 vi.mock('next-auth/react', () => ({ useSession: vi.fn() }));
+vi.mock('@/lib/queries/integrations', () => ({ useKaipokeLive: () => ({ data: undefined }) }));
 vi.mock('@/lib/queries/offices', () => ({ useOffices: vi.fn() }));
 vi.mock('@/lib/queries/acceptance_strict', () => ({
   useStrictAcceptance: vi.fn(),

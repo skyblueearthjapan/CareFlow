@@ -16,6 +16,8 @@ import { Button } from '@/components/ui/button';
 import { useStartDiffLocal } from '@/lib/queries/integrations';
 import { useReconcileReport, type ReconcileReport } from '@/lib/queries/reconcileReport';
 
+import { useKaipokeBlocked } from './KaipokeHumanCheck';
+
 /**
  * 突合レポートの区分キー「非稼働患者」(BE `reconcile_report_html` と同じ文字列)。
  * らく助側が稼働中でない患者に対応するカイポケの行 = 削除候補 (§3-5)。
@@ -138,6 +140,7 @@ export function ReconcileRefreshButton({
   size?: 'sm' | 'md';
 }) {
   const diffLocal = useStartDiffLocal();
+  const blocked = useKaipokeBlocked();
 
   const run = useCallback(async () => {
     try {
@@ -172,8 +175,12 @@ export function ReconcileRefreshButton({
       variant="outline"
       size={size}
       onClick={run}
-      disabled={diffLocal.isPending}
-      title="カイポケのこの週の予定をもう一度読んで、見比べる元を新しくします（約 1 分・読むだけ）"
+      disabled={diffLocal.isPending || blocked}
+      title={
+        blocked
+          ? 'カイポケの確認画面が出たため、連携を止めています'
+          : 'カイポケのこの週の予定をもう一度読んで、見比べる元を新しくします（約 1 分・読むだけ）'
+      }
       data-testid="reconcile-refresh-button"
     >
       {diffLocal.isPending ? 'カイポケを読んでいます…（約 1 分）' : '🔄 カイポケを読む'}

@@ -39,6 +39,11 @@ const {
   mockDailySyncOffices: { value: [] as Array<{ id: string; name: string }> },
 }));
 
+const live = vi.hoisted(() => ({ blocked: false }));
+// 確認画面で止まっているか (月の実績・実績を送るを囲む KaipokeBlockedGate が読む)。
+vi.mock('@/lib/queries/integrations', () => ({
+  useKaipokeLive: () => ({ data: { humanCheck: { blocked: live.blocked, since: null } } }),
+}));
 vi.mock('next/navigation', () => ({
   useSearchParams: () => ({ get: (k: string) => mockSearchParams.value.get(k) ?? null }),
 }));
@@ -73,7 +78,9 @@ vi.mock('@/lib/queries/visit-recordings', async (importOriginal) => {
 
 // 月の実績タブ（管理者だけ）: 中身は monthlyActual.test.tsx で縛る。ここでは出し分けだけ見る。
 vi.mock('../_components/monthly-actual/MonthlyActualTab', () => ({
-  MonthlyActualTab: () => <div data-testid="monthly-actual-tab" />,
+  MonthlyActualTab: () => (
+    <div data-testid="monthly-actual-tab" data-blocked={String(useKaipokeBlocked())} />
+  ),
 }));
 
 // 実績を送るタブ（今日の同期の旗が ON の拠点があるときだけ）: ここでは出し分けだけ見る。
@@ -105,6 +112,8 @@ vi.mock('@/lib/queries/patients', () => ({
 vi.mock('@/lib/queries/checkinSettings', () => ({
   useCheckinSettingsPublic: () => ({ data: undefined }),
 }));
+
+import { useKaipokeBlocked } from '@/components/integrations/KaipokeHumanCheck';
 
 import RecordsPage from '../page';
 
@@ -526,6 +535,18 @@ describe('RecordsPage — 月の実績タブ（管理者だけ）', () => {
     expect(screen.getByTestId('monthly-actual-tab')).toBeInTheDocument();
     // 12/5〜12/7 に出していた連携の画面への案内は外した。
     expect(screen.queryByTestId('monthly-moved-note')).not.toBeInTheDocument();
+  });
+
+  it('カイポケの確認画面で止まっている間は、月の実績の上に理由を出す', () => {
+    mockSearchParams.value = new Map([['tab', 'monthly']]);
+    live.blocked = true;
+    try {
+      render(<RecordsPage />);
+      expect(screen.getByTestId('kaipoke-blocked-note')).toHaveTextContent('連携を止めています');
+      expect(screen.getByTestId('monthly-actual-tab')).toHaveAttribute('data-blocked', 'true');
+    } finally {
+      live.blocked = false;
+    }
   });
 
   it('管理者以外にはタブを出さず、?tab=monthly でも打刻履歴を開く', () => {

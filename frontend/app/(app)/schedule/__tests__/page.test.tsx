@@ -20,6 +20,7 @@ vi.mock('next-auth/react', () => ({
   useSession: () => ({ data: { user: { role: 'admin' } }, status: 'authenticated' }),
 }));
 
+vi.mock('@/lib/queries/integrations', () => ({ useKaipokeLive: () => ({ data: undefined }) }));
 vi.mock('@/lib/queries/offices', () => ({
   useOffices: () => ({ allOffices: [{ id: 'office-honten', name: '本店' }], isLoading: false }),
 }));

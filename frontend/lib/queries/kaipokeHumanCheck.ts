@@ -41,6 +41,8 @@ export function useManualCsvPreview() {
       for (const { month, file } of files) {
         form.append('months', month);
         form.append('files', file);
+        // 古いファイルでないかをサーバーが見る (ブラウザの申告なので、人の確かめと合わせて使う)。
+        form.append('lastModified', String(file.lastModified));
       }
       return fetcher<SmartInboundPreviewStatus>('/api/v1/integrations/smart-inbound-preview/csv', {
         method: 'POST',

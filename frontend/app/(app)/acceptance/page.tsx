@@ -21,6 +21,7 @@ import { useSession } from 'next-auth/react';
 import { MonthAcceptanceBoard } from '@/components/acceptance/MonthAcceptanceBoard';
 import { StrictAcceptanceBoard } from '@/components/acceptance/StrictAcceptanceBoard';
 import { RakusukeTitle } from '@/components/brand/Rakusuke';
+import { KaipokeBlockedGate } from '@/components/integrations/KaipokeBlockedGate';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { EVENING_CONFIRM, isEveningJst, officeNotice } from '@/lib/acceptanceStrict';
@@ -164,46 +165,48 @@ export default function AcceptanceMatrixPage() {
         <p className="text-sm text-rose-600">読み込みに失敗しました: {query.error.message}</p>
       )}
       {view === 'week' && query.data && (
-        <StrictAcceptanceBoard
-          key={`${query.data.office_id ?? 'all'}-${query.data.plan_only ? 'plan' : 'real'}`}
-          data={query.data}
-          edit={
-            canEdit
-              ? {
-                  busy: setStanding.isPending || clearStanding.isPending,
-                  set: ({ weekday, hour, status, note }) =>
-                    setStanding.mutate({
-                      officeId,
-                      weekday,
-                      timeSlot: `${String(hour).padStart(2, '0')}:00:00`,
-                      status,
-                      notes: note,
-                    }),
-                  clear: ({ weekday, hour }) =>
-                    clearStanding.mutate({
-                      officeId,
-                      weekday,
-                      timeSlot: `${String(hour).padStart(2, '0')}:00:00`,
-                    }),
-                }
-              : undefined
-          }
-          refresh={
-            canEdit ? { job: jobQuery.data, starting: startRefresh.isPending, start } : undefined
-          }
-          devToggle={
-            IS_DEV ? (
-              <label className="flex items-center gap-2 text-xs text-text-secondary">
-                <input
-                  type="checkbox"
-                  checked={planOnly}
-                  onChange={(e) => setPlanOnly(e.target.checked)}
-                />
-                開発用: 予定だけで見る
-              </label>
-            ) : undefined
-          }
-        />
+        <KaipokeBlockedGate>
+          <StrictAcceptanceBoard
+            key={`${query.data.office_id ?? 'all'}-${query.data.plan_only ? 'plan' : 'real'}`}
+            data={query.data}
+            edit={
+              canEdit
+                ? {
+                    busy: setStanding.isPending || clearStanding.isPending,
+                    set: ({ weekday, hour, status, note }) =>
+                      setStanding.mutate({
+                        officeId,
+                        weekday,
+                        timeSlot: `${String(hour).padStart(2, '0')}:00:00`,
+                        status,
+                        notes: note,
+                      }),
+                    clear: ({ weekday, hour }) =>
+                      clearStanding.mutate({
+                        officeId,
+                        weekday,
+                        timeSlot: `${String(hour).padStart(2, '0')}:00:00`,
+                      }),
+                  }
+                : undefined
+            }
+            refresh={
+              canEdit ? { job: jobQuery.data, starting: startRefresh.isPending, start } : undefined
+            }
+            devToggle={
+              IS_DEV ? (
+                <label className="flex items-center gap-2 text-xs text-text-secondary">
+                  <input
+                    type="checkbox"
+                    checked={planOnly}
+                    onChange={(e) => setPlanOnly(e.target.checked)}
+                  />
+                  開発用: 予定だけで見る
+                </label>
+              ) : undefined
+            }
+          />
+        </KaipokeBlockedGate>
       )}
     </section>
   );

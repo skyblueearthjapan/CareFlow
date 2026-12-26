@@ -66,6 +66,7 @@ vi.mock('@/lib/queries/leaveKaipoke', () => ({
 }));
 let outboundJobData: unknown = undefined;
 
+vi.mock('@/lib/queries/integrations', () => ({ useKaipokeLive: () => ({ data: undefined }) }));
 vi.mock('@/lib/queries/googleDrive', () => ({
   useGoogleDriveStatus: () => ({
     data: { status: 'connected', folder_name: '勤務表' },

@@ -33,6 +33,7 @@ import { FeasibilityCheckButton } from '@/components/schedule/FeasibilityCheckBu
 import { FeasibilityBand } from '@/components/schedule/feasibility/FeasibilityBand';
 import { FeasibilityMarksProvider } from '@/components/schedule/feasibility/FeasibilityMark';
 import { TemplateWorkspaceLink } from '@/components/template-ws/TemplateWorkspaceLink';
+import { KaipokeBlockedGate } from '@/components/integrations/KaipokeBlockedGate';
 import { ReconcileToolbar } from '@/components/integrations/ReconcileReportButton';
 import { useDragAutoScroll } from '@/lib/hooks/useDragAutoScroll';
 import { WeekSelector, toWeekStart } from '@/components/schedule/WeekSelector';
@@ -74,7 +75,11 @@ export default function SchedulePage() {
  */
 function SchedulePageKeyed() {
   const searchParams = useSearchParams();
-  return <SchedulePageInner key={searchParams?.get('week') ?? ''} />;
+  return (
+    <KaipokeBlockedGate>
+      <SchedulePageInner key={searchParams?.get('week') ?? ''} />
+    </KaipokeBlockedGate>
+  );
 }
 
 /** ?week=YYYY-MM-DD → その週の月曜 (読めなければ今週)。 */

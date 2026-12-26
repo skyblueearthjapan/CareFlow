@@ -31,6 +31,7 @@ import type {
   SmartInboundPreview,
 } from '@/lib/schemas/integration';
 
+import { sinceLabel } from '@/components/integrations/KaipokeHumanCheck';
 import { SyncReportButton } from '@/components/integrations/SyncReportButton';
 import { EventVisitConflictNotice } from '@/components/schedule/v2/EventVisitConflictNotice';
 import { ActualGapPanel } from './ActualGapPanel';
@@ -187,7 +188,7 @@ export function InboundControls({
   }[action];
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex flex-col">
       {/* ── ヘッダー ── */}
       <p className="mb-4 text-sm text-text-secondary">
         <strong className="text-text-primary">
@@ -404,12 +405,18 @@ export function InboundControls({
               <p className="text-xs text-text-secondary">
                 保存した CSV を読んだ結果です（
                 {manualCsv.months
-                  .map((m) => `${Number(m.month.slice(5, 7))}月分 ${m.rows} 件`)
-                  .join('・')}
+                  .map(
+                    (m) =>
+                      `${Number(m.month.slice(5, 7))}月分 ${m.rows} 件・` +
+                      (sinceLabel(m.savedAt)
+                        ? `${sinceLabel(m.savedAt)} に保存`
+                        : '保存した時刻は不明'),
+                  )
+                  .join('、')}
                 、この週 {manualCsv.weekRows}{' '}
-                件）。月と件数が合っているかを確かめてください。イベントは含みません。
+                件）。月・件数・保存した時刻が合っているかを確かめてください。イベントは含みません。
               </p>
-              {manualCsv.warnings.length > 0 && <ShrinkWarning warnings={manualCsv.warnings} />}
+              {manualCsv.warnings.length > 0 && <CsvWarning warnings={manualCsv.warnings} />}
             </div>
           )}
           {smartPlan && <SmartPlanPanel plan={smartPlan} />}
@@ -431,7 +438,8 @@ export function InboundControls({
                   setConfirm(true);
                 }}
                 disabled={
-                  !credentialsConfigured ||
+                  // 保存した CSV からの取り込みは、カイポケへつながない。
+                  (!credentialsConfigured && !manualCsv) ||
                   !canApply ||
                   fetching ||
                   applying ||
@@ -483,12 +491,9 @@ export function InboundControls({
 
       {/* ── 確認ダイアログ ── */}
       {/* ── 直近の取り込み (PO 要望 2026-08-09: どの週を取り込んだかを枠内で見える化)。
-          mt-auto でカード最下部へ — flex-1 で伸びた余白が履歴スペースになる。 ── */}
+          高さは中身に任せる (h-full にすると、CSV の欄を開いたとき下の欄に重なる)。 ── */}
       {inboundHistory.length > 0 && (
-        <div
-          className="mt-auto border-t border-border-default pt-3"
-          data-testid="inbound-history-section"
-        >
+        <div className="border-t border-border-default pt-3" data-testid="inbound-history-section">
           <p className="mb-2 text-xs font-medium text-text-secondary">最近の取り込み</p>
           <ul className="space-y-1.5">
             {inboundHistory.map((h) => {
@@ -676,14 +681,14 @@ export function InboundControls({
           )}
           {manualCsv && manualCsv.warnings.length > 0 && (
             <div className="space-y-2">
-              <ShrinkWarning warnings={manualCsv.warnings} />
+              <CsvWarning warnings={manualCsv.warnings} />
               <label className="flex items-center gap-2 text-sm font-medium text-text-primary">
                 <Checkbox
                   checked={shrinkChecked}
                   onCheckedChange={(v) => setShrinkChecked(v === true)}
                   data-testid="manual-csv-shrink-check"
                 />
-                カイポケの画面で、本当に予定が減っていることを確かめました
+                カイポケの画面と見比べて、この CSV の内容で合っていることを確かめました
               </label>
             </div>
           )}
@@ -705,14 +710,14 @@ export function InboundControls({
   );
 }
 
-/** 保存した CSV で予定が大きく減るときの強い警告 (絞り込んだ CSV の取り込みを止める)。 */
-function ShrinkWarning({ warnings }: { warnings: { key: string; message: string }[] }) {
+/** 保存した CSV が違うものらしいときの強い警告 (絞った・古い・ほかの月の CSV を止める)。 */
+function CsvWarning({ warnings }: { warnings: { key: string; message: string }[] }) {
   return (
     <Alert variant="destructive" data-testid="manual-csv-shrink">
-      <AlertTitle>予定が大きく減ります</AlertTitle>
+      <AlertTitle>この CSV で合っているか、確かめてください</AlertTitle>
       <AlertDescription>
         <p>
-          職員や担当で絞った CSV かもしれません。このまま取り込むと、CSV
+          職員や担当で絞った CSV・古い CSV・ほかの月の CSV かもしれません。このまま取り込むと、CSV
           に無い予定がらく助から消えます。
         </p>
         <ul className="ml-5 list-disc">

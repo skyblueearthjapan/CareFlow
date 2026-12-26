@@ -17,6 +17,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
+import { KaipokeBlockedNote, useKaipokeBlocked } from '@/components/integrations/KaipokeHumanCheck';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/sonner';
 import { LeaveOutboundDialog } from '@/components/leave/LeaveOutboundDialog';
@@ -105,6 +106,7 @@ export interface LeaveComparePanelProps {
 
 export function LeaveComparePanel({ month, recordActuals }: LeaveComparePanelProps) {
   const qc = useQueryClient();
+  const blocked = useKaipokeBlocked();
   const record = useRecordActuals();
   const latest = useCompareLatest(month);
   const start = useStartCompare();
@@ -245,19 +247,20 @@ export function LeaveComparePanel({ month, recordActuals }: LeaveComparePanelPro
       className="flex min-w-0 flex-col gap-3 rounded-lg border border-border-default bg-bg-base p-3 max-h-[min(50vh,520px)] overflow-y-auto"
     >
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" size="sm" disabled={busy} onClick={doStart}>
+        <Button type="button" size="sm" disabled={busy || blocked} onClick={doStart}>
           カイポケと比べる
         </Button>
         <Button
           type="button"
           size="sm"
           variant="outline"
-          disabled={busy}
+          disabled={busy || blocked}
           onClick={() => setSendOpen(true)}
         >
           カイポケへ送る…
         </Button>
       </div>
+      <KaipokeBlockedNote />
 
       {evening && (
         <p role="note" className="rounded-md bg-warning-bg px-3 py-2 text-sm text-warning-strong">
