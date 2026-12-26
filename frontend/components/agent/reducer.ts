@@ -64,10 +64,11 @@ export function sessionList(store: AgentStore): SessionView[] {
   });
 }
 
+/** 案の欄(A4)に並べる案。カイポケを読むだけの案は、了承のカードだけで決めるので並べない。 */
 export function plansOf(s: SessionView): PlanInfo[] {
   return s.planOrder.flatMap((id) => {
     const p = s.plans[id];
-    return p ? [p] : [];
+    return p && p.purpose !== 'read' ? [p] : [];
   });
 }
 
@@ -248,6 +249,7 @@ function applyEvent(s: SessionView, ev: AgentEvent): SessionView {
         ready: ev.ready,
         blockers: ev.blockers,
         status: ev.status,
+        purpose: ev.purpose,
         html_urls: ev.html_urls,
         label: `案 ${ev.version}`,
       };

@@ -52,6 +52,9 @@ export type PlanStatus =
 export type Device = 'pc' | 'mobile';
 export type RunKind = 'apply' | 'undo';
 
+/** カイポケへ行く案の種類(中継が決める)。無ければ、らく助の予定だけを変える案。 */
+export type PlanPurpose = 'read' | 'send' | 'import';
+
 export interface PlanInfo {
   plan_id: string;
   version: number;
@@ -62,6 +65,7 @@ export interface PlanInfo {
   ready?: boolean;
   blockers?: string[];
   status?: PlanStatus;
+  purpose?: PlanPurpose;
   /** 中継が返す HTML の道(画面は relay.planHtml で取る。直接は開かない) */
   html_urls?: Partial<Record<PlanSize, string>>;
   /** 案の HTML(試験用に直接入れられる。ふつうは relay.planHtml で取る) */
@@ -121,6 +125,7 @@ export type AgentEvent =
       blockers?: string[];
       html_urls?: Partial<Record<PlanSize, string>>;
       status: PlanStatus;
+      purpose?: PlanPurpose;
     })
   | (Base & { type: 'approval.request'; kind: RunKind; version: number; plan_id: string })
   | (Base & {

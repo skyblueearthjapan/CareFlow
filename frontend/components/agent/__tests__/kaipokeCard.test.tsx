@@ -28,7 +28,7 @@ vi.mock('../AgentProvider', () => ({
 }));
 
 import { Conversation } from '../Conversation';
-import { agentReducer, initialStore } from '../reducer';
+import { agentReducer, initialStore, plansOf } from '../reducer';
 import { HttpRelay } from '../relay';
 import type { AgentEvent, SessionView } from '../types';
 
@@ -198,4 +198,57 @@ it('中継への頼み方: 会話の番号だけを送る', async () => {
     expect.objectContaining({ method: 'POST', body: '{}' }),
   );
   vi.unstubAllGlobals();
+});
+
+describe('カイポケを読む・送る・取り込む了承のカード', () => {
+  const plan = (purpose?: string) => ({
+    type: 'plan',
+    plan_id: 'p1',
+    version: 1,
+    title: 'カイポケを読む（10/12〜10/18 の週）',
+    summary: [
+      'カイポケを読んで確かめます（10/12〜10/18 の週）。らく助もカイポケも変わりません。',
+      '見るもの: 送る前の違い',
+    ],
+    status: 'draft',
+    ...(purpose ? { purpose } : {}),
+  });
+  const ask = { type: 'approval.request', kind: 'apply', version: 1, plan_id: 'p1' };
+  const decided = (decision: string) => ({
+    type: 'approval.result',
+    kind: 'apply',
+    version: 1,
+    decision,
+  });
+  const show = (...evs: Array<Record<string, unknown>>) =>
+    render(page(new QueryClient(), vi.fn(), ...evs));
+
+  it('読む了承は、読むだけと分かる文とボタンで、カードは 1 枚だけ', () => {
+    show(plan('read'), ask);
+    expect(screen.getByText('カイポケを読んでもよいですか？')).toBeInTheDocument();
+    expect(screen.getAllByText(/らく助もカイポケも変わりません/)).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'カイポケを読む' })).toBeInTheDocument();
+    expect(screen.queryByText(/反映/)).toBeNull();
+    expect(screen.queryByRole('button', { name: '案を開く' })).toBeNull();
+    expect(plansOf(sessionOf(plan('read'), ask))).toEqual([]);
+  });
+
+  it.each([
+    ['approve', '読むことをお願いされました'],
+    ['reject', '読まずに止めました'],
+  ])('決まった後はボタンが無い(%s)', (d, text) => {
+    show(plan('read'), ask, decided(d));
+    expect(screen.getByText(new RegExp(text))).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'カイポケを読む' })).toBeNull();
+  });
+
+  it.each([
+    ['send', /この内容をカイポケへ送ります。らく助の予定は変わりません/],
+    ['import', /カイポケの内容を取り込んで、らく助の予定が変わります/],
+    [undefined, /カイポケへはまだ送りません/], // ふつうの案と、種類を返さない古い中継
+  ])('書く了承は、何が変わるかを言う(%s)', (purpose, text) => {
+    show(plan(purpose), ask);
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'この案で反映する' })).toBeInTheDocument();
+  });
 });

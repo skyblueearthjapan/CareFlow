@@ -84,14 +84,16 @@ export function Conversation({
             return <QuestionCard key={it.id} item={it} onAnswer={(q, a) => void answer(q, a)} />;
           case 'plan': {
             const p = session.plans[it.planId];
-            return p ? <PlanCard key={it.id} plan={p} onOpen={onOpenPlan} /> : null;
+            return p && p.purpose !== 'read' ? (
+              <PlanCard key={it.id} plan={p} onOpen={onOpenPlan} />
+            ) : null;
           }
           case 'approval':
             return (
               <ApprovalCard
                 key={it.id}
                 item={it}
-                label={session.plans[it.planId]?.label}
+                plan={session.plans[it.planId]}
                 onDecide={(id, d) => void decide(id, d)}
               />
             );

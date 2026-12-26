@@ -4,14 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { workLabel } from './reducer';
 import { VoiceInputButton } from './VoiceInputButton';
-import type {
-  PlanInfo,
-  PlanSize,
-  Pose,
-  QuestionItem,
-  StepItem,
-  TimelineItem,
-} from './types';
+import type { PlanInfo, PlanSize, Pose, QuestionItem, StepItem, TimelineItem } from './types';
 
 import './agent.css';
 
@@ -159,30 +152,52 @@ function useGuard(ms: number): boolean {
   return ready;
 }
 
+/** 了承で何が変わるかの一言。 */
+const APPROVAL_NOTE = {
+  local: '反映すると、らく助の予定がこのとおりに変わります。カイポケへはまだ送りません。',
+  send: '反映すると、この内容をカイポケへ送ります。らく助の予定は変わりません。',
+  import:
+    '反映すると、カイポケの内容を取り込んで、らく助の予定が変わります。カイポケは変わりません。',
+};
+
 export function ApprovalCard({
   item,
-  label,
+  plan,
   onDecide,
   guardMs = APPROVAL_GUARD_MS,
 }: {
   item: Extract<TimelineItem, { kind: 'approval' }>;
-  label?: string;
+  plan?: PlanInfo;
   onDecide: (approvalId: string, d: 'approve' | 'reject') => void;
   guardMs?: number;
 }) {
   const ready = useGuard(guardMs);
   const done = !!item.decision;
+  const purpose = plan?.purpose;
+  const read = purpose === 'read';
   return (
     <div className="rk-card rk-approve" data-testid="rk-approval" data-done={done}>
-      <h3>{label ? `${label} を反映してよいですか？` : 'この案で反映してよいですか？'}</h3>
-      <p className="rk-note">
-        {item.note ??
-          '反映すると、らく助の予定がこのとおりに変わります。カイポケへはまだ送りません。'}
-      </p>
+      <h3>
+        {read
+          ? 'カイポケを読んでもよいですか？'
+          : plan?.label
+            ? `${plan.label} を反映してよいですか？`
+            : 'この案で反映してよいですか？'}
+      </h3>
+      {read ? (
+        plan!.summary.map((l) => (
+          <p key={l} className="rk-note">
+            {l}
+          </p>
+        ))
+      ) : (
+        <p className="rk-note">{item.note ?? APPROVAL_NOTE[purpose ?? 'local']}</p>
+      )}
       {done ? (
         <p className="rk-decided">
-          {item.decision === 'approved' && '反映をお願いされました'}
-          {item.decision === 'rejected' && '反映せずに止めました'}
+          {item.decision === 'approved' &&
+            (read ? '読むことをお願いされました' : '反映をお願いされました')}
+          {item.decision === 'rejected' && (read ? '読まずに止めました' : '反映せずに止めました')}
           {item.decision === 'expired' && 'この確認は終わりました'}
           {item.by ? `（${item.by}）` : ''}
         </p>
@@ -198,7 +213,7 @@ export function ApprovalCard({
             }}
             onClick={() => onDecide(item.approvalId, 'approve')}
           >
-            この案で反映する
+            {read ? 'カイポケを読む' : 'この案で反映する'}
           </button>
           <button
             type="button"
@@ -300,7 +315,9 @@ export function QuestionCard({
               data-on={picked.includes(o.label)}
               onClick={() =>
                 q.multiSelect
-                  ? setPicked((p) => (p.includes(o.label) ? p.filter((x) => x !== o.label) : [...p, o.label]))
+                  ? setPicked((p) =>
+                      p.includes(o.label) ? p.filter((x) => x !== o.label) : [...p, o.label],
+                    )
                   : onAnswer(item.questionId, [o.label])
               }
             >
@@ -377,13 +394,7 @@ export function PlanFrame({
   );
 }
 
-export function PlanCard({
-  plan,
-  onOpen,
-}: {
-  plan: PlanInfo;
-  onOpen: (planId: string) => void;
-}) {
+export function PlanCard({ plan, onOpen }: { plan: PlanInfo; onOpen: (planId: string) => void }) {
   return (
     <div className="rk-card rk-plan">
       <h3>
