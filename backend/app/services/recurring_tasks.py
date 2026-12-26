@@ -483,10 +483,10 @@ async def preview(db: AsyncSession, rule: RecurringTaskRule, month: date) -> dic
 
 async def _purge_manual_csv() -> int | None:
     """読んだだけで取り込まなかったカイポケの CSV を消す。失敗はログだけ (None)。"""
-    from app.db.session import get_session_factory
-    from app.services.kaipoke.manual_csv import purge_uploads
-
     try:
+        from app.db.session import get_session_factory
+        from app.services.kaipoke.manual_csv import purge_uploads
+
         async with get_session_factory()() as db:
             count = await purge_uploads(db)
             await db.commit()

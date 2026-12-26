@@ -459,11 +459,22 @@ def test_compare_rows_finds_another_month_with_the_same_weekdays() -> None:
 
 
 def test_compare_rows_finds_a_missing_office() -> None:
+    """前回のカイポケの控えとだけ、5 件から比べる (らく助とは事業所の付き方がふだんから違う)。"""
     a = STAFF_NAME
+    days = [WEEK_START + timedelta(days=i) for i in range(7)]
     base = _table(*[(d, h, a) for d in range(5) for h in range(8, 12)])
     new = [list(r) for r in base]
-    base[0][manual_csv._OFFICE_COL] = "試験の 2 つ目"
-    assert _keys(base, new) == ["p:office:試験の2つ目"]
+    for r in base[:4]:
+        r[manual_csv._OFFICE_COL] = "試験の 2 つ目"
+
+    def offices(kind: str) -> list[str]:
+        found = manual_csv.compare_rows(base, new, days, kind=kind, label="x")
+        return [w.key for w in found if ":office:" in w.key]
+
+    assert offices("previous") == []
+    base[4][manual_csv._OFFICE_COL] = "試験の 2 つ目"
+    assert offices("previous") == ["previous:office:試験の2つ目"]
+    assert offices("rakusuke") == []
 
 
 @pytest.mark.parametrize("raw", [None, "", "x", "9" * 40, "4102444800000"])
@@ -490,6 +501,10 @@ async def test_unknown_saved_time_needs_confirmation(client, db) -> None:
         ("apply", {}, {}, True),
         ("apply", {"dry_run": True}, {}, False),
         ("apply", {}, {"error": "x", "body": {}}, False),  # RPA が受け付けていない
+        ("apply", {}, {"error": "x", "body": {"error": "network", "connect": True}}, False),
+        # 返事が無いだけで、書き始めているかもしれない
+        ("apply", {}, {"error": "x", "body": {"error": "timeout"}}, True),
+        ("apply", {}, {"error": "x", "body": {"error": "network"}}, True),
         ("smart-apply", {}, {}, True),
         ("expand", {"month": MONTH}, {}, True),
         ("smart-preview", {}, {}, False),

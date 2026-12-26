@@ -303,15 +303,19 @@ def compare_rows(
                 "ほかの月のファイルでないか確かめてください",
             )
         )
-    new_offices = {_norm(r[_OFFICE_COL]) for r in new}
-    for name in sorted({r[_OFFICE_COL].strip() for r in base}):
-        if name and _norm(name) not in new_offices:
-            out.append(
-                ShrinkWarning(
-                    f"{kind}:office:{_norm(name)}",
-                    f"{label}にある事業所「{name}」の予定が、CSV には 1 件もありません",
+    # 事業所の付き方は、らく助とカイポケでふだんから違う (同じ週で 32 件と 0 件など。
+    # 2026-12-26 に実データで確認)。前回のカイポケの控えとだけ比べ、少ない件数では出さない。
+    if kind == "previous":
+        new_offices = {_norm(r[_OFFICE_COL]) for r in new}
+        base_offices = Counter(r[_OFFICE_COL].strip() for r in base)
+        for name, count in sorted(base_offices.items()):
+            if name and count >= _PART_MIN and _norm(name) not in new_offices:
+                out.append(
+                    ShrinkWarning(
+                        f"{kind}:office:{_norm(name)}",
+                        f"{label}では事業所「{name}」が {count} 件ですが、CSV には 1 件もありません",
+                    )
                 )
-            )
     base_days = Counter(int(r[_DATE_COL]) for r in base)
     new_days = Counter(int(r[_DATE_COL]) for r in new)
     for d in days:
@@ -372,6 +376,19 @@ def _jst_text(value: datetime) -> str:
     return f"{at.month}/{at.day} {at:%H:%M}"
 
 
+def _surely_not_sent(summary: dict[str, Any]) -> bool:
+    """RPA が受け付けずに断った・つながらなかった失敗か (カイポケに何も書いていない)。
+
+    返事が時間切れになった・途中で切れたときは、RPA が書き始めているかもしれないので偽。
+    """
+    if "body" not in summary:
+        return False
+    body = summary["body"]
+    if not isinstance(body, dict):
+        return True
+    return body.get("error") not in ("timeout", "network") or body.get("connect") is True
+
+
 async def _last_change(db: AsyncSession, week_start: date) -> tuple[datetime, str] | None:
     """その週の最後の送信・展開・取り込みの (時刻, 言い方)。"""
     months = week_months(week_start)
@@ -401,8 +418,7 @@ async def _last_change(db: AsyncSession, week_start: date) -> tuple[datetime, st
             text = "この月をカイポケで展開しています"
         else:
             continue
-        # RPA が受け付けずに断ったもの (body だけが残る) は、カイポケに何も書いていない。
-        if job.status == "failed" and "body" in summary:
+        if job.status == "failed" and _surely_not_sent(summary):
             continue
         at = job.completed_at or job.created_at
         out.append((at if at.tzinfo else at.replace(tzinfo=UTC), text))
