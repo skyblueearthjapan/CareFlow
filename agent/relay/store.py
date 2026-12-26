@@ -50,7 +50,7 @@ class Store(Protocol):
     def set_plan_status(self, plan_id: str, status: str) -> None: ...
     def add_approval(self, **fields: Any) -> dict: ...
     def get_approval(self, approval_id: str) -> dict | None: ...
-    def replace_open_approvals(self, session_id: str, kind: str, plan_id: str | None, run_id: str | None) -> None: ...
+    def replace_open_approvals(self, session_id: str, kind: str, plan_id: str | None, run_id: str | None) -> list[datetime]: ...
     def consume_approval(self, approval_id: str, at: datetime) -> bool: ...
     def set_approval_run(self, approval_id: str, run_id: str) -> None: ...
     def add_run(self, **fields: Any) -> dict: ...
@@ -189,15 +189,20 @@ class SqlStore:
             r = s.get(ApprovalRow, approval_id)
             return _row(r) if r else None
 
-    def replace_open_approvals(self, session_id: str, kind: str, plan_id: str | None, run_id: str | None) -> None:
-        with self._s() as s, s.begin():
-            q = sa.update(ApprovalRow).where(ApprovalRow.session_id == session_id, ApprovalRow.kind == kind,
+    def replace_open_approvals(self, session_id: str, kind: str, plan_id: str | None,
+                               run_id: str | None) -> list[datetime]:
+        """まだ使っていない番号を使えなくする。戻り値: いま使えなくした番号の期限。"""
+        with self._lock, self._s() as s, s.begin():
+            q = sa.select(ApprovalRow).where(ApprovalRow.session_id == session_id, ApprovalRow.kind == kind,
                                              ApprovalRow.consumed_at.is_(None), ApprovalRow.decision == "approve")
             if plan_id is not None:
                 q = q.where(ApprovalRow.plan_id == plan_id)
             if run_id is not None:
                 q = q.where(ApprovalRow.target_run_id == run_id)
-            s.execute(q.values(decision="replaced"))
+            rows = s.scalars(q).all()
+            for r in rows:
+                r.decision = "replaced"
+            return [_row(r)["expires_at"] for r in rows]
 
     def consume_approval(self, approval_id: str, at: datetime) -> bool:
         """使用済みにする。もう使われていれば False（同じ番号で 2 回反映できない）。"""

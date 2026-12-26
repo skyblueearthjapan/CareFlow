@@ -1135,7 +1135,7 @@ def test_question_left_for_an_hour_forgets_the_approval(t):
     ("やめる", False), ("今は送らない", False), ("いいえ、送りません", False), ("見送る", False), ("保留", False),
     ("ここを直してほしい", False), ("あとで", False), ("赤", False), ("送る、でも明日", False), ("送る, 待つ", False),
     (["送る", "待つ"], False), ("表の全部を送る（9 件）", False), ("", False),
-    ("この案で反映する", True), ("続ける", True), ("送る", True), ("取り込む", True), ("待つ", True),
+    ("この案で反映する", True), ("続ける", True), ("送る", True), ("取り込む", True),
     ("カイポケを読む", True), (" 送る （おすすめ） ", True), ("続ける(Recommended)", True), (["送る"], True)])
 @pytest.mark.parametrize("card", [True, False])
 def test_only_a_clear_yes_on_the_question_card_keeps_the_approval(t, choice, kept, card):
@@ -1299,3 +1299,145 @@ def test_refusal_before_an_import_says_nothing_was_written(t, monkeypatch):
     monkeypatch.setattr(t.rig.svc.backup_taker, "take", slow)
     r = t.apply(p, code)
     assert r.status_code == 409 and "まだ何も書いていません" in r.json()["rk_error"] and "送って" not in r.json()["rk_error"]
+
+
+VOID = "前の了承は使えなくなりました"
+
+
+def test_reading_the_stopped_send_without_a_record_still_counts_as_checked(t):
+    """待ちの記録が無いまま --job つきで読めたら、見回りがその送信のカードをもう一度出さない。"""
+    a = send_plan("A")
+    assert t.apply(a, t.approve(a)).json()["ok"]
+    t.kp.job = stopped_job()
+    assert t.rig.store.get_setting("kaipoke_wait:" + t.sid) is None
+    p = build_read_plan("diff", WEEK, JOB)
+    assert t.apply(p, t.approve(p)).status_code == 200
+    t.pub.portal.call(t.rig.svc.sweep)
+    assert not t.cards()
+
+
+@pytest.mark.parametrize("t", ["claude_ask_then_tool.jsonl"], indirect=True)
+@pytest.mark.parametrize("card,kept", [("open", True), ("connected", False), (None, False)])
+def test_wait_keeps_the_approval_only_while_the_card_is_open(t, card, kept):
+    q = _question(t)
+    p = send_plan()
+    code = t.approve(p)
+    if card:
+        t.kp.blocked = True
+        t.apply(p, code)
+    if card == "connected":
+        t.kp.blocked = False
+        t.check()
+    r = t.pub.post(f"/agent-relay/sessions/{t.sid}/answers", json={"question_id": q, "choice": "待つ"}, headers=H)
+    assert r.status_code == 200
+    assert (t.rig.store.get_approval(code)["decision"] == "approve") is kept
+    assert len(_lines(t, VOID)) == (0 if kept else 1)
+
+
+@pytest.mark.parametrize("card", [True, False])
+def test_voided_approval_is_told_once(t, card):
+    p = send_plan()
+    code = t.approve(p)
+    if card:
+        t.kp.blocked = True
+        t.apply(p, code)
+    assert not _lines(t, VOID)
+    t.say("少し待って")
+    (line,) = _lines(t, VOID)
+    assert line["message"] == "前の了承は使えなくなりました。続けるときは、もう一度了承してください"
+    assert line["level"] == "warn" and ev.validate(line) == []
+    t.say("やっぱり別の件")
+    stop(t)
+    assert t.apply(p, code).status_code == 409
+    assert len(_lines(t, VOID)) == 1
+    t.kp.blocked = False
+    t.approve(send_plan("つぎ"))
+    t.say("やめて")
+    assert len(_lines(t, VOID)) == 2  # 別の番号なら、また伝える
+
+
+def test_nothing_is_told_when_there_was_no_live_approval(t):
+    t.say("こんにちは")
+    p = send_plan()
+    t.cp.post("/rk/plans", json={"plan": p}, headers=t.tok)  # 了承の前
+    t.say("ちょっと質問")
+    assert t.apply(p, t.approve(p)).status_code == 200  # 使い終わった番号
+    t.say("ありがとう")
+    t.approve(send_plan("つぎ"))
+    t.rig.clock.advance(minutes=61)  # 期限が切れていた番号
+    t.say("おはよう")
+    assert not _lines(t, VOID)
+
+
+def test_a_superseded_plan_is_not_told_again(t):
+    t.approve(send_plan("A"))
+    t.cp.post("/rk/plans", json={"plan": send_plan("B")}, headers=t.tok)  # A は前の案になった
+    t.say("質問です")
+    assert not _lines(t, VOID)
+
+
+def test_voided_second_read_is_told_once(t):
+    _stop_reading(t)
+    t.say("読まなくていいです")
+    t.say("別の件")
+    assert len(_lines(t, VOID)) == 1
+
+
+def test_refusal_during_the_backup_is_told_once(t, monkeypatch):
+    p = send_plan()
+    code = t.approve(p)
+    real = t.rig.svc.backup_taker.take
+
+    def slow(label):
+        t.say("やっぱりやめて")
+        return real(label)
+    monkeypatch.setattr(t.rig.svc.backup_taker, "take", slow)
+    assert t.apply(p, code).status_code == 409
+    t.say("別の件")
+    assert len(_lines(t, VOID)) == 1
+
+
+def test_cancel_card_already_says_it(t):
+    p = send_plan()
+    code = t.approve(p)
+    t.kp.blocked = True
+    t.apply(p, code)
+    assert cancel(t).status_code == 200
+    t.say("別の件")
+    assert t.rig.store.get_approval(code)["decision"] != "approve" and not _lines(t, VOID)
+
+
+def test_waiting_too_long_tells_the_approval_is_gone(t):
+    _stop_reading(t)
+    t.kp.blocked = True
+    t.rig.clock.advance(minutes=61)
+    t.pub.portal.call(t.rig.svc.kaipoke.check)
+    assert t.cards()[-1]["state"] == "expired" and len(_lines(t, VOID)) == 1
+
+
+@pytest.mark.parametrize("how", ["read", "recheck"])
+def test_stop_button_while_reading_says_nothing_changes(t, monkeypatch, how):
+    if how == "recheck":
+        a = send_plan("A")
+        t.apply(a, t.approve(a))
+        t.kp.blocked, t.kp.job = True, stopped_job()
+        t.wait(job_id=JOB)
+        t.kp.blocked = False
+        t.check()
+        t.rig.store.set_setting("kaipoke_jobs:" + t.sid, [])
+    p = build_read_plan("diff", WEEK)
+    code = None if how == "recheck" else t.approve(p)
+    real = t.rig.svc.kaipoke._robot_api
+
+    def api():
+        stop(t)
+        return real()
+    monkeypatch.setattr(t.rig.svc.kaipoke, "_robot_api", api)
+    r = t.recheck() if how == "recheck" else t.apply(p, code)
+    assert r.status_code == 200, r.text
+    text = "カイポケの読み取りは、もう始まっています。らく助の予定も、カイポケの予定も変わりません"
+    (line,) = _lines(t, "読み取りは")
+    assert line["message"] == text and line["level"] == "warn"
+    assert not _lines(t, "止められません") and not _lines(t, VOID)
+    stop(t)
+    assert len(_lines(t, "読み取りは")) == 1  # 読み終わった後は言わない
