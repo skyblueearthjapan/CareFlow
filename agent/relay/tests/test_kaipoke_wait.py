@@ -1592,3 +1592,18 @@ def test_runner_stops_even_when_stop_pressed_raises(t, monkeypatch):
     with pytest.raises(OSError):
         t.pub.post(f"/agent-relay/sessions/{t.sid}/stop", json={}, headers=H)
     assert calls == [1]
+
+
+def test_connecting_after_an_unsaved_stop_does_not_tell_the_ai_to_go_on(t, monkeypatch):
+    """待っている間の［止める］が DB に残らなくても、つながった後に「続きを始めて」と伝えない。"""
+    p = send_plan()
+    code = t.approve(p)
+    t.kp.blocked = True
+    assert t.apply(p, code).status_code != 200 and t.cards()
+    with monkeypatch.context() as m:
+        _broken(t, m, "set_setting", lambda key, *_: key.startswith("kaipoke_wait:"))
+        stop(t)
+    t.kp.blocked = False
+    t.check()
+    told = t.told()[-1]
+    assert code not in told and "続きを始めてください" not in told and "もう一度 rk plan submit" in told

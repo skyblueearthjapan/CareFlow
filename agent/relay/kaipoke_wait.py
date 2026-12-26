@@ -451,7 +451,8 @@ class KaipokeWaits:
         stopped_ja = "途中で止まった送信があります。前のシートは送り直さないでください。"
         read_job = (f"python -m rk.ops.kaipoke_read diff --week-start <月曜> --job {job} --out <案> で読む案を作り、"
                     "rk plan submit で了承を取ってから、送れた分・送れていない分・人が確かめる分を分けて伝えてください。")
-        if rec.get("superseded") or rec.get("request_seq") != self.svc.store.last_event_seq(sid, "user.message"):
+        if (sid in self._halted or rec.get("superseded")
+                or rec.get("request_seq") != self.svc.store.last_event_seq(sid, "user.message")):
             return (f"{HEAD}カイポケにつながりました。待っている間に、新しい依頼・答え・［止める］のどれかがありました。それに従ってください"
                     f"（「やめる」「送らない」なら、始めずにそう答える）。{NEW_PLAN_JA}。"
                     + (f"\n{stopped_ja}確かめるときは、{read_job}" if job else ""))
