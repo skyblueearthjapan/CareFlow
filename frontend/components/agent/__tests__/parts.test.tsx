@@ -2,8 +2,8 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 
-import { ApprovalCard, PlanFrame, QuestionCard, RunCard } from '../parts';
-import type { TimelineItem } from '../types';
+import { ApprovalCard, PlanFrame, PlanViewer, QuestionCard, RunCard } from '../parts';
+import type { PlanInfo, TimelineItem } from '../types';
 
 const approval: Extract<TimelineItem, { kind: 'approval' }> = {
   kind: 'approval',
@@ -71,7 +71,10 @@ describe('QuestionCard', () => {
           id: 'q1',
           questionId: 'q1',
           questions: [
-            { question: '一日中でしょうか？', options: [{ label: '一日中' }, { label: '午前だけ' }] },
+            {
+              question: '一日中でしょうか？',
+              options: [{ label: '一日中' }, { label: '午前だけ' }],
+            },
           ],
         }}
         onAnswer={onAnswer}
@@ -136,11 +139,66 @@ describe('RunCard の［元に戻す］', () => {
   });
 
   it('元に戻す結果・依頼済み・戻せないものにはボタンを出さない', () => {
-    const { rerender } = render(<RunCard item={{ ...run, runKind: 'undo' }} onUndo={vi.fn()} guardMs={0} />);
+    const { rerender } = render(
+      <RunCard item={{ ...run, runKind: 'undo' }} onUndo={vi.fn()} guardMs={0} />,
+    );
     expect(screen.queryByRole('button', { name: '元に戻す' })).toBeNull();
     rerender(<RunCard item={{ ...run, undoRequested: true }} onUndo={vi.fn()} guardMs={0} />);
     expect(screen.queryByRole('button', { name: '元に戻す' })).toBeNull();
     rerender(<RunCard item={{ ...run, undoable: false }} onUndo={vi.fn()} guardMs={0} />);
     expect(screen.queryByRole('button', { name: '元に戻す' })).toBeNull();
+  });
+});
+
+describe('使えなくなった案の文', () => {
+  const plan = (version: number, status: PlanInfo['status'], more: Partial<PlanInfo> = {}) =>
+    ({
+      plan_id: `p${version}`,
+      version,
+      title: `案 ${version}`,
+      summary: [],
+      status,
+      label: `案 ${version}`,
+      html: { a4: '<p>a</p>', a3: '<p>b</p>' },
+      ...more,
+    }) as PlanInfo;
+  const show = (plans: PlanInfo[]) =>
+    render(
+      <PlanViewer
+        plans={plans}
+        selectedId="p1"
+        onSelect={vi.fn()}
+        onDecide={vi.fn()}
+        onRevise={vi.fn()}
+        loadHtml={vi.fn()}
+      />,
+    );
+  const LATEST = /反映は最新の案からできます/;
+  const DEAD = 'この案は、もう使えません。続けるときは、会話でらく助に頼んでください。';
+
+  it('新しい案があるときだけ「最新の案」と言う', () => {
+    show([plan(1, 'superseded'), plan(2, 'draft')]);
+    expect(screen.getByText(LATEST)).toBeInTheDocument();
+    expect(screen.queryByText(DEAD)).toBeNull();
+  });
+
+  it.each([
+    ['新しい案が無い', [plan(1, 'stale')]],
+    ['新しい案も使えない', [plan(1, 'superseded'), plan(2, 'stale')]],
+    ['新しい案は読むだけ', [plan(1, 'stale'), plan(2, 'draft', { purpose: 'read' })]],
+  ])('%s', (_name, plans) => {
+    show(plans);
+    expect(screen.getByText(DEAD)).toBeInTheDocument();
+    expect(screen.queryByText(LATEST)).toBeNull();
+  });
+
+  it('了承のカードにも、その了承が使えないことを添える', () => {
+    const item = { ...approval, decision: 'approved' as const };
+    const { rerender } = render(
+      <ApprovalCard item={item} plan={plan(1, 'approved')} onDecide={vi.fn()} />,
+    );
+    expect(screen.queryByText(/もう使えません/)).toBeNull();
+    rerender(<ApprovalCard item={item} plan={plan(1, 'stale')} onDecide={vi.fn()} />);
+    expect(screen.getByText('この了承は、もう使えません')).toBeInTheDocument();
   });
 });

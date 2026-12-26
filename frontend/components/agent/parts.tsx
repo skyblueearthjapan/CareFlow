@@ -200,6 +200,9 @@ export function ApprovalCard({
           {item.decision === 'rejected' && (read ? '読まずに止めました' : '反映せずに止めました')}
           {item.decision === 'expired' && 'この確認は終わりました'}
           {item.by ? `（${item.by}）` : ''}
+          {item.decision === 'approved' && plan?.status === 'stale' && (
+            <small>この了承は、もう使えません</small>
+          )}
         </p>
       ) : (
         <div className="rk-btns">
@@ -468,6 +471,12 @@ export function PlanViewer({
   const tabs = plans.filter((p) => !plan.group || p.group === plan.group);
   const body = given ?? html[key];
   const old = plan.status === 'superseded' || plan.status === 'stale';
+  // 「最新の案」と言えるのは、反映できる新しい案があるときだけ
+  const newest = plans.reduce((a, b) => (b.version > a.version ? b : a));
+  const hasNewer =
+    newest.version > plan.version &&
+    newest.purpose !== 'read' &&
+    (newest.status === 'draft' || newest.status === 'approved');
   const canAct = !!pendingApprovalId && !old;
 
   return (
@@ -522,7 +531,13 @@ export function PlanViewer({
       <p className="rk-pv-lock">
         らく助のサーバーが決まった様式で作った案です。反映するまで予定は変わりません。
       </p>
-      {old && <p className="rk-pv-old">これは前の案です。反映は最新の案からできます。</p>}
+      {old && (
+        <p className="rk-pv-old">
+          {hasNewer
+            ? 'これは前の案です。反映は最新の案からできます。'
+            : 'この案は、もう使えません。続けるときは、会話でらく助に頼んでください。'}
+        </p>
+      )}
       {body ? (
         <PlanFrame html={body} size={size} fit={fit} title={plan.title} />
       ) : (

@@ -651,6 +651,12 @@
   font-size: 13px;
   font-weight: 700;
 }
+.rk-decided small {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--rk-amber);
+}
 .rk-badge {
   font-size: 10.5px;
   border: 1px solid var(--rk-pink);
