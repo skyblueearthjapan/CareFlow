@@ -15,10 +15,13 @@ PYTHONPATH=. python -m rk.ops.kaipoke diff --month 2026-10 --week-start 2026-10-
 PYTHONPATH=. python -m rk.ops.kaipoke items --sheet <sheetId> --week-start 2026-10-19 [--include-only]
 PYTHONPATH=. python -m rk.ops.kaipoke jobs --week-start 2026-10-19 [--sheet <sheetId>]
 PYTHONPATH=. python -m rk.ops.kaipoke job --id <jobId>
+PYTHONPATH=. python -m rk.ops.kaipoke state --for read|import|send       # 連携が止まっていないか（ロボットは動かない）
+PYTHONPATH=. python -m rk.ops.kaipoke recheck --plan <plan.json> [--job <jobId>] --approved "PO 10/19 11:05"   # つながり直した後の読み直し（§7）
 ```
 （起動時の RuntimeWarning は無害。出力に利用者名が入る → 画面に見せるだけ。ファイルにするなら `../docs/reports/agent/` だけ）
 
 ## 0. 先に知っておくこと（罠）
+- **ロボットを動かす依頼を受けたら、始める前に `state` を見る**。止まっていれば差分も取り込みも送信も始めず、§7 のとおり人に渡して待つ。
 - **ロボットを動かす読み取り**（`diff`＝diff-local・`export`・`smart-inbound-preview/start` など）はカイポケにログインして 1〜2 分かかる → **PO の了承を取ってから**。`unsent`・`rk get /integrations/reconcile-report` はロボットを動かさない。
 - 保存した写し（カイポケ CSV）と比べる答えには、**写しの時刻を必ず言う**（`unsent` の `snapshot` 行・`rk sql kaipoke_snapshot_latest`）。写しより後にお客様がカイポケで手を入れた分は見えない。
 - **月をまたぐ週**（例 9/28〜10/4）: ●未送信は空になる（警告つき）。diff-local は両月を export する。送信は**月ごとに分けて**（`item_ids` にその月の行だけ）。
@@ -68,6 +71,7 @@ PYTHONPATH=. python -m rk.ops.kaipoke job --id <jobId>
 ## 4. 進み具合を報告
 - 10 分おき程度に `python -m rk.ops.kaipoke job --id <jobId>`（明細の成功/除外/失敗の数）と `rk get /integrations/live`（ロボットの今）を見て 1 行で報告:「カイポケへ送信中: 9 件中 4 件 済み（失敗 0）。あと約 4 分。」
 - ジョブの完了は 5 分おきの見回り（reconcile cron）が付ける。running のまま長く残ることがある（過去の残りが 34 件ある）→ 時間で判断せず、明細と export で確かめる。
+- 送信の途中で連携が止まると、`job` は `human_check_needed` と行の分け方（`sent`・`not_sent`・`unknown`）を返す → §7。
 - 失敗があれば理由を平易に（利用者が見つからない＝名前の表記・時刻の重なり・ロボットの時間切れ）。送り直しは差分を取り直してから。
 
 ## 5. export で突き合わせる（成否の確定）
@@ -90,7 +94,18 @@ PYTHONPATH=. python -m rk.ops.kaipoke job --id <jobId>
   3. 了承（①この案で反映する ②ここを直してほしい ③やめる）→ `rk backup` → `rk apply` → `rk verify`。反映の直前にもプレビューがまだ有効か・その後に別の取り込みが無いかを読み直す。
   4. 戻し方: 打刻のある日が無い週だけ `rk undo`（取り込みの直前の盤面へ戻す `kaipoke-import-undo`）。打刻のある日がある週は、案の時点で「**この週には打刻のある日があるため、取り込んだ後は画面からも元に戻せません**」と伝える。取り込んだ後に打刻が付いた週も戻せない。
 
-## 7. 答え方
+## 7. 連携が確認画面で止まったとき（`human_check_needed`・終了コード 3）
+確認画面には触らない。通すのは管理者本人だけ。**試し直さない**。
+1. **止まって伝える**: `can_assist` が true なら「カイポケにつなぐには、確認が要ります。［確認を通してつなぐ］から、ご自身で通してください」。画面の右下のエージェントでは会話にカードが出る（`card` が true・1 回の依頼に 1 枚）。false なら「連携は止まっています。急ぐ予定は、保存した CSV から取り込めます」。どちらも、そこでターンを終えて待つ。
+2. **途中まで送れていたら、3 つに分けて言う**: 送れた（`sent`）／送れていない（`not_sent`）／書いたか分からない（`unknown`）。`unknown` を「送れた」「失敗」のどちらにも入れない。
+3. **つながったら続ける**。会話の中では「【らく助の画面から】カイポケにつながりました…」が届き、始め方が書いてある。そのとおりにする。人の口だけの「つないだよ」のときは、先に `state` で確かめる。
+   - 読み取り: はじめからやり直す。
+   - 送る前・取り込む前に止まった（承認番号は未使用）: 同じ `plan.json` と同じ番号で `rk apply`。中継がカイポケを読み直し、了承された中身と同じときだけ続ける。違う・期限が切れたときは断られるので、返ってきた内容で新しい案を作り、もう一度了承を取る。
+   - 送っている途中で止まった: **前のシートを送り直さない**。`recheck --job <jobId>` を 1 回だけ行い、`rows` の `sent`（カイポケに入っていた）・`not_sent`（入っていない）・`check`（人の目で確かめる）を伝える。残りを送るなら、読み直した差分シート（`sheet_id`）で新しい案を作り、もう一度了承を取る。
+4. 中継を通さないとき（pc・vps・web）も同じ。読み直しは `recheck --plan <plan.json> --approved "<誰が・いつ>"`。`same` が true でも、前の了承から 3 時間を過ぎていたら了承を取り直す。
+5. `new` は了承の後に増えた違いの件数。前の了承に入っていないので送らず、件数だけ伝える。
+
+## 8. 答え方
 ```
 週43 のカイポケとのずれ: 12 件（追加 5・削除 2・変更 5）。
 ・送れるのは明日以降の 9 件。担当なし 0 件。
