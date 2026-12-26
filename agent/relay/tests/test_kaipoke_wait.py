@@ -1606,4 +1606,4 @@ def test_connecting_after_an_unsaved_stop_does_not_tell_the_ai_to_go_on(t, monke
     t.kp.blocked = False
     t.check()
     told = t.told()[-1]
-    assert code not in told and "続きを始めてください" not in told and "もう一度 rk plan submit" in told
+    assert code not in told and "続きを始めてください" not in told and "前の了承は使えません" in told
