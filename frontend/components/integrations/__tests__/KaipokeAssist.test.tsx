@@ -8,6 +8,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 const m = vi.hoisted(() => ({
   role: 'admin',
   fetcher: vi.fn(),
+  refresh: vi.fn(),
   success: vi.fn(),
 }));
 vi.mock('next-auth/react', () => ({
@@ -16,7 +17,7 @@ vi.mock('next-auth/react', () => ({
     status: 'authenticated',
   }),
 }));
-vi.mock('@/lib/api/fetcher', () => ({ fetcher: m.fetcher }));
+vi.mock('@/lib/api/fetcher', () => ({ fetcher: m.fetcher, refreshAccessToken: m.refresh }));
 vi.mock('sonner', () => ({ toast: { success: m.success, error: vi.fn() } }));
 
 import { ApiError } from '@/lib/api-client';
@@ -38,12 +39,15 @@ const calls = (suffix: string) =>
 const inputs = () =>
   calls('/a-1/input').map(([, init]) => JSON.parse((init as { body: string }).body));
 
-const notice = (over: { blocked?: boolean; enabled?: boolean } = {}) => (
+const notice = (
+  over: { blocked?: boolean; enabled?: boolean; active?: boolean; lost?: boolean } = {},
+) => (
   <QueryClientProvider client={client}>
     <KaipokeHumanCheckNotice
       blocked={over.blocked ?? true}
       since={null}
-      assist={{ enabled: over.enabled ?? true, active: false }}
+      lost={over.lost}
+      assist={{ enabled: over.enabled ?? true, active: over.active ?? false }}
       csvHref="#trouble-csv"
     />
   </QueryClientProvider>
@@ -89,6 +93,14 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 const open = () => fireEvent.click(screen.getByTestId('kaipoke-assist-open'));
+/** ［やめる］→ 確かめの［やめる］。 */
+const giveUp = () => {
+  fireEvent.click(screen.getByRole('button', { name: 'やめる' }));
+  fireEvent.click(screen.getByTestId('kaipoke-assist-cancel'));
+};
+/** 押した後、新しい写しが出て、次を受けるようになるまで待つ。 */
+const settled = () =>
+  waitFor(() => expect(screen.queryByTestId('kaipoke-assist-mark')).toBeNull(), { timeout: 3000 });
 
 /** 写し 1280x720 を、左上 (100, 50)・半分の大きさ (640x360) で出している。 */
 async function shownFrame() {
@@ -149,6 +161,33 @@ describe('出し分け', () => {
     expect(screen.queryByTestId('kaipoke-human-check-clear')).toBeNull();
   });
 
+  it('ほかの人が確認中の間は、そう伝えて始めさせない', () => {
+    render(notice({ active: true }));
+    expect(screen.getByText(/ほかの人が確認中です/)).toBeInTheDocument();
+    expect(screen.getByTestId('kaipoke-assist-open')).toBeDisabled();
+  });
+
+  it('狭い画面・指だけの端末には、パソコンで行う案内を出す用意がある', () => {
+    render(notice());
+    const wide = 'sm:[@media(any-pointer:fine)]:';
+    expect(screen.getByTestId('kaipoke-assist-open').parentElement).toHaveClass(
+      'hidden',
+      `${wide}flex`,
+    );
+    expect(screen.getByText('カイポケの確認は、パソコンで行ってください。')).toHaveClass(
+      `${wide}hidden`,
+    );
+    expect(screen.getByTestId('kaipoke-human-check-csv')).toBeInTheDocument();
+  });
+
+  it('つながりが切れて止まったときは、確認画面が出たとは言わない', () => {
+    render(notice({ lost: true }));
+    expect(
+      screen.getByText('カイポケとつながっていないため、連携を止めています'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/確認画面が出たため/)).toBeNull();
+  });
+
   it('保っている間だけ「つながっています」と出す', () => {
     const since = new Date(2026, 11, 26, 14, 5).toISOString();
     const { rerender } = render(<KaipokeHoldNote hold={{ held: true, since }} />);
@@ -179,6 +218,7 @@ describe('確認の窓', () => {
     pointer(img, 'pointerup', 421, 230);
     await waitFor(() => expect(inputs()).toHaveLength(1));
     await waitFor(() => expect(frameFetch.mock.calls.length).toBeGreaterThan(before));
+    await settled();
 
     pointer(img, 'pointerdown', 100, 50);
     pointer(img, 'pointermove', 200, 100);
@@ -247,9 +287,181 @@ describe('確認の窓', () => {
     expect(inputs().at(-1)).toEqual({ type: 'text', text: 'z' });
   });
 
+  it('押したら印を出し、新しい写しが出るまで次の押す操作を受けない。文字は続けて打てる', async () => {
+    let answer: (() => void) | undefined;
+    let frame: (() => void) | undefined;
+    const reply = m.fetcher.getMockImplementation()!;
+    m.fetcher.mockImplementation((path: string) =>
+      path === `${BASE}/a-1/input`
+        ? new Promise<null>((resolve) => (answer = () => resolve(null)))
+        : reply(path),
+    );
+    render(notice());
+    open();
+    const img = await shownFrame();
+    const take = frameFetch.getMockImplementation()!;
+    const tap = () => {
+      pointer(img, 'pointerdown', 420, 230);
+      pointer(img, 'pointerup', 420, 230);
+    };
+    tap();
+    expect(screen.getByTestId('kaipoke-assist-mark')).toHaveStyle({ left: '50.0390625%' });
+    expect(screen.getByText('渡しています…')).toBeInTheDocument();
+    tap(); // 返りの前
+    fireEvent.keyDown(screen.getByRole('application'), { key: 'a' });
+    // 渡せた後も、その後に頼んだ写しが届くまでは受けない。
+    frameFetch.mockImplementation(
+      () => new Promise((resolve) => (frame = () => void take().then(resolve))),
+    );
+    await act(async () => answer!());
+    tap();
+    expect(inputs().map((i) => i.type)).toEqual(['click', 'text']);
+    await act(async () => answer!());
+    await waitFor(() => expect(frame).toBeDefined());
+    frameFetch.mockImplementation(take); // 中身が同じ写しでも、届けば受ける
+    await act(async () => frame!());
+    await settled();
+    tap();
+    expect(inputs().map((i) => i.type)).toEqual(['click', 'text', 'click']);
+  });
+
+  it.each([
+    [
+      409,
+      '画面が変わりました。もう一度押してください',
+      /^画面が変わりました。もう一度押してください。続けて/,
+    ],
+    [
+      409,
+      '返りが遅いため、待つのをやめました。もう一度お試しください',
+      /^返りが遅いため、待つのをやめました。操作が届いていることも/,
+    ],
+    [502, 'x', /^今の操作が届いたか分かりません。写しを見て確かめて/],
+    [0, 'x', /^今の操作が届いたか分かりません。写しを見て確かめて/],
+  ])('断られたら (%i) 待っている操作を捨て、理由を次に押すまで残す', async (code, detail, text) => {
+    let refuse: (() => void) | undefined;
+    const reply = m.fetcher.getMockImplementation()!;
+    m.fetcher.mockImplementation((path: string) =>
+      path === `${BASE}/a-1/input` && !refuse
+        ? new Promise((_, reject) => {
+            refuse = () =>
+              reject(code ? new ApiError('API', code, { detail }) : new TypeError('network'));
+          })
+        : reply(path),
+    );
+    render(notice());
+    open();
+    const img = await shownFrame();
+    const area = screen.getByRole('application');
+    pointer(img, 'pointerdown', 420, 230);
+    pointer(img, 'pointerup', 420, 230);
+    fireEvent.keyDown(area, { key: 'a' });
+    fireEvent.keyDown(area, { key: 'Enter' });
+    // 断られた後も、新しい写しが出るまでに打った文字は渡さない。
+    let frame: (() => void) | undefined;
+    const take = frameFetch.getMockImplementation()!;
+    frameFetch.mockImplementation(
+      () => new Promise((resolve) => (frame = () => void take().then(resolve))),
+    );
+    await act(async () => refuse!());
+    const note = await screen.findByText(text);
+    fireEvent.keyDown(area, { key: 'c' });
+    frameFetch.mockImplementation(take);
+    await waitFor(() => expect(frame).toBeDefined());
+    await act(async () => frame!());
+    expect(note).toHaveTextContent('続けて打った文字も渡していません。');
+    expect(inputs()).toHaveLength(1);
+    fireEvent.keyDown(area, { key: 'b' });
+    await waitFor(() => expect(inputs()).toHaveLength(2));
+    expect(note).toBeInTheDocument();
+    await settled();
+    pointer(img, 'pointerdown', 420, 230);
+    pointer(img, 'pointerup', 420, 230);
+    await waitFor(() => expect(screen.queryByText(text)).toBeNull());
+  });
+
+  it('全角の空白は半角にして渡し、2 本目の指は受けない', async () => {
+    render(notice());
+    open();
+    const img = await shownFrame();
+    const second = new MouseEvent('pointerdown', { bubbles: true, clientX: 420, clientY: 230 });
+    Object.defineProperty(second, 'isPrimary', { value: false });
+    fireEvent(img, second);
+    pointer(img, 'pointerup', 420, 230);
+    fireEvent.keyDown(screen.getByRole('application'), { key: '\u3000' });
+    await waitFor(() => expect(inputs()).toEqual([{ type: 'text', text: ' ' }]));
+  });
+
+  it('写しが 401 なら、更新して 1 回だけ取り直す', async () => {
+    const take = frameFetch.getMockImplementation()!;
+    m.refresh.mockResolvedValue({ accessToken: 'new', refreshToken: 'r2' });
+    frameFetch.mockImplementation(
+      async (_url: string, init: { headers: Record<string, string> }) =>
+        init.headers.Authorization === 'Bearer new' ? take() : new Response('{}', { status: 401 }),
+    );
+    render(notice());
+    open();
+    await shownFrame();
+    expect(m.refresh).toHaveBeenCalledWith('ref');
+  });
+
+  it('写しが続けて取れないときは、理由と残り時間を出す', async () => {
+    frameFetch.mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ detail: 'いまは確認画面ではありません' }), { status: 409 }),
+    );
+    render(notice());
+    open();
+    expect(await screen.findByText(/写しを取っています…/)).toBeInTheDocument();
+    expect(screen.getByTestId('kaipoke-assist-remaining')).toHaveTextContent('残り 4:05');
+    expect(
+      await screen.findByText(
+        '写しが届いていません。自動で取り直しています。理由：いまは確認画面ではありません。',
+        {},
+        { timeout: 9000 },
+      ),
+    ).toBeInTheDocument();
+  }, 15_000);
+
+  it('準備中・確認中は Esc で閉じず、始めの印を［やめる］に置かない。×と［やめる］は一度確かめる', async () => {
+    render(notice());
+    open();
+    const dialog = screen.getByRole('dialog');
+    await waitFor(() => expect(dialog).toHaveFocus());
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(dialog).toBeInTheDocument();
+    await screen.findByTestId('kaipoke-assist-frame');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(
+      screen.getByText('やめると 1 回に数えます。3 回続くと 30 分ほど始められません。'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '確認を続ける' })).toHaveFocus();
+    expect(calls('/a-1/cancel')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: '確認を続ける' }));
+    expect(screen.getByTestId('kaipoke-assist-frame')).toBeInTheDocument();
+    giveUp();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(calls('/a-1/cancel')).toHaveLength(1));
+  });
+
+  it('途中で確認が無くなったとき (404) も、始め直せる', async () => {
+    const reply = m.fetcher.getMockImplementation()!;
+    m.fetcher.mockImplementation((path: string) =>
+      path === `${BASE}/a-1`
+        ? Promise.reject(new ApiError('API', 404, { detail: '続けられません' }))
+        : reply(path),
+    );
+    render(notice());
+    open();
+    expect(await screen.findByTestId('kaipoke-assist-problem')).toHaveTextContent('続けられません');
+    expect(screen.getByTestId('kaipoke-assist-retry')).toBeInTheDocument();
+  });
+
   it('写しの番号が無い RPA では付けない。画面が変わって断られたら、取り直して押し直してもらう', async () => {
     server.seq = null;
-    server.input = new ApiError('API 409', 409, { detail: 'x' });
+    server.input = new ApiError('API 409', 409, {
+      detail: '画面が変わりました。もう一度押してください',
+    });
     render(notice());
     open();
     const img = await shownFrame();
@@ -257,7 +469,7 @@ describe('確認の窓', () => {
     pointer(img, 'pointerdown', 420, 230);
     pointer(img, 'pointerup', 420, 230);
     expect(
-      await screen.findByText('画面が変わりました。もう一度押してください'),
+      await screen.findByText('画面が変わりました。もう一度押してください。'),
     ).toBeInTheDocument();
     expect(inputs()).toEqual([{ type: 'click', x: 640, y: 360 }]);
     expect(frameFetch.mock.calls.length).toBeGreaterThan(before);
@@ -312,7 +524,7 @@ describe('確認の窓', () => {
   });
 
   it.each([
-    [409, 'ほかの人が確認を通しています', '終わるまで待ってから', true],
+    [409, 'ほかの人が確認を通しています', '5 分ほど待ってから', true],
     [429, '続けて通らなかったため休んでいます', '時間をおいてから', false],
     [404, '今は使えません', '少し待ってから', false],
   ])(
@@ -332,7 +544,7 @@ describe('確認の窓', () => {
     const { unmount } = render(notice());
     open();
     await screen.findByTestId('kaipoke-assist-frame');
-    fireEvent.click(screen.getByRole('button', { name: 'やめる' }));
+    giveUp();
     await waitFor(() => expect(calls('/a-1/cancel')).toHaveLength(1));
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:frame');
     expect(m.success).not.toHaveBeenCalled();
@@ -347,7 +559,7 @@ describe('確認の窓', () => {
     m.fetcher.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
     render(notice());
     open();
-    fireEvent.click(screen.getByRole('button', { name: 'やめる' }));
+    giveUp();
     await act(async () => answer({ assistId: 'a-1', state: 'starting' }));
     expect(calls('/a-1/cancel')).toHaveLength(1);
   });
@@ -357,7 +569,7 @@ describe('確認の窓', () => {
     render(notice());
     open();
     await screen.findByTestId('kaipoke-assist-frame');
-    fireEvent.click(screen.getByRole('button', { name: 'やめる' }));
+    giveUp();
     await waitFor(() => expect(m.success).toHaveBeenCalledTimes(1));
   });
 

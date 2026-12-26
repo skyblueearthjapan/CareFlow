@@ -18,6 +18,7 @@ import { toast } from 'sonner';
 
 import { RakusukeTitle } from '@/components/brand/Rakusuke';
 import {
+  blockedValue,
   KaipokeBlockedProvider,
   KaipokeHoldNote,
   KaipokeHumanCheckNotice,
@@ -105,7 +106,7 @@ export function LegacyKaipokePage({
   const credentialsMissing = credQuery.isSuccess && !credentialsConfigured;
 
   return (
-    <KaipokeBlockedProvider value={blocked}>
+    <KaipokeBlockedProvider value={blockedValue(live?.humanCheck)}>
       <section className="space-y-6" data-testid="kaipoke-legacy">
         <div className="flex items-start justify-between gap-4">
           <Header />
@@ -131,6 +132,7 @@ export function LegacyKaipokePage({
         <KaipokeHumanCheckNotice
           blocked={blocked}
           since={live?.humanCheck?.since}
+          lost={live?.humanCheck?.lost}
           assist={live?.humanAssist}
           csvHref="#trouble-csv"
         />

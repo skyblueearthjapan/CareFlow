@@ -41,7 +41,7 @@ export interface FetcherOptions extends RequestInit {
   _retried?: boolean;
 }
 
-async function refreshAccessToken(
+export async function refreshAccessToken(
   refreshToken: string,
 ): Promise<{ accessToken: string; refreshToken: string } | null> {
   try {

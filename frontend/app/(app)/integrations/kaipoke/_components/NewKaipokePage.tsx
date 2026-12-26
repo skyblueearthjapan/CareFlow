@@ -23,6 +23,7 @@ import { toast } from 'sonner';
 import { usePublishScreenContext, type ScreenContext } from '@/components/agent/screenContext';
 import { RakusukeTitle } from '@/components/brand/Rakusuke';
 import {
+  blockedValue,
   KaipokeBlockedProvider,
   KaipokeHoldNote,
   KaipokeHumanCheckNotice,
@@ -169,7 +170,7 @@ export function NewKaipokePage({ onUseOld }: { onUseOld: () => void }) {
   };
 
   return (
-    <KaipokeBlockedProvider value={blocked}>
+    <KaipokeBlockedProvider value={blockedValue(live?.humanCheck)}>
       <section className="space-y-6">
         {/* 右上に「設定」→「接続設定」などを格納 (PO要望: 認証情報を表側に出さない)。 */}
         <div className="flex items-start justify-between gap-4">
@@ -196,6 +197,7 @@ export function NewKaipokePage({ onUseOld }: { onUseOld: () => void }) {
         <KaipokeHumanCheckNotice
           blocked={blocked}
           since={live?.humanCheck?.since}
+          lost={live?.humanCheck?.lost}
           assist={live?.humanAssist}
           csvHref="#trouble-csv"
           onOpenCsv={() => {

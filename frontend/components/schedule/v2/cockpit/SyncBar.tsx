@@ -1282,6 +1282,7 @@ export function SyncBar({
         blocked={Boolean(rec.humanCheck)}
         className="mx-3 mb-2 w-auto"
         since={rec.humanCheck?.since}
+        lost={rec.humanCheck?.lost}
         assist={rec.humanAssist}
         csvHref={`/integrations/kaipoke?week=${weekStartIso}#trouble-csv`}
       />

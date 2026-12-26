@@ -133,6 +133,28 @@ describe('Header — 最適化ルール設定ボタン (Phase G-88)', () => {
     notifItems = [];
   });
 
+  it('5-2. カイポケとのつながりが切れた通知から、カイポケ連携を開ける', async () => {
+    notifItems = [
+      {
+        id: 'n-k',
+        user_id: 'u-1',
+        type: 'kaipoke_hold_lost',
+        title: 'カイポケとのつながりが切れました。確認を通してつないでください',
+        body: null,
+        read_at: null,
+        created_at: '2026-12-26T01:00:00Z',
+      },
+    ];
+    setRole('admin');
+    render(<Header onToggleSidebar={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '通知' }));
+    expect(await screen.findByRole('link', { name: 'カイポケ連携を開く' })).toHaveAttribute(
+      'href',
+      '/integrations/kaipoke',
+    );
+    notifItems = [];
+  });
+
   it('6. 通知の日付から開く月を決める (年は通知の時刻から・年をまたぐ)', () => {
     const at = (created_at: string, title: string, body: string | null = null) =>
       leaveSheetHrefFromNotice({ title, body, created_at });

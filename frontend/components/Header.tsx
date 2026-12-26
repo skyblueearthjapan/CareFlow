@@ -105,6 +105,9 @@ export function smsHrefFromNotice(n: {
 /** 「来週のお知らせがまだ送られていません」のベル (golive E・backend changes.remind_week_notice)。 */
 export const SMS_WEEK_REMINDER_TYPE = 'sms_week_reminder';
 
+/** 「カイポケとのつながりが切れました」のベル (backend kaipoke/human_assist.py)。 */
+const KAIPOKE_LOST_NOTIFICATION_TYPE = 'kaipoke_hold_lost';
+
 /** SMS のベルのリンクの言葉。 */
 export function smsNoticeLinkLabel(n: {
   type: string;
@@ -255,6 +258,19 @@ function NotificationButton() {
                       className="mt-1 inline-flex items-center px-2 text-xs font-medium text-brand-primary underline-offset-2 hover:underline"
                     >
                       スケジュールでこの週を開く
+                    </Link>
+                  )}
+                  {isAdmin && n.type === KAIPOKE_LOST_NOTIFICATION_TYPE && (
+                    <Link
+                      href="/integrations/kaipoke"
+                      onClick={() => {
+                        if (n.read_at == null) markRead.mutate(n.id);
+                        setOpen(false);
+                      }}
+                      data-testid={`notification-open-kaipoke-${n.id}`}
+                      className="mt-1 inline-flex items-center px-2 text-xs font-medium text-brand-primary underline-offset-2 hover:underline"
+                    >
+                      カイポケ連携を開く
                     </Link>
                   )}
                   {isAdmin && smsHrefFromNotice(n) && (

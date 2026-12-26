@@ -5,7 +5,8 @@
  */
 'use client';
 
-import { fetcher } from '@/lib/api/fetcher';
+import { ApiError } from '@/lib/api-client';
+import { fetcher, refreshAccessToken } from '@/lib/api/fetcher';
 
 const BASE = '/api/v1/integrations/human-check/assist';
 
@@ -64,18 +65,22 @@ export interface AssistFrame {
   seq?: number;
 }
 
-/** 確認画面の写し。まだ無い・読めないときは null (次の回でまた取る)。 */
-export async function readAssistFrame(id: string, auth: AssistAuth): Promise<AssistFrame | null> {
-  try {
-    const res = await fetch(`${BASE}/${id}/frame`, {
-      headers: auth.accessToken ? { Authorization: `Bearer ${auth.accessToken}` } : {},
+/** 確認画面の写し。取れないときは ApiError (body に理由)。401 は fetcher と同じく 1 回だけ取り直す。 */
+export async function readAssistFrame(id: string, auth: AssistAuth): Promise<AssistFrame> {
+  const get = (token: string | null) =>
+    fetch(`${BASE}/${id}/frame`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
       cache: 'no-store',
     });
-    if (!res.ok) return null;
-    const seq = res.headers.get('X-Frame-Seq');
-    const blob = await res.blob();
-    return seq !== null && /^\d+$/.test(seq) ? { blob, seq: Number(seq) } : { blob };
-  } catch {
-    return null;
+  let res = await get(auth.accessToken);
+  if (res.status === 401 && auth.refreshToken) {
+    const tokens = await refreshAccessToken(auth.refreshToken);
+    if (tokens) res = await get(tokens.accessToken);
   }
+  if (!res.ok) {
+    throw new ApiError(`API ${res.status}`, res.status, await res.json().catch(() => null));
+  }
+  const seq = res.headers.get('X-Frame-Seq');
+  const blob = await res.blob();
+  return seq !== null && /^\d+$/.test(seq) ? { blob, seq: Number(seq) } : { blob };
 }

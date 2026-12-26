@@ -25,20 +25,35 @@ import {
 } from '@/components/ui/dialog';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { useClearHumanCheck } from '@/lib/queries/kaipokeHumanCheck';
-import type { HumanAssist, SessionHold } from '@/lib/schemas/integration';
+import type { HumanAssist, HumanCheck, SessionHold } from '@/lib/schemas/integration';
 
 import { KaipokeAssistButton, LIMIT_HINT } from './KaipokeAssist';
 
-const BlockedContext = createContext(false);
+/** 止まっているか。lost = 管理者が通したログインが切れて止まっている。 */
+type Blocked = boolean | 'lost';
+const BlockedContext = createContext<Blocked>(false);
 export const KaipokeBlockedProvider = BlockedContext.Provider;
-export const useKaipokeBlocked = () => useContext(BlockedContext);
+export const useKaipokeBlocked = () => useContext(BlockedContext) !== false;
+
+/** 停止の状態 → KaipokeBlockedProvider に渡す値。 */
+export const blockedValue = (check: HumanCheck | null | undefined): Blocked =>
+  check?.blocked === true && (check.lost === true ? 'lost' : true);
+
+const stopTitle = (lost: boolean) =>
+  lost
+    ? 'カイポケとつながっていないため、連携を止めています'
+    : 'カイポケの確認画面が出たため、連携を止めています';
+/** 押せない理由の短い文 (ボタンの説明など)。 */
+export const useKaipokeStopTitle = () => stopTitle(useContext(BlockedContext) === 'lost');
 
 /** 押せない理由の 1 行。止まっていないときは何も出さない (大きな知らせが無い画面で使う)。 */
 export function KaipokeBlockedNote() {
-  if (!useKaipokeBlocked()) return null;
+  const blocked = useKaipokeBlocked();
+  const title = useKaipokeStopTitle();
+  if (!blocked) return null;
   return (
     <p role="status" className="text-sm text-warning-strong" data-testid="kaipoke-blocked-note">
-      カイポケの確認画面が出たため、連携を止めています。確認が済むまで、読み込みと送信はできません。
+      {title}。確認が済むまで、読み込みと送信はできません。
     </p>
   );
 }
@@ -65,6 +80,7 @@ export function KaipokeHoldNote({ hold }: { hold: SessionHold | null | undefined
 export function KaipokeHumanCheckNotice({
   blocked,
   since,
+  lost,
   assist,
   className,
   csvHref,
@@ -73,6 +89,8 @@ export function KaipokeHumanCheckNotice({
   /** 止まっているか。止まっていないときは何も出さない (確認の窓が開いている間は残す)。 */
   blocked: boolean;
   since: string | null | undefined;
+  /** 管理者が通したログインが切れて止まっているか。 */
+  lost?: boolean;
   className?: string;
   /** 確認を通してつなげるか。使えるときは［停止を解く］の代わりに出す (解くだけではログインが無い)。 */
   assist?: HumanAssist | null;
@@ -103,7 +121,7 @@ export function KaipokeHumanCheckNotice({
 
   return (
     <Alert variant="warning" className={className} data-testid="kaipoke-human-check">
-      <AlertTitle>カイポケの確認画面が出たため、連携を止めています</AlertTitle>
+      <AlertTitle>{stopTitle(lost === true)}</AlertTitle>
       <AlertDescription className="space-y-2">
         <p>
           {from && `${from} から止めています。`}
@@ -119,7 +137,20 @@ export function KaipokeHumanCheckNotice({
           >
             保存した CSV を読み込む
           </Link>
-          {canAssist && <KaipokeAssistButton onOpenChange={setAssisting} />}
+          {/* 狭い画面・指だけの端末では、文字を打てず写しも小さいので始めさせない。 */}
+          {canAssist && (
+            <>
+              <div className="hidden flex-wrap items-center gap-3 sm:[@media(any-pointer:fine)]:flex">
+                <KaipokeAssistButton
+                  busy={assist?.active === true && !assisting}
+                  onOpenChange={setAssisting}
+                />
+              </div>
+              <span className="sm:[@media(any-pointer:fine)]:hidden">
+                カイポケの確認は、パソコンで行ってください。
+              </span>
+            </>
+          )}
           {isAdmin && !canAssist && (
             <Button
               type="button"
@@ -132,7 +163,9 @@ export function KaipokeHumanCheckNotice({
             </Button>
           )}
         </div>
-        {canAssist && <p className="text-xs">{LIMIT_HINT}</p>}
+        {canAssist && (
+          <p className="hidden text-xs sm:[@media(any-pointer:fine)]:block">{LIMIT_HINT}</p>
+        )}
       </AlertDescription>
 
       <Dialog open={open} onOpenChange={setOpen}>

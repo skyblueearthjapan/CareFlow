@@ -10,12 +10,12 @@ import type { ReactNode } from 'react';
 
 import { useKaipokeLive } from '@/lib/queries/integrations';
 
-import { KaipokeBlockedProvider } from './KaipokeHumanCheck';
+import { blockedValue, KaipokeBlockedProvider } from './KaipokeHumanCheck';
 
 export function KaipokeBlockedGate({ children }: { children: ReactNode }) {
   const live = useKaipokeLive();
   return (
-    <KaipokeBlockedProvider value={live.data?.humanCheck?.blocked === true}>
+    <KaipokeBlockedProvider value={blockedValue(live.data?.humanCheck)}>
       {children}
     </KaipokeBlockedProvider>
   );

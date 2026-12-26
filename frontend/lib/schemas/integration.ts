@@ -113,6 +113,8 @@ export type KaipokeStatus = z.infer<typeof KaipokeStatusSchema>;
 export const HumanCheckSchema = z.object({
   blocked: z.boolean().default(false),
   since: z.string().nullable().optional(),
+  /** 管理者が通したログインが切れて止まっている (確認画面が出たのではない)。 */
+  lost: z.boolean().optional(),
 });
 export type HumanCheck = z.infer<typeof HumanCheckSchema>;
 
