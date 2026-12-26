@@ -52,6 +52,7 @@ ATTENTION_REASONS = frozenset(
         "not_attempted_page_broken",
         "human_check",
         "login_lost",
+        "login_held",
         "not_attempted_after_unknown",
         # 新しい日にもう同じ行がある日付の変更 (書いていない)。どちらを残すかを人が見る。
         "new_date_row_exists",

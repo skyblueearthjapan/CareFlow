@@ -48,7 +48,11 @@ from app.services.checkin.actuals import as_utc, load_actuals
 from app.services.kaipoke import sources
 from app.services.kaipoke.credentials import get_credentials_payload
 from app.services.kaipoke.csv_snapshot import get_latest, save_snapshot
-from app.services.kaipoke.human_check import HumanCheckState, read_human_check
+from app.services.kaipoke.human_check import (
+    NOT_CONNECTED_MESSAGE,
+    HumanCheckState,
+    read_human_check,
+)
 from app.services.kaipoke.plan_actual_compare import VISIT_BUSINESS_TYPES, norm_time
 from app.services.kaipoke.plan_actual_fetch import _export_one
 from app.services.kaipoke.sources import (
@@ -58,7 +62,12 @@ from app.services.kaipoke.sources import (
     SourceJobCancelledError,
 )
 from app.services.kaipoke.sync_report_items import stop_reason
-from app.services.kaipoke_client import KaipokeApiError, human_check_reason
+from app.services.kaipoke_client import (
+    HUMAN_CHECK_CODE,
+    HUMAN_CHECK_MESSAGE,
+    KaipokeApiError,
+    human_check_reason,
+)
 from app.services.monthly_actual import judge as rules
 
 if TYPE_CHECKING:
@@ -1130,8 +1139,14 @@ async def ingest_rpa_result(
         if text
     )
 
+    reasons: set[str] = set()
+
     def _reason(value: Any, own: str | None) -> str | None:
-        return (stop_reason(str(value), own or notes) or "")[:40] if value else None
+        if not value:
+            return None
+        code = (stop_reason(str(value), own or notes) or "")[:40]
+        reasons.add(code)
+        return code
 
     for d in details:
         if not isinstance(d, dict):
@@ -1214,8 +1229,14 @@ async def ingest_rpa_result(
         done_by_phase[phase] = len(rows)
         summary["done_by_phase"] = done_by_phase
         summary["done"] = sum(int(n or 0) for n in done_by_phase.values())
-        # 途中で確認画面が出て止まった: 済んだ行は上で書いた。続きを送らず、理由を付けて閉じる。
-        stopped = human_check_reason(rpa)
+        # 途中で止まった: 済んだ行は上で書いた。続きを送らず、理由を付けて閉じる。
+        # RPA の結果の error は件数で訳が分からないので、行の理由から決める (確認画面が先)。
+        if HUMAN_CHECK_CODE in reasons:
+            stopped: str | None = HUMAN_CHECK_MESSAGE
+        elif "login_lost" in reasons:
+            stopped = NOT_CONNECTED_MESSAGE
+        else:
+            stopped = human_check_reason(rpa)
         if stopped:
             summary["human_check"] = stopped
         job.result_summary = summary

@@ -38,6 +38,7 @@ from app.models.user import User
 from app.models.visit import Visit
 from app.services.kaipoke.human_check import HumanCheckState, read_human_check
 from app.services.kaipoke.send_check import INCOMPLETE_REASON, empty_send_check
+from app.services.kaipoke.sync_report_items import STOP_LABELS
 from app.services.kaipoke_client import (
     HUMAN_CHECK_CODE,
     HUMAN_CHECK_MESSAGE,
@@ -108,8 +109,7 @@ _PLAIN_REASONS: Final = {
     "grade_change_rollback": "追加できず、前の予定に戻しました",
     "add_failed_row_lost": "追加できず、前の予定も消えました（カイポケで入れてください）",
     "add_failed_old_row_intact": "追加できませんでした（前の予定はそのままです）",
-    "human_check": "カイポケの確認画面が出たため、送っていません",
-    "login_lost": "カイポケとのつながりが切れたため、送っていません",
+    **STOP_LABELS,
     "not_attempted_page_broken": "通信や画面の失敗が続いたため、送っていません",
     "not_attempted_after_unknown": "前の行が書けたか分からないため、送っていません",
     "invalid_date_from": "変える前の日付が読めませんでした",

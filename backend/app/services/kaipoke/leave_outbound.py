@@ -57,6 +57,7 @@ from app.services.kaipoke.sources import (
     SourceFetchResult,
     SourceJobCancelledError,
 )
+from app.services.kaipoke.sync_report_items import STOP_LABELS, stop_reason
 from app.services.kaipoke_client import KaipokeApiError, human_check_reason
 from app.services.leave_calendar import leave_type_on, load_overrides_between
 from app.services.leave_compare import (
@@ -726,7 +727,8 @@ async def send_leave_week(
             elif got.get("outcome") in _RPA_OK:
                 reason = MSG_BAD_KEY
             else:
-                reason = _short(
+                stop = stop_reason(got.get("reason"), str(got.get("error") or ""))
+                reason = STOP_LABELS.get(stop or "") or _short(
                     got.get("error") or got.get("detail") or got.get("reason") or "送れませんでした"
                 )
             outcomes.append(_outcome(item, OUTCOME_FAILED, reason=reason))
