@@ -25,6 +25,9 @@ import {
 } from '@/components/ui/dialog';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { useClearHumanCheck } from '@/lib/queries/kaipokeHumanCheck';
+import type { HumanAssist, SessionHold } from '@/lib/schemas/integration';
+
+import { KaipokeAssistButton, LIMIT_HINT } from './KaipokeAssist';
 
 const BlockedContext = createContext(false);
 export const KaipokeBlockedProvider = BlockedContext.Provider;
@@ -48,12 +51,31 @@ export function sinceLabel(since: string | null | undefined): string {
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/** 確認を通したログインを保っている間の、小さな 1 行 (カイポケ連携のページ)。 */
+export function KaipokeHoldNote({ hold }: { hold: SessionHold | null | undefined }) {
+  if (!hold?.held) return null;
+  const from = sinceLabel(hold.since);
+  return (
+    <p className="text-xs text-text-muted" data-testid="kaipoke-hold-note">
+      つながっています{from && `（${from} から）`}
+    </p>
+  );
+}
+
 export function KaipokeHumanCheckNotice({
+  blocked,
   since,
+  assist,
+  className,
   csvHref,
   onOpenCsv,
 }: {
+  /** 止まっているか。止まっていないときは何も出さない (確認の窓が開いている間は残す)。 */
+  blocked: boolean;
   since: string | null | undefined;
+  className?: string;
+  /** 確認を通してつなげるか。使えるときは［停止を解く］の代わりに出す (解くだけではログインが無い)。 */
+  assist?: HumanAssist | null;
   /** 保存した CSV を読み込む欄の場所。 */
   csvHref: string;
   /** 同じ画面の畳んだ欄の中にあるとき、開いてから移る。 */
@@ -62,6 +84,7 @@ export function KaipokeHumanCheckNotice({
   const { data: session } = useSession();
   const isAdmin = session?.user?.role === 'admin';
   const [open, setOpen] = useState(false);
+  const [assisting, setAssisting] = useState(false);
   const clear = useClearHumanCheck();
   const from = sinceLabel(since);
 
@@ -75,8 +98,11 @@ export function KaipokeHumanCheckNotice({
       onError: (e) => toast.error(apiErrorMessage(e, '停止を解けませんでした')),
     });
 
+  if (!blocked && !assisting) return null;
+  const canAssist = isAdmin && (assist?.enabled === true || assisting);
+
   return (
-    <Alert variant="warning" data-testid="kaipoke-human-check">
+    <Alert variant="warning" className={className} data-testid="kaipoke-human-check">
       <AlertTitle>カイポケの確認画面が出たため、連携を止めています</AlertTitle>
       <AlertDescription className="space-y-2">
         <p>
@@ -93,7 +119,8 @@ export function KaipokeHumanCheckNotice({
           >
             保存した CSV を読み込む
           </Link>
-          {isAdmin && (
+          {canAssist && <KaipokeAssistButton onOpenChange={setAssisting} />}
+          {isAdmin && !canAssist && (
             <Button
               type="button"
               variant="outline"
@@ -105,6 +132,7 @@ export function KaipokeHumanCheckNotice({
             </Button>
           )}
         </div>
+        {canAssist && <p className="text-xs">{LIMIT_HINT}</p>}
       </AlertDescription>
 
       <Dialog open={open} onOpenChange={setOpen}>

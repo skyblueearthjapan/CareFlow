@@ -22,7 +22,7 @@ import { KaipokeHumanCheckNotice } from '../KaipokeHumanCheck';
 const show = () =>
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <KaipokeHumanCheckNotice since="2026-12-26T05:05:00Z" csvHref="#trouble-csv" />
+      <KaipokeHumanCheckNotice blocked since="2026-12-26T05:05:00Z" csvHref="#trouble-csv" />
     </QueryClientProvider>,
   );
 

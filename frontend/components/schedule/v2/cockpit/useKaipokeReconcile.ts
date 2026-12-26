@@ -465,6 +465,7 @@ export function useKaipokeReconcile({
     stale,
     rpaRunning,
     humanCheck,
+    humanAssist: live.data?.humanAssist,
     busyKey,
     /** true = 取込差分シートが適用済み (⇩ は無効・🔄 同期確認 のやり直しが必要)。 */
     sheetApplied,

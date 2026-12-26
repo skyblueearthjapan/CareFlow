@@ -116,6 +116,20 @@ export const HumanCheckSchema = z.object({
 });
 export type HumanCheck = z.infer<typeof HumanCheckSchema>;
 
+/** 確認を通してつなげるか。古い API では無い (= 使えない)。 */
+export const HumanAssistSchema = z.object({
+  enabled: z.boolean().default(false),
+  active: z.boolean().default(false),
+});
+export type HumanAssist = z.infer<typeof HumanAssistSchema>;
+
+/** 確認を通したログインを保っているか。古い API では無い (= 保っていない)。 */
+export const SessionHoldSchema = z.object({
+  held: z.boolean().default(false),
+  since: z.string().nullable().optional(),
+});
+export type SessionHold = z.infer<typeof SessionHoldSchema>;
+
 export const LiveSnapshotSchema = z.object({
   reachable: z.boolean().default(true),
   running: z.boolean().default(false),
@@ -132,6 +146,8 @@ export const LiveSnapshotSchema = z.object({
   latestJob: KaipokeJobReadSchema.nullable().optional(),
   error: z.string().nullable().optional(),
   humanCheck: HumanCheckSchema.nullable().optional(),
+  humanAssist: HumanAssistSchema.nullable().optional(),
+  sessionHold: SessionHoldSchema.nullable().optional(),
 });
 export type LiveSnapshot = z.infer<typeof LiveSnapshotSchema>;
 

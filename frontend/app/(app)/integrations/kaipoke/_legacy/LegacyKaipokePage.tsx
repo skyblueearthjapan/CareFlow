@@ -19,6 +19,7 @@ import { toast } from 'sonner';
 import { RakusukeTitle } from '@/components/brand/Rakusuke';
 import {
   KaipokeBlockedProvider,
+  KaipokeHoldNote,
   KaipokeHumanCheckNotice,
 } from '@/components/integrations/KaipokeHumanCheck';
 import { VoiceUsageCard } from '@/components/records/VoiceUsageCard';
@@ -116,6 +117,8 @@ export function LegacyKaipokePage({
           </div>
         </div>
 
+        {!blocked && <KaipokeHoldNote hold={live?.sessionHold} />}
+
         {credentialsMissing && (
           <Alert variant="warning">
             <AlertTitle>接続設定がまだです</AlertTitle>
@@ -125,9 +128,12 @@ export function LegacyKaipokePage({
           </Alert>
         )}
 
-        {blocked && (
-          <KaipokeHumanCheckNotice since={live?.humanCheck?.since} csvHref="#trouble-csv" />
-        )}
+        <KaipokeHumanCheckNotice
+          blocked={blocked}
+          since={live?.humanCheck?.since}
+          assist={live?.humanAssist}
+          csvHref="#trouble-csv"
+        />
 
         {monthSendRun && (
           <MonthSendLine

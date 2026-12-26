@@ -1278,14 +1278,13 @@ export function SyncBar({
         ) : null}
       </div>
 
-      {rec.humanCheck ? (
-        <div className="px-3 pb-2">
-          <KaipokeHumanCheckNotice
-            since={rec.humanCheck.since}
-            csvHref={`/integrations/kaipoke?week=${weekStartIso}#trouble-csv`}
-          />
-        </div>
-      ) : null}
+      <KaipokeHumanCheckNotice
+        blocked={Boolean(rec.humanCheck)}
+        className="mx-3 mb-2 w-auto"
+        since={rec.humanCheck?.since}
+        assist={rec.humanAssist}
+        csvHref={`/integrations/kaipoke?week=${weekStartIso}#trouble-csv`}
+      />
 
       {/* 取り込み済みの知らせは ⇩ の欄に出すので、帯の下には重ねて出さない。 */}
       {rec.error && !(rec.sheetApplied && openPanel === 'in') ? (

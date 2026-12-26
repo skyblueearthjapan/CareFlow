@@ -402,6 +402,25 @@ describe('カイポケ連携の画面', () => {
 });
 
 describe('カイポケの確認画面で止まっているとき', () => {
+  it('つながっている間は小さく出し、確認を通してつなげるときはそのボタンを出す', () => {
+    window.history.replaceState(null, '', '/integrations/kaipoke?view=new');
+    const live = { reachable: true, running: false, latestJob: null };
+    const since = new Date(2026, 11, 26, 14, 5).toISOString();
+    state.live = { ...live, sessionHold: { held: true, since } };
+    const { unmount } = render(<KaipokeIntegrationPage />);
+    expect(screen.getByTestId('kaipoke-hold-note')).toHaveTextContent('12/26 14:05 から');
+    unmount();
+    state.live = {
+      ...live,
+      humanCheck: { blocked: true, since: null },
+      humanAssist: { enabled: true, active: false },
+      sessionHold: { held: false, since: null },
+    };
+    render(<KaipokeIntegrationPage />);
+    expect(screen.queryByTestId('kaipoke-hold-note')).toBeNull();
+    expect(screen.getByTestId('kaipoke-assist-open')).toBeInTheDocument();
+  });
+
   it('新しい画面にも知らせを出し、CSV の入口を押すと「困ったとき」が開く', async () => {
     window.history.replaceState(null, '', '/integrations/kaipoke?view=new');
     state.live = {

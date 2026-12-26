@@ -374,6 +374,24 @@ describe('案内', () => {
 });
 
 describe('カイポケの確認画面で止まっているとき', () => {
+  it('つながっている間は小さく出し、確認を通してつなげるときはそのボタンを出す', () => {
+    const live = { reachable: true, running: false, latestJob: null };
+    const since = new Date(2026, 11, 26, 14, 5).toISOString();
+    state.live = { ...live, sessionHold: { held: true, since } };
+    const { unmount } = renderPage();
+    expect(screen.getByTestId('kaipoke-hold-note')).toHaveTextContent('12/26 14:05 から');
+    unmount();
+    state.live = {
+      ...live,
+      humanCheck: { blocked: true, since: null },
+      humanAssist: { enabled: true, active: false },
+      sessionHold: { held: false, since: null },
+    };
+    renderPage();
+    expect(screen.queryByTestId('kaipoke-hold-note')).toBeNull();
+    expect(screen.getByTestId('kaipoke-assist-open')).toBeInTheDocument();
+  });
+
   it('知らせを出し、読む・送る・展開を押せなくする。CSV の入口は押せる', () => {
     state.live = {
       reachable: true,

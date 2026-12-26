@@ -24,6 +24,7 @@ import { usePublishScreenContext, type ScreenContext } from '@/components/agent/
 import { RakusukeTitle } from '@/components/brand/Rakusuke';
 import {
   KaipokeBlockedProvider,
+  KaipokeHoldNote,
   KaipokeHumanCheckNotice,
 } from '@/components/integrations/KaipokeHumanCheck';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -181,6 +182,8 @@ export function NewKaipokePage({ onUseOld }: { onUseOld: () => void }) {
           </div>
         </div>
 
+        {!blocked && <KaipokeHoldNote hold={live?.sessionHold} />}
+
         {credentialsMissing && (
           <Alert variant="warning">
             <AlertTitle>接続設定がまだです</AlertTitle>
@@ -190,19 +193,19 @@ export function NewKaipokePage({ onUseOld }: { onUseOld: () => void }) {
           </Alert>
         )}
 
-        {blocked && (
-          <KaipokeHumanCheckNotice
-            since={live?.humanCheck?.since}
-            csvHref="#trouble-csv"
-            onOpenCsv={() => {
-              setTroubleOpen(true);
-              // 畳んだ欄を開いた後で移る (描き終わってから)。
-              window.setTimeout(() => {
-                document.getElementById('trouble-csv')?.scrollIntoView({ block: 'start' });
-              }, 0);
-            }}
-          />
-        )}
+        <KaipokeHumanCheckNotice
+          blocked={blocked}
+          since={live?.humanCheck?.since}
+          assist={live?.humanAssist}
+          csvHref="#trouble-csv"
+          onOpenCsv={() => {
+            setTroubleOpen(true);
+            // 畳んだ欄を開いた後で移る (描き終わってから)。
+            window.setTimeout(() => {
+              document.getElementById('trouble-csv')?.scrollIntoView({ block: 'start' });
+            }, 0);
+          }}
+        />
 
         {!reachable && (
           <Alert variant="warning" data-testid="kaipoke-unreachable">
