@@ -314,6 +314,46 @@ async def test_monthly_actual_keeps_done_rows_and_skips_the_next_phase(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lost", [True, False])
+async def test_monthly_actual_job_reason_when_it_stops_after_the_last_row(
+    client, db, monkeypatch, lost
+) -> None:
+    """最後の行を書いた後に切れたら、送っていない行が無くても、ジョブの理由はつながり切れ。"""
+    monkeypatch.setattr(svc, "APPLY_POLL_SECONDS", 0.0)
+    monkeypatch.setattr(sources, "RETRY_INTERVAL_SECONDS", 0.0)
+
+    async def no_background(*, job_id, client):
+        return None
+
+    monkeypatch.setattr(svc, "run_apply_job", no_background)
+
+    class Stopping(k2.FakeKaipoke):
+        async def actual_time_result(self) -> dict[str, Any]:
+            normal = await super().actual_time_result()
+            if normal["result"]["dry_run"]:
+                return normal
+            out = _partial(normal["job_id"], {**normal["result"], "error": 0})
+            if lost:
+                out["result"]["login_lost"] = True
+            return await _through(out)
+
+    fake = Stopping()
+    try:
+        admin, _ = await k2._setup(client, db, fake)
+        await k2._apply(client, db, admin, fake, dry_run=True)
+        res = await client.post(
+            f"{ma.URL}/apply", json={"dry_run": False}, headers=ma._bearer(admin)
+        )
+        job = await svc.run_apply(db, fake, uuid.UUID(res.json()["job_id"]))  # type: ignore[arg-type]
+        assert job.status == "failed"
+        assert job.result_summary["error"] == (
+            NOT_CONNECTED_MESSAGE if lost else kc.HUMAN_CHECK_MESSAGE
+        )
+    finally:
+        kc.set_test_client(None)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("note", "reason"), [(NOT_SENT, "human_check"), (LOST, "login_lost")])
 async def test_expand_keeps_done_users_and_is_not_expanded(
     client,

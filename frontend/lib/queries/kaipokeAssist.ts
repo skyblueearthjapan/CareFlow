@@ -82,6 +82,8 @@ export async function readAssistFrame(id: string, auth: AssistAuth): Promise<Ass
   let res = await get(auth.accessToken);
   if (res.status === 401 && auth.refreshToken) {
     const tokens = await refreshAccessToken(auth.refreshToken, signal);
+    // 取り直しが時間切れなら、ログインの期限切れとは言わない。
+    if (!tokens) signal.throwIfAborted();
     if (tokens) res = await get(tokens.accessToken);
   }
   if (!res.ok) {

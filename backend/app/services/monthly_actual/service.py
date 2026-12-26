@@ -1231,9 +1231,10 @@ async def ingest_rpa_result(
         summary["done"] = sum(int(n or 0) for n in done_by_phase.values())
         # 途中で止まった: 済んだ行は上で書いた。続きを送らず、理由を付けて閉じる。
         # RPA の結果の error は件数で訳が分からないので、行の理由から決める (確認画面が先)。
+        # 最後の行で切れたときは送っていない行が無いので、結果の login_lost も見る。
         if HUMAN_CHECK_CODE in reasons:
             stopped: str | None = HUMAN_CHECK_MESSAGE
-        elif "login_lost" in reasons:
+        elif "login_lost" in reasons or result.get("login_lost") is True:
             stopped = NOT_CONNECTED_MESSAGE
         else:
             stopped = human_check_reason(rpa)

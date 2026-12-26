@@ -21,6 +21,7 @@ vi.mock('@/lib/api/fetcher', () => ({ fetcher: m.fetcher, refreshAccessToken: m.
 vi.mock('sonner', () => ({ toast: { success: m.success, error: vi.fn() } }));
 
 import { ApiError } from '@/lib/api-client';
+import { readAssistFrame } from '@/lib/queries/kaipokeAssist';
 
 import { thinPoints, toFramePoint } from '../KaipokeAssist';
 import { KaipokeHoldNote, KaipokeHumanCheckNotice } from '../KaipokeHumanCheck';
@@ -403,6 +404,23 @@ describe('確認の窓', () => {
     open();
     await shownFrame();
     expect(m.refresh).toHaveBeenCalledWith('ref', expect.any(AbortSignal));
+  });
+
+  it('更新が時間切れなら、ログインの期限切れとは言わない', async () => {
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal);
+    try {
+      frameFetch.mockImplementation(async () => new Response('{}', { status: 401 }));
+      m.refresh.mockImplementationOnce(async () => {
+        limit.abort(new DOMException('時間切れ', 'TimeoutError'));
+        return null;
+      });
+      await expect(
+        readAssistFrame('a1', { accessToken: 'old', refreshToken: 'ref' }),
+      ).rejects.toMatchObject({ name: 'TimeoutError' });
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it('写しの返事が固まっても、時間切れで取り直し、押せるように戻る', async () => {
