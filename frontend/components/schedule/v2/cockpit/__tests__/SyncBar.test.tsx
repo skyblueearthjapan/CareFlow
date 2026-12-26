@@ -116,8 +116,9 @@ vi.mock('@/components/integrations/KaipokeHumanCheck', () => ({
     <div data-testid="kaipoke-human-check" data-href={csvHref} />
   ),
 }));
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 
+import { toast } from 'sonner';
 import { SyncBar } from '../SyncBar';
 
 const SHEET_ID = '00000000-0000-4000-8000-00000000beef';
@@ -963,6 +964,7 @@ describe('SyncBar — ⇧ の内訳と読んだ時刻 (renkei-month-status-fix)'
 
 describe('SyncBar — 連携の画面で月をまとめて送っている間 (§15-5)', () => {
   const EVENT_ID = '00000000-0000-4000-8000-0000000000e1';
+  const EVENT_REST = '00000000-0000-4000-8000-0000000000e3';
   const summaryWithEvent = {
     ...EMPTY_SUMMARY,
     items: [item(ITEM_FUTURE, FUTURE_DAY)],
@@ -1022,6 +1024,39 @@ describe('SyncBar — 連携の画面で月をまとめて送っている間 (§
     fireEvent.click(screen.getByTestId('sync-unsent-send-all'));
     expect(startApplyMutateAsync).not.toHaveBeenCalled();
     expect(sendEventsMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('イベントの送信が途中で止まったら、送信を始めたとは言わず理由を出す', async () => {
+    sendEventsMutateAsync.mockResolvedValueOnce({
+      status: 'completed',
+      error: 'カイポケの確認画面が出ました',
+      results: [
+        { external_ref: EVENT_ID, outcome: 'added' },
+        { external_ref: EVENT_REST, outcome: 'failed' },
+      ],
+    });
+    unsentMutateAsync.mockResolvedValue({
+      ...summaryWithEvent,
+      items: [],
+      events: [
+        ...summaryWithEvent.events,
+        { ...summaryWithEvent.events[0], id: EVENT_REST, title: '研修' },
+      ],
+      sendable_count: 0,
+    });
+    renderBar();
+    await openOutPanel();
+    vi.mocked(toast.success).mockClear();
+    expect(screen.getAllByTestId('sync-out-send')).toHaveLength(2);
+    fireEvent.click(screen.getAllByTestId('sync-out-send')[0]!);
+    await waitFor(() =>
+      expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining('途中で止まりました'), {
+        description: 'カイポケの確認画面が出ました',
+      }),
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+    // 済んだ行だけが一覧から外れる。
+    expect(screen.getAllByTestId('sync-out-send')).toHaveLength(1);
   });
 
   it('予約中 (まだ送っていない) は、行の［送る］・［すべて送る］を押せる', async () => {

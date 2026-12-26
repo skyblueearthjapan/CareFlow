@@ -740,7 +740,18 @@ export function SyncBar({
         });
       }
       if (eventIds.length > 0) {
-        await sendEventsMut.mutateAsync({ weekStart: weekStartIso, eventIds });
+        const res = await sendEventsMut.mutateAsync({ weekStart: weekStartIso, eventIds });
+        if (res?.error) {
+          // 途中で止まった (カイポケの確認画面など)。済んだ行だけを一覧から外す。
+          const done = new Set(
+            (res.results ?? []).filter((r) => r.outcome !== 'failed').map((r) => r.external_ref),
+          );
+          markSent(rows.filter((r) => r.kind === 'visit' || done.has(r.id)));
+          toast.warning('イベントの送信が途中で止まりました。送れなかった分は一覧に残しています', {
+            description: res.error,
+          });
+          return;
+        }
       }
       markSent(rows);
       setUnsentId(null);

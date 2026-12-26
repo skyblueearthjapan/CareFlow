@@ -184,6 +184,7 @@ export function resultLabel(
  * （RPA 側で理由が増えることがあるため）。
  */
 const RECORD2_REASONS: Record<string, string> = {
+  human_check: 'カイポケの確認画面が出たため、送っていません',
   no_care_record: '記録書Ⅱが無い（作りません）',
   already_applied: 'すでにそろっていた',
   no_change: '同じ時刻',
@@ -195,6 +196,11 @@ const RECORD2_REASONS: Record<string, string> = {
   verify_other_field_changed: '保存後に時刻のほかの欄も違った・カイポケで確かめる',
   locked: '時刻を選べない画面だった・カイポケで確かめる',
 };
+
+/** 実績の理由コード → 短い言葉。知らないコードはそのまま出す。 */
+export function resultReasonLabel(reason: string | null | undefined): string | null {
+  return reason === 'human_check' ? record2ReasonLabel(reason) : (reason ?? null);
+}
 
 export function record2ReasonLabel(reason: string | null | undefined): string | null {
   if (!reason) return null;

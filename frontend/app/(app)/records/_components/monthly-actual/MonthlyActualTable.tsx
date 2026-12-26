@@ -21,6 +21,7 @@ import {
   flagChips,
   isLockedStatus,
   record2ReasonLabel,
+  resultReasonLabel,
   resultLabel,
   shortDate,
   timeRange,
@@ -339,7 +340,7 @@ export function MonthlyActualTable({ counts, rows, onToggle, disabled }: Monthly
                           </span>
                           {(r.result_message || r.result_reason) && (
                             <div className="text-text-muted">
-                              {r.result_message || r.result_reason}
+                              {r.result_message || resultReasonLabel(r.result_reason)}
                             </div>
                           )}
                         </div>

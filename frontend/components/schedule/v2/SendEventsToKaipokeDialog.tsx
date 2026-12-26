@@ -178,7 +178,10 @@ export function SendEventsToKaipokeDialog({
       }
       const okMsg = `カイポケへ送信しました — ${parts.join(' / ')}`;
       const notDone = (s.failed ?? 0) + (s.delete_failed ?? 0) + (s.delete_not_returned ?? 0);
-      if (notDone > 0) {
+      if (res.error) {
+        // 送っている途中で止まった (カイポケの確認画面など)。済んだ分は下の結果に出る。
+        toast.warning(`${okMsg} / 途中で止まりました`, { description: res.error });
+      } else if (notDone > 0) {
         toast.warning(`${okMsg} / できなかった ${notDone} 件（下の結果をご確認ください）`);
       } else {
         toast.success(okMsg);

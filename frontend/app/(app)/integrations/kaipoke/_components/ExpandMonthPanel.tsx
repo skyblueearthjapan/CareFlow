@@ -285,18 +285,21 @@ function ExpandResult({
   const counts = data.counts ?? null;
   const groups = groupExpandUsers(users);
 
-  if (data.jobStatus === 'failed') {
-    return (
-      <p className="rounded-md border border-error bg-error-bg px-3 py-2 text-sm text-error">
-        展開が止まりました：{data.error || '理由が分かりません'}
-        。カイポケの画面で、どこまで書けたかを確かめてください。
-      </p>
-    );
-  }
+  const failed = data.jobStatus === 'failed' && (
+    <p className="rounded-md border border-error bg-error-bg px-3 py-2 text-sm text-error">
+      展開が止まりました：{data.error || '理由が分かりません'}。
+      {counts
+        ? '済んだ方は下に出しています。'
+        : 'カイポケの画面で、どこまで書けたかを確かめてください。'}
+    </p>
+  );
+  // 途中で止まっても、済んだ方の結果があれば続けて出す。
+  if (failed && !counts) return failed;
   if (!counts && !data.resultUnknown) return null;
 
   return (
     <div className="space-y-3 rounded-md border border-border-default bg-bg-muted p-3">
+      {failed}
       <p className="text-sm font-semibold text-text-primary">
         {data.jobStatus === 'running' || data.jobStatus === 'pending' ? '前の結果' : '展開の結果'}
         {data.engine === 'rpa' && (

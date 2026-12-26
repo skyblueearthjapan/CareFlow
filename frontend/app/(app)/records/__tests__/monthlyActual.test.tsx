@@ -70,6 +70,7 @@ import {
   flagChips,
   pendingRows,
   record2ReasonLabel,
+  resultReasonLabel,
 } from '../_components/monthly-actual/monthlyActualFormat';
 
 function makeRow(over: Partial<MonthlyActualRow> = {}): MonthlyActualRow {
@@ -727,6 +728,9 @@ describe('記録書Ⅱ', () => {
     expect(record2ReasonLabel('verify_other_field_changed')).toBe(
       '保存後に時刻のほかの欄も違った・カイポケで確かめる',
     );
+    expect(record2ReasonLabel('human_check')).toBe('カイポケの確認画面が出たため、送っていません');
+    expect(resultReasonLabel('human_check')).toBe('カイポケの確認画面が出たため、送っていません');
+    expect(resultReasonLabel(null)).toBeNull();
     expect(record2ReasonLabel('locked')).toBe('時刻を選べない画面だった・カイポケで確かめる');
   });
 

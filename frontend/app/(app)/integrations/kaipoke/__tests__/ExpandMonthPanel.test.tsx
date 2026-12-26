@@ -181,6 +181,34 @@ describe('ExpandMonthPanel', () => {
     expect(screen.getByText(/展開が止まりました：ログインできません/)).toBeInTheDocument();
   });
 
+  it('確認画面で途中で止まったときは、理由と、済んだ方・送っていない方の両方を出す', () => {
+    state.data = {
+      month: 'x',
+      expanded: false,
+      jobStatus: 'failed',
+      error: 'カイポケの確認画面が出ました',
+      counts: { success: 1, not_attempted: 1 },
+      users: [
+        { index: 1, name: '試験 一郎', userId: '101', status: 'success' },
+        {
+          index: 2,
+          name: '試験 二郎',
+          userId: '102',
+          status: 'not_attempted',
+          reason: 'human_check',
+        },
+      ],
+    };
+    render(<ExpandMonthPanel busy={false} credentialsConfigured />);
+    expect(
+      screen.getByText(/展開が止まりました：カイポケの確認画面が出ました/),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('expand-user-success')).toHaveTextContent('試験 一郎');
+    expect(screen.getByTestId('expand-user-not_attempted')).toHaveTextContent(
+      'カイポケの確認画面が出たため、送っていません',
+    );
+  });
+
   // ---- レビュー指摘 (12/5) ----
 
   it('送る前に断られたときは「送っていません」と理由を出し、前の結果はそのまま', () => {

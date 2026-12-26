@@ -13,6 +13,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { toast } from '@/components/ui/sonner';
 
 class ResizeObserverStub {
   observe() {}
@@ -211,6 +212,27 @@ describe('SendEventsToKaipokeDialog — カイポケから消す', () => {
     expect(results).toHaveTextContent('まだ消せていません');
     expect(results).toHaveTextContent('消せていない扱い');
     expect(results).not.toHaveTextContent('カイポケから消しました');
+  });
+
+  it('6-2. 途中で止まったときは理由を出し、済んだ削除の結果も残す', async () => {
+    mockPreview.mockResolvedValue(previewWith([del(1)]));
+    mockSend.mockResolvedValue({
+      status: 'completed',
+      error: 'カイポケの確認画面が出ました',
+      summary: { promoted: 0, deduped: 0, failed: 0, deleted: 1 },
+      results: [],
+      deleteResults: [{ deleteId: del(1).deleteId, outcome: 'deleted' }],
+    });
+    renderDialog();
+    const section = await screen.findByTestId('send-events-deletes');
+    fireEvent.click(within(section).getByRole('checkbox', { name: /朝会1/ }));
+    fireEvent.click(screen.getByTestId('send-events-execute'));
+    expect(await screen.findByTestId('send-events-delete-results')).toHaveTextContent(
+      'カイポケから消しました',
+    );
+    expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining('途中で止まりました'), {
+      description: 'カイポケの確認画面が出ました',
+    });
   });
 
   it('7. 月をまとめて送っている間は送るボタンを押せない', async () => {
