@@ -113,6 +113,7 @@ const REASON_TEXT: Record<string, string> = {
   write_unverified: '前の行が書けたか分からないため、送っていません',
   human_check: 'カイポケの確認画面が出たため、送っていません',
   login_lost: 'カイポケとのつながりが切れたため、送っていません',
+  login_held: '今のつながり方では送れない処理のため、送っていません',
   not_attempted_page_broken: '通信や画面の失敗が続いたので、送っていません',
   not_attempted_after_unknown: '前の行が書けたか分からないので、送っていません',
   already_applied: 'カイポケに同じ予定がもうあります（送らなくてよい行です）',

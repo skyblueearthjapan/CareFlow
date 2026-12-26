@@ -737,6 +737,9 @@ describe('記録書Ⅱ', () => {
     const lost = 'カイポケとのつながりが切れたため、送っていません';
     expect(resultNote('login_lost', 'カイポケのログインが切れたため送っていません')).toBe(lost);
     expect(record2Note('login_lost', 'カイポケのログインが切れたため送っていません')).toBe(lost);
+    expect(record2Note('login_held', '保っているログインでは動かせない処理のため')).toBe(
+      '今のつながり方では送れない処理のため、送っていません',
+    );
     expect(record2Note('no_change', '補足')).toBe('同じ時刻 / 補足');
     expect(record2ReasonLabel('locked')).toBe('時刻を選べない画面だった・カイポケで確かめる');
   });

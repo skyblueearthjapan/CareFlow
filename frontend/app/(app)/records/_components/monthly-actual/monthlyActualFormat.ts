@@ -186,6 +186,7 @@ export function resultLabel(
 const RECORD2_REASONS: Record<string, string> = {
   human_check: 'カイポケの確認画面が出たため、送っていません',
   login_lost: 'カイポケとのつながりが切れたため、送っていません',
+  login_held: '今のつながり方では送れない処理のため、送っていません',
   no_care_record: '記録書Ⅱが無い（作りません）',
   already_applied: 'すでにそろっていた',
   no_change: '同じ時刻',
@@ -200,7 +201,7 @@ const RECORD2_REASONS: Record<string, string> = {
 
 /** カイポケとの連携が止まって送っていない行か (決まった文だけを出し、RPA の文は重ねない)。 */
 const isStopReason = (reason: string | null | undefined) =>
-  reason === 'human_check' || reason === 'login_lost';
+  reason === 'human_check' || reason === 'login_lost' || reason === 'login_held';
 
 /** 実績の結果の補足。RPA の文があればそれを、無ければ理由コードをそのまま出す。 */
 export function resultNote(
