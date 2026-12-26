@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import secrets
 import threading
@@ -41,6 +42,8 @@ from relay.approvals import Refused
 
 if TYPE_CHECKING:
     from relay.service import RelayService
+
+log = logging.getLogger(__name__)
 
 PREFIX = "kaipoke_wait:"
 #: 中継が流した送信（会話ごと。[{job_id, plan_id, at}]）。終わるか、時間が過ぎたら外す
@@ -95,6 +98,7 @@ class KaipokeWaits:
         self._lock = threading.RLock()
         self._writing: dict[str, str] = {}  # いま書いている会話 → 案の種類（［止める］では止まらない）
         self._reading: set[str] = set()  # いまカイポケを読んでいる会話
+        self._halted: set[str] = set()  # ［止める］を押したが、DB の番号を使えなくできなかった会話（新しい了承で外す）
 
     # ---------- 記録（会話ごとに 1 つ） ----------
     # card_id・state（open=待っている / connected / expired / cancelled）・request_seq（カードを出した依頼）・opened_at・
@@ -282,7 +286,12 @@ class KaipokeWaits:
         """［止める］。前の番号を使えなくする。もう始まった送信・取り込み・読み取りは止まらないので、そう伝える。"""
         sid = session["id"]
         with self._lock:  # before_write と順番をつける（止めたか、もう始まったかのどちらか）
-            self.supersede(session)
+            self._halted.add(sid)
+            try:
+                self.supersede(session)
+                self._halted.discard(sid)
+            except Exception as e:  # noqa: BLE001  DB に書けなくても、メモリの印で始めさせない
+                log.error("止めたが、前の了承を使えなくできませんでした（会話 %s・%s）", sid, type(e).__name__)
             writing, reading = self._writing.get(sid), sid in self._reading
         if writing == "import":
             self._notice(sid, "カイポケからの取り込みは、もう始まっているので止められません。終わったら結果を出します")
@@ -290,6 +299,10 @@ class KaipokeWaits:
             self._notice(sid, "カイポケへ送り始めた分は、止められません。どこまで送れたかは、カイポケ連携の画面で確かめてください")
         elif reading:
             self._notice(sid, "カイポケの読み取りは、もう始まっています。らく助の予定も、カイポケの予定も変わりません")
+
+    def approved(self, session: dict) -> None:
+        """新しい了承が出た。止めた印を外す（前の番号は、新しい了承を出すときに使えなくなっている）。"""
+        self._halted.discard(session["id"])
 
     async def cancel(self, session: dict, user: Any, card_id: str) -> None:
         """［続けない］。待つのをやめ、番号も使えなくする。つながっても続きは始めない。"""
@@ -389,10 +402,20 @@ class KaipokeWaits:
     def watching(self, api: Api, sid: str, plan_id: str) -> Api:
         """反映に使う口。カイポケへ流した送信の番号を覚え、AI が話し終えた後も止まったことに気づけるようにする。"""
         def seen(job_id: str) -> None:
-            with self._lock:
-                rows = self.svc.store.get_setting(JOBS_PREFIX + sid)
-                self.svc.store.set_setting(JOBS_PREFIX + sid, [*(rows if isinstance(rows, list) else []), {
-                    "job_id": job_id, "plan_id": str(plan_id), "at": self.svc.now().isoformat()}][-10:])
+            row = {"job_id": job_id, "plan_id": str(plan_id), "at": self.svc.now().isoformat()}
+            for _ in range(2):  # 送信はもう始まっている。覚えられなくても、反映の結果はそのまま返す
+                try:
+                    with self._lock:
+                        rows = self.svc.store.get_setting(JOBS_PREFIX + sid)
+                        rows = [r for r in rows if r["job_id"] != job_id] if isinstance(rows, list) else []
+                        self.svc.store.set_setting(JOBS_PREFIX + sid, [*rows, row][-10:])
+                    return
+                except Exception as e:  # noqa: BLE001
+                    log.error("送信 %s を見張れません（会話 %s・%s）", job_id, sid, type(e).__name__)
+            try:
+                self._notice(sid, "この送信は見張れません。どこまで送れたかは、カイポケ連携の画面で確かめてください")
+            except Exception as e:  # noqa: BLE001
+                log.error("送信 %s を見張れないことを、会話に書けません（会話 %s・%s）", job_id, sid, type(e).__name__)
         return _Watching(api, seen)  # type: ignore[return-value]
 
     def _watch_jobs(self) -> None:
@@ -485,6 +508,8 @@ class KaipokeWaits:
 
     def _same_request(self, sid: str, plan_id: str | None) -> bool:
         """その案が今も最新で、了承した後に新しい依頼（人の文）が来ておらず、人が止めてもいないか。"""
+        if sid in self._halted:
+            return False
         latest = self.svc.store.latest_plan(sid)
         if latest is None or str(latest["id"]) != str(plan_id):
             return False
@@ -519,6 +544,8 @@ class KaipokeWaits:
                 raise
             again = True
         assert prow is not None
+        if sid in self._halted:
+            raise Refused(f"［止める］が押されたので、読んでいません。{NEW_PLAN_JA}", 409)
         # ここで止まれば、まだ読んでいない。番号も、もう 1 回の分も使わない
         job = op.get("job_id")  # 途中で止まった送信を確かめるための読み取り
         self._gate("read", lambda info: HumanCheckNeeded(

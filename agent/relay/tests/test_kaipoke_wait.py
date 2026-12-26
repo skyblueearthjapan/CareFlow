@@ -1487,3 +1487,108 @@ def test_second_read_replaced_by_a_new_plan_is_not_told(t, how):
         t.pub.portal.call(t.rig.svc.kaipoke.check)
         assert t.cards()[-1]["state"] == "expired"
     assert not _lines(t, VOID)
+
+
+def _broken(t, monkeypatch, name, when, times=99):
+    """store の書き込みを、when に当たるときだけ times 回こわす。"""
+    real, left = getattr(t.rig.store, name), [times]
+
+    def call(*a, **k):
+        if when(*a, **k) and left[0] > 0:
+            left[0] -= 1
+            raise OSError("DB に書けない")
+        return real(*a, **k)
+    monkeypatch.setattr(t.rig.store, name, call)
+    return left
+
+
+def _stops(t, monkeypatch):
+    """AI の係に「止めて」が届いた回数（印は止まった後に戻るので、呼ばれたことを数える）。"""
+    runner, calls = t.rig.runners[-1], []
+    real = runner.stop
+
+    async def spy():
+        calls.append(1)
+        await real()
+    monkeypatch.setattr(runner, "stop", spy)
+    return calls
+
+
+NOT_WATCHED = "この送信は見張れません。どこまで送れたかは、カイポケ連携の画面で確かめてください"
+
+
+@pytest.mark.parametrize("times,lines", [(1, 0), (2, 1)])
+def test_failing_to_remember_the_send_does_not_break_the_result(t, monkeypatch, times, lines):
+    p = send_plan()
+    code = t.approve(p)
+    left = _broken(t, monkeypatch, "set_setting", lambda key, *_: key.startswith("kaipoke_jobs:"), times)
+    r = t.apply(p, code)
+    assert r.status_code == 200 and r.json()["ok"] and left[0] == 0
+    got = _lines(t, "見張れません")
+    assert [e["message"] for e in got] == [NOT_WATCHED] * lines and all(ev.validate(e) == [] for e in got)
+    jobs = t.rig.store.get_setting("kaipoke_jobs:" + t.sid) or []
+    assert [j["job_id"] for j in jobs] == ([] if lines else [JOB])
+
+
+def test_failing_to_tell_it_too_only_logs(t, monkeypatch, caplog):
+    p = send_plan()
+    code = t.approve(p)
+    _broken(t, monkeypatch, "set_setting", lambda key, *_: key.startswith("kaipoke_jobs:"))
+    _broken(t, monkeypatch, "append_event", lambda sid, turn, e: "見張れません" in str(e.get("message")))
+    r = t.apply(p, code)
+    assert r.status_code == 200 and r.json()["ok"]
+    assert JOB in caplog.text
+
+
+@pytest.mark.parametrize("t", ["claude_ask_then_tool.jsonl"], indirect=True)  # AI がまだ動いている（質問の答え待ち）
+@pytest.mark.parametrize("name,when", [
+    ("set_setting", lambda key, *_: key.startswith("kaipoke_wait:")),
+    ("replace_open_approvals", lambda *_: True),
+])
+def test_stop_goes_on_when_the_approval_cannot_be_voided(t, monkeypatch, name, when):
+    """番号の無効化に失敗しても AI は止め、始まる前の送信も止める。新しい了承で解ける。"""
+    _question(t)
+    calls = _stops(t, monkeypatch)
+    p = send_plan()
+    code = t.approve(p)
+    real = t.rig.svc.backup_taker.take
+
+    def slow(label):
+        with monkeypatch.context() as m:
+            _broken(t, m, name, when)
+            t.pub.post(f"/agent-relay/sessions/{t.sid}/stop", json={}, headers=H)
+        return real(label)
+    monkeypatch.setattr(t.rig.svc.backup_taker, "take", slow)
+    r = t.apply(p, code)
+    assert r.status_code == 409 and "まだ何も送っていません" in r.json()["rk_error"] and not t.kp.robot
+    assert calls == [1]
+    monkeypatch.setattr(t.rig.svc.backup_taker, "take", real)
+    p = send_plan("つぎ")
+    assert t.apply(p, t.approve(p)).status_code == 200
+
+
+def test_unvoided_approval_cannot_start_after_the_stop(t, monkeypatch):
+    p, r = send_plan(), build_read_plan("diff", WEEK)
+    for x in (p, r):
+        code = t.approve(x)
+        with monkeypatch.context() as m:
+            _broken(t, m, "set_setting", lambda key, *_: key.startswith("kaipoke_wait:"))
+            stop(t)
+        assert t.rig.store.get_approval(code)["decision"] == "approve"
+        assert t.apply(x, code).status_code == 409 and not t.kp.robot
+    v = t.cp.post("/rk/plans", json={"plan": p}, headers=t.tok).json()["version"]
+    assert t.pub.post(f"/agent-relay/sessions/{t.sid}/plans/{v}/approve", json={}, headers=H).status_code == 200
+    assert t.apply(p, t.rig.sent_code(t.sid)).status_code == 200
+
+
+@pytest.mark.parametrize("t", ["claude_ask_then_tool.jsonl"], indirect=True)
+def test_runner_stops_even_when_stop_pressed_raises(t, monkeypatch):
+    _question(t)
+    calls = _stops(t, monkeypatch)
+
+    def boom(*a):
+        raise OSError("DB に書けない")
+    monkeypatch.setattr(t.rig.svc.kaipoke, "stop_pressed", boom)
+    with pytest.raises(OSError):
+        t.pub.post(f"/agent-relay/sessions/{t.sid}/stop", json={}, headers=H)
+    assert calls == [1]

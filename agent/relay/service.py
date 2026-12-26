@@ -741,10 +741,12 @@ class RelayService:
                                       "user_id": user.id, "device": device})
 
     async def stop(self, session: dict) -> None:
-        self.kaipoke.stop_pressed(session)
-        live = self.live.get(session["id"])
-        if live is not None:
-            await live.runner.stop()
+        try:
+            self.kaipoke.stop_pressed(session)
+        finally:  # 番号の片づけに失敗しても、AI は必ず止める
+            live = self.live.get(session["id"])
+            if live is not None:
+                await live.runner.stop()
 
     async def sweep(self) -> None:
         """アイドル 20 分で終える（質問の答え待ちは数えない）・1 ターン 15 分で止める。"""
@@ -784,6 +786,7 @@ class RelayService:
         self.bus.emit(session["id"], {"type": "approval.result", "version": p["version"], "kind": "apply",
                                       "decision": "approve", "user_id": user.id, "device": device,
                                       "expires_at": ap["expires_at"].isoformat()})
+        self.kaipoke.approved(session)
         who = user.username or "管理者"
         code = ap["id"]
         if plan_purpose(p["plan_json"]) == "read":
