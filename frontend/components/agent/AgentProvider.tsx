@@ -41,6 +41,8 @@ export interface AgentContextValue {
   undo: (runId: string) => Promise<void>;
   /** カイポケにつながったかを中継に見に行ってもらう(返事は会話のイベントで届く) */
   kaipokeCheck: () => void;
+  /** ［続けない］: カイポケを待つのをやめる */
+  kaipokeCancel: (cardId: string) => Promise<void>;
   planHtml: (planId: string, size: PlanSize) => Promise<string>;
   printUrl: (planId: string, size: PlanSize) => Promise<string>;
   /** サーバーの空きが少ない時の一言(管理者向け・ウィジェット自体が管理者だけ)。無ければ null */
@@ -241,6 +243,13 @@ export function AgentProvider({ children, device, relay: relayProp }: Props) {
     // 届かなくても、中継が自分でも見回っている
     if (id) void relay.kaipokeCheck?.(id).catch(() => undefined);
   }, [relay]);
+  const kaipokeCancel = useCallback(
+    async (cardId: string) => {
+      const id = cur();
+      if (id) await relay.kaipokeCancel?.(id, cardId);
+    },
+    [relay],
+  );
   const planHtml = useCallback(
     async (planId: string, size: PlanSize) => {
       const id = cur();
@@ -279,6 +288,7 @@ export function AgentProvider({ children, device, relay: relayProp }: Props) {
       decide,
       undo,
       kaipokeCheck,
+      kaipokeCancel,
       planHtml,
       printUrl,
       diskWarning,
@@ -298,6 +308,7 @@ export function AgentProvider({ children, device, relay: relayProp }: Props) {
       decide,
       undo,
       kaipokeCheck,
+      kaipokeCancel,
       planHtml,
       printUrl,
       diskWarning,

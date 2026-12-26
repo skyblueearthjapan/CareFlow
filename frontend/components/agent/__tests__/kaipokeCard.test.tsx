@@ -11,6 +11,7 @@ const m = vi.hoisted(() => ({
   role: 'admin',
   fetcher: vi.fn(),
   check: vi.fn(),
+  cancel: vi.fn(),
   live: {} as Record<string, unknown>,
   cached: null as Record<string, unknown> | null,
 }));
@@ -23,7 +24,13 @@ vi.mock('next-auth/react', () => ({
 vi.mock('@/lib/api/fetcher', () => ({ fetcher: m.fetcher, refreshAccessToken: vi.fn() }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('../AgentProvider', () => ({
-  useAgent: () => ({ answer: vi.fn(), decide: vi.fn(), undo: vi.fn(), kaipokeCheck: m.check }),
+  useAgent: () => ({
+    answer: vi.fn(),
+    decide: vi.fn(),
+    undo: vi.fn(),
+    kaipokeCheck: m.check,
+    kaipokeCancel: m.cancel,
+  }),
   useAgentMaybe: () => null,
 }));
 
@@ -77,6 +84,7 @@ const stopped = {
   humanCheck: { blocked: true },
   humanAssist: { enabled: true, active: false },
 };
+const PASS = '確認を通してつなぐ';
 const OFF = '連携は止まっています。急ぐ予定は、保存した CSV から取り込めます。';
 
 beforeEach(() => {
@@ -134,7 +142,7 @@ describe('カイポケの確認のカード', () => {
     await waitFor(() => expect(m.check).toHaveBeenCalled());
     expect(screen.getByRole('status')).toHaveTextContent('つながったかを確かめています');
     expect(screen.queryByText('カイポケにつながりました')).toBeNull();
-    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('button', { name: PASS })).toBeNull();
   });
 
   it('ほかの人が確認中・連携が読めないときは、見に行かない', async () => {
@@ -151,14 +159,14 @@ describe('カイポケの確認のカード', () => {
   it('旗が切のときはボタンを出さない', () => {
     show({ ...REQUEST, can_assist: false });
     expect(screen.getByText(OFF)).toBeInTheDocument();
-    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('button', { name: PASS })).toBeNull();
   });
 
   it('出した後に旗が切になったら、ボタンを引っ込める', async () => {
     m.live = { reachable: true, humanCheck: { blocked: true } };
     show(REQUEST);
     expect(await screen.findByText(OFF)).toBeInTheDocument();
-    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('button', { name: PASS })).toBeNull();
   });
 
   it('カードが出る前に読んだ古い状態では決めない', () => {
@@ -171,6 +179,38 @@ describe('カイポケの確認のカード', () => {
   it('管理者でない人にはボタンを出さない', () => {
     m.role = 'staff';
     show(REQUEST);
+    expect(screen.queryByRole('button', { name: PASS })).toBeNull();
+  });
+
+  it.each([
+    ['管理者', 'admin', true],
+    ['旗が切', 'admin', false],
+    ['管理者でない人', 'staff', true],
+  ])('待っている間は［続けない］で取りやめられる(%s)', async (_, role, can_assist) => {
+    m.role = role;
+    if (!can_assist) m.live = { reachable: true, humanCheck: { blocked: true } };
+    m.cancel.mockResolvedValue(undefined);
+    show({ ...REQUEST, can_assist });
+    const b = screen.getByRole('button', { name: '続けない' });
+    fireEvent.click(b);
+    fireEvent.click(b);
+    await waitFor(() => expect(b).toBeDisabled());
+    expect(m.cancel).toHaveBeenCalledTimes(1);
+    expect(m.cancel).toHaveBeenCalledWith('kw_1');
+  });
+
+  it('［続けない］が届かなかったら、そう伝えて、もう一度押せるようにする', async () => {
+    m.cancel.mockRejectedValue(new Error('x'));
+    show(REQUEST);
+    fireEvent.click(screen.getByRole('button', { name: '続けない' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('まだやめられていません');
+    expect(screen.getByRole('button', { name: '続けない' })).toBeEnabled();
+  });
+
+  it('続けないことにしたカード', () => {
+    show(REQUEST, { ...connected, state: 'cancelled' });
+    expect(screen.getByText('カイポケの続きは、やめました')).toBeInTheDocument();
+    expect(screen.getByText(/前の了承は、もう使われません/)).toBeInTheDocument();
     expect(screen.queryByRole('button')).toBeNull();
   });
 
@@ -197,6 +237,11 @@ it('中継への頼み方: 会話の番号だけを送る', async () => {
     '/agent-relay/sessions/s1/kaipoke-check',
     expect.objectContaining({ method: 'POST', body: '{}' }),
   );
+  await new HttpRelay(() => 't').kaipokeCancel('s1', 'kw_1');
+  expect(f).toHaveBeenLastCalledWith(
+    '/agent-relay/sessions/s1/kaipoke-cancel',
+    expect.objectContaining({ method: 'POST', body: '{"card_id":"kw_1"}' }),
+  );
   vi.unstubAllGlobals();
 });
 
@@ -207,7 +252,7 @@ describe('カイポケを読む・送る・取り込む了承のカード', () =
     version: 1,
     title: 'カイポケを読む（10/12〜10/18 の週）',
     summary: [
-      'カイポケを読んで確かめます（10/12〜10/18 の週）。らく助もカイポケも変わりません。',
+      'カイポケを読んで確かめます（10/12〜10/18 の週）。らく助の予定も、カイポケの予定も変わりません。',
       '見るもの: 送る前の違い',
     ],
     status: 'draft',
@@ -226,7 +271,7 @@ describe('カイポケを読む・送る・取り込む了承のカード', () =
   it('読む了承は、読むだけと分かる文とボタンで、カードは 1 枚だけ', () => {
     show(plan('read'), ask);
     expect(screen.getByText('カイポケを読んでもよいですか？')).toBeInTheDocument();
-    expect(screen.getAllByText(/らく助もカイポケも変わりません/)).toHaveLength(1);
+    expect(screen.getAllByText(/らく助の予定も、カイポケの予定も変わりません/)).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'カイポケを読む' })).toBeInTheDocument();
     expect(screen.queryByText(/反映/)).toBeNull();
     expect(screen.queryByRole('button', { name: '案を開く' })).toBeNull();

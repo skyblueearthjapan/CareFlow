@@ -59,6 +59,8 @@ export interface AgentRelay {
   stream(id: string, after: number, h: StreamHandlers): Promise<void>;
   /** カイポケにつながったかを中継に見に行ってもらう(決めるのは中継)。無い実装は何もしない */
   kaipokeCheck?(id: string): Promise<void>;
+  /** カイポケを待つのをやめる(前の了承の番号も使えなくなる) */
+  kaipokeCancel?(id: string, cardId: string): Promise<void>;
   /** 既定の AI・サーバーの空き(無い実装は出さない) */
   engine?(): Promise<EngineInfo>;
   /** AI のつなぎ先の設定(⚙ 設定・管理者だけ)。無い実装は出さない */
@@ -210,6 +212,9 @@ export class HttpRelay implements AgentRelay {
   }
   async kaipokeCheck(id: string) {
     await this.post(`/sessions/${enc(id)}/kaipoke-check`, {});
+  }
+  async kaipokeCancel(id: string, cardId: string) {
+    await this.post(`/sessions/${enc(id)}/kaipoke-cancel`, { card_id: cardId });
   }
   async planHtml(id: string, version: number, size: PlanSize) {
     const res = await fetch(`${this.base}/sessions/${enc(id)}/plans/${version}/html?size=${size}`, {

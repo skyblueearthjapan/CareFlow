@@ -19,18 +19,23 @@ const TITLE = {
   open: 'カイポケにつなぐには、確認が要ります',
   connected: 'カイポケにつながりました',
   expired: 'カイポケの確認を待つのをやめました',
+  cancelled: 'カイポケの続きは、やめました',
 } as const;
 
 export function KaipokeCard({
   item,
   onCheck,
+  onCancel,
 }: {
   item: Extract<TimelineItem, { kind: 'kaipoke' }>;
   /** 中継に「つながったか見に行って」と頼む。 */
   onCheck: () => void;
+  /** 待つのをやめる。前の了承の番号も、中継が使えなくする。 */
+  onCancel: (cardId: string) => Promise<void>;
 }) {
   const { data: session } = useSession();
   const [assisting, setAssisting] = useState(false);
+  const [cancelling, setCancelling] = useState<'sending' | 'failed' | null>(null);
   const waiting = item.state === 'open';
   const isAdmin = isAdminRole(session?.user?.role);
   const live = useKaipokeLive(waiting || assisting);
@@ -55,6 +60,15 @@ export function KaipokeCard({
   const usable = now ? now.humanAssist?.enabled === true : item.canAssist;
   const canAssist = assisting || (waiting && usable && isAdmin);
 
+  const cancel = async () => {
+    setCancelling('sending');
+    try {
+      await onCancel(item.cardId);
+    } catch {
+      setCancelling('failed');
+    }
+  };
+
   return (
     <div
       className={waiting ? 'rk-card rk-approve' : 'rk-card'}
@@ -67,6 +81,9 @@ export function KaipokeCard({
       <h3>{TITLE[item.state]}</h3>
       {item.state === 'expired' && (
         <p>時間がたちました。続けるときは、もう一度お願いしてください。</p>
+      )}
+      {item.state === 'cancelled' && (
+        <p>前の了承は、もう使われません。続けるときは、もう一度お願いしてください。</p>
       )}
       {waiting && connected && !assisting && (
         <p role="status">つながったかを確かめています。少しお待ちください。</p>
@@ -94,6 +111,21 @@ export function KaipokeCard({
             カイポケの確認は、パソコンで行ってください。
           </p>
         </>
+      )}
+      {waiting && !assisting && (
+        <div className="rk-btns">
+          <button
+            type="button"
+            className="rk-btn"
+            disabled={cancelling === 'sending'}
+            onClick={() => void cancel()}
+          >
+            続けない
+          </button>
+        </div>
+      )}
+      {waiting && cancelling === 'failed' && (
+        <p role="alert">まだやめられていません。もう一度押すか、「やめて」と送ってください。</p>
       )}
     </div>
   );

@@ -174,7 +174,11 @@ export type AgentEvent =
       can_assist: boolean;
       lost: boolean;
     })
-  | (Base & { type: 'kaipoke.assist.result'; card_id: string; state: 'connected' | 'expired' })
+  | (Base & {
+      type: 'kaipoke.assist.result';
+      card_id: string;
+      state: 'connected' | 'expired' | 'cancelled';
+    })
   | (Base & { type: 'turn.end'; secs?: number; ok?: boolean; reason?: string });
 
 export interface StepItem {
@@ -232,7 +236,7 @@ export type TimelineItem =
       canAssist: boolean;
       /** 人が通したログインが切れて止まった */
       lost: boolean;
-      state: 'open' | 'connected' | 'expired';
+      state: 'open' | 'connected' | 'expired' | 'cancelled';
     }
   | {
       kind: 'error';
