@@ -117,6 +117,8 @@ class HumanCheckRead(BaseModel):
 
     blocked: bool = False
     since: datetime | None = None
+    #: 管理者が通したログインが切れて止まっている (確認画面が出たのではない)。
+    lost: bool = False
 
 
 class HumanAssistRead(BaseModel):

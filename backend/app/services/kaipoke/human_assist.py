@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import func, select
@@ -43,8 +43,29 @@ _REASONS: Final = {
     "login_form_missing": "カイポケのログイン画面を開けませんでした",
     "sidebar_missing": "ログインの後の画面が、いつもと違いました",
     "office_link_missing": "カイポケで事業所の画面を開けませんでした",
-    "call_timeout": "カイポケの画面から返事がありませんでした",
-    "clear_failed": "確認は通りましたが、連携の停止を解けませんでした",
+    "office_number_mismatch": (
+        "カイポケの事業所番号が、連携の設定と違います。らく助の保守の担当へ伝えてください"
+    ),
+    "login_failed": "カイポケにログインできませんでした",
+    "hold_check_failed": (
+        "今のつながりが続いているかを確かめられませんでした。少し待ってからお試しください"
+    ),
+    "state_not_saved": (
+        "確認は通りましたが、つながりを残せませんでした。らく助の保守の担当へ伝えてください"
+    ),
+    "login_held": "別のつながりが残っているため、始められませんでした",
+    **dict.fromkeys(("call_timeout", "assist_timeout"), "カイポケの画面から返事がありませんでした"),
+    **dict.fromkeys(
+        ("browser_lost", "browser_disconnected"), "連携用のブラウザーが途中で閉じました"
+    ),
+    **dict.fromkeys(
+        ("session_closed", "abandoned", "shutdown"),
+        "カイポケ連携のプログラムが途中で止まりました",
+    ),
+    **dict.fromkeys(
+        ("heartbeat_session_lost", "heartbeat_failed", "session_lost", "account_changed"),
+        "今までのつながりが切れました",
+    ),
 }
 
 NOTIFY_HOLD_LOST: Final = "kaipoke_hold_lost"
@@ -122,8 +143,21 @@ async def is_owner(db: AsyncSession, assist_id: str, user: User) -> bool:
 async def record(
     db: AsyncSession, assist_id: str, *, action: str, user: User, state: str | None = None
 ) -> None:
-    """監査に 1 行残して commit する。同じ確認の同じできごとは 1 回だけ。"""
+    """監査に 1 行残して commit する。同じ確認の同じできごとは 1 回だけ。
+
+    状態の問い合わせとやめるが重なっても 2 行にならないよう、始めた行を押さえてから見る。
+    """
+    await db.execute(
+        select(AuditLog.id)
+        .where(
+            AuditLog.target_table == AUDIT_TABLE,
+            AuditLog.target_id == assist_id,
+            AuditLog.action == ACTION_START,
+        )
+        .with_for_update()
+    )
     if await _logged(db, assist_id, action=action, user=user):
+        await db.commit()
         return
     db.add(
         AuditLog(
@@ -136,6 +170,58 @@ async def record(
         )
     )
     await db.commit()
+
+
+#: 状態の問い合わせが「通った」を残すのを待つ間 (これより新しいつながりは補わない)。
+_FILL_AFTER: Final = timedelta(minutes=2)
+#: 始めてからつながるまでの長さ (RPA は始めて 5 分で閉じる。続きのログインの分を足す)。
+_START_BEFORE: Final = timedelta(minutes=10)
+
+
+async def fill_passed(db: AsyncSession, raw: Any) -> None:
+    """つながっているのに「通った」の記録が無ければ、見回りで 1 行だけ補う。
+
+    通った直後に画面が閉じると、記録が抜ける。だれが通したかは、始めた記録がその時間に 1 つだけ
+    あるときに書く (無い・いくつもあるときは空のまま)。失敗しても見回りは止めない。
+    """
+    hold = parse_hold(raw)
+    if not hold.held or hold.since is None or datetime.now(UTC) - hold.since < _FILL_AFTER:
+        return
+    try:
+        ours = AuditLog.target_table == AUDIT_TABLE
+        passed = await _latest(db, AuditLog.created_at, ours, AuditLog.action == ACTION_PASSED)
+        if passed is not None and passed >= hold.since:
+            return
+        ended = select(AuditLog.target_id).where(
+            ours, AuditLog.action.in_((ACTION_CANCEL, ACTION_END, ACTION_PASSED))
+        )
+        starts = (
+            await db.scalars(
+                select(AuditLog).where(
+                    ours,
+                    AuditLog.action == ACTION_START,
+                    AuditLog.created_at >= hold.since - _START_BEFORE,
+                    AuditLog.created_at <= hold.since,
+                    AuditLog.target_id.not_in(ended),
+                )
+            )
+        ).all()
+        known = starts[0] if len(starts) == 1 else None
+        db.add(
+            AuditLog(
+                actor_user_id=known.actor_user_id if known else None,
+                role=known.role if known else None,
+                action=ACTION_PASSED,
+                target_table=AUDIT_TABLE,
+                target_id=known.target_id if known else f"hold {hold.since.isoformat()}"[:64],
+                after={"state": "passed", "filled": True},
+                created_at=hold.since,
+            )
+        )
+        await db.commit()
+    except Exception:  # noqa: BLE001 — 記録の失敗で、ジョブの照合を止めない
+        logger.exception("kaipoke assist passed record could not be filled")
+        await db.rollback()
 
 
 async def _latest(db: AsyncSession, column: Any, *where: Any) -> datetime | None:

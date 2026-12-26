@@ -143,7 +143,12 @@ from app.services.kaipoke.expand_month import (
     merge_followups,
     trim_expand_result,
 )
-from app.services.kaipoke.human_assist import notify_hold_lost, parse_assist, parse_hold
+from app.services.kaipoke.human_assist import (
+    fill_passed,
+    notify_hold_lost,
+    parse_assist,
+    parse_hold,
+)
 from app.services.kaipoke.human_check import ensure_not_blocked, parse_human_check
 from app.services.kaipoke_client import (
     HUMAN_CHECK_CODE,
@@ -902,7 +907,9 @@ async def get_live_snapshot(
         logs=log_lines,
         monitor_url=settings.kaipoke_novnc_url,
         latest_job=_latest_job_read(latest),
-        human_check=HumanCheckRead(blocked=human_check.blocked, since=human_check.since),
+        human_check=HumanCheckRead(
+            blocked=human_check.blocked, since=human_check.since, lost=human_check.lost
+        ),
         human_assist=HumanAssistRead(enabled=assist.enabled, active=assist.active),
         session_hold=SessionHoldRead(held=hold.held, since=hold.since),
         error=None,
@@ -993,7 +1000,8 @@ async def reconcile_jobs(
     except KaipokeApiError as exc:
         return {"reachable": False, "settled": False, "error": str(exc)}
 
-    # 保っていたログインが切れて止まっていたら、管理者のベルへ 1 回だけ。
+    # 「通った」の記録が抜けていたら補い、切れて止まっていたら管理者のベルへ 1 回だけ。
+    await fill_passed(db, raw)
     await notify_hold_lost(db, raw)
 
     task = raw.get("current_task") or {}

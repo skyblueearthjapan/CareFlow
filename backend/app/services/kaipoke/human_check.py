@@ -18,7 +18,11 @@ from typing import TYPE_CHECKING, Any, Final
 
 from fastapi import HTTPException, status
 
-from app.services.kaipoke_client import HUMAN_CHECK_MESSAGE, KaipokeHumanCheckError
+from app.services.kaipoke_client import (
+    HUMAN_CHECK_CODE,
+    HUMAN_CHECK_MESSAGE,
+    KaipokeHumanCheckError,
+)
 
 if TYPE_CHECKING:
     from app.services.kaipoke_client import KaipokeClient
@@ -28,11 +32,24 @@ logger = logging.getLogger(__name__)
 #: 状態を読むだけの待ち (秒)。RPA につながらないときに、始めるボタンを長く待たせない。
 _STATUS_TIMEOUT: Final = 10.0
 
+#: 通したログインが切れた・RPA が入れ替わったために止まっているとき。
+NOT_CONNECTED_MESSAGE: Final = (
+    "カイポケとつながっていないため、連携を止めています。"
+    "管理者が確認を通してつなぐまで、読み込みと送信はできません"
+)
+
 
 @dataclass(frozen=True)
 class HumanCheckState:
     blocked: bool = False
     since: datetime | None = None
+    #: 管理者が通したログインが切れて止まっている (確認画面が出たのではない)。
+    lost: bool = False
+
+    @property
+    def message(self) -> str:
+        """停止の理由 (画面・予約の理由に出す文)。"""
+        return NOT_CONNECTED_MESSAGE if self.lost else HUMAN_CHECK_MESSAGE
 
 
 def parse_human_check(raw: Any) -> HumanCheckState:
@@ -47,7 +64,15 @@ def parse_human_check(raw: Any) -> HumanCheckState:
         pass
     if since is not None and since.tzinfo is None:
         since = since.replace(tzinfo=UTC)
-    return HumanCheckState(blocked=True, since=since)
+    assist, hold = raw.get("human_assist"), raw.get("session_hold")
+    lost = (
+        isinstance(assist, dict)
+        and assist.get("enabled") is True
+        and isinstance(hold, dict)
+        and hold.get("held") is not True
+        and bool(hold.get("lost_reason"))
+    )
+    return HumanCheckState(blocked=True, since=since, lost=lost)
 
 
 async def read_human_check(client: KaipokeClient) -> HumanCheckState:
@@ -62,11 +87,13 @@ async def read_human_check(client: KaipokeClient) -> HumanCheckState:
 
 def raise_if_blocked(raw: Any) -> None:
     """読んだ ``/api/status`` が停止中なら ``KaipokeHumanCheckError``。"""
-    if parse_human_check(raw).blocked:
-        raise KaipokeHumanCheckError()
+    state = parse_human_check(raw)
+    if state.blocked:
+        raise KaipokeHumanCheckError({"error_code": HUMAN_CHECK_CODE, "error": state.message})
 
 
 async def ensure_not_blocked(client: KaipokeClient) -> None:
     """停止中なら 503 (日本語の理由つき)。カイポケへ行く操作を始める口の前で呼ぶ。"""
-    if (await read_human_check(client)).blocked:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=HUMAN_CHECK_MESSAGE)
+    state = await read_human_check(client)
+    if state.blocked:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=state.message)

@@ -10,6 +10,9 @@
 
 from __future__ import annotations
 
+import logging
+import re
+from collections.abc import Awaitable
 from datetime import UTC, datetime
 from typing import Annotated, Any, Final, get_args
 
@@ -31,10 +34,17 @@ from app.services.kaipoke.human_assist import (
 )
 from app.services.kaipoke_client import KaipokeApiError, KaipokeClient, get_kaipoke_client
 
+logger = logging.getLogger(__name__)
+
 _NO_STORE: Final = {"Cache-Control": "no-store"}
 _STATES: Final = frozenset(get_args(AssistState))
-#: 自分で終わった状態 (［やめる］は別に記録する)。
-_ENDED: Final = frozenset({"passed", "failed", "expired"})
+#: 終わった状態 → 監査に残すできごと。
+_ENDED: Final = {
+    "passed": ACTION_PASSED,
+    "failed": ACTION_END,
+    "expired": ACTION_END,
+    "cancelled": ACTION_CANCEL,
+}
 
 MSG_SCREEN_ONLY = "この確認は、らく助の画面からご自身で操作してください"
 MSG_NOT_OWNER = "この確認は、始めた本人だけが見て操作できます"
@@ -46,6 +56,9 @@ MSG_UNREACHABLE = (
     "カイポケ連携のプログラムとやり取りできませんでした。少し待ってから、もう一度お試しください"
 )
 MSG_NOT_NOW = "確認画面が変わったため、操作を渡せませんでした"
+MSG_NOT_RECORDED = (
+    "始めた記録を残せなかったため、確認を始めませんでした。少し待ってから、もう一度お試しください"
+)
 MSG_BAD_INPUT = "この操作は、確認画面へ渡せません"
 
 
@@ -82,7 +95,8 @@ OwnedId = Annotated[str, Depends(_owned_id)]
 def _relay_error(exc: KaipokeApiError, *, not_found: str, conflict: str) -> HTTPException:
     """RPA の断り → 画面の文。409・429 は RPA の日本語の理由をそのまま使う。"""
     given = exc.body.get("error") if isinstance(exc.body, dict) else None
-    reason = given.strip() if isinstance(given, str) else ""
+    # 後ろに付く例外の名前 (英字) は、画面に出さない。
+    reason = re.sub(r"（[A-Za-z_]+）", "", given).strip() if isinstance(given, str) else ""
     if exc.status_code == 400:
         return _error(status.HTTP_400_BAD_REQUEST, MSG_BAD_INPUT)
     if exc.status_code == 404:
@@ -115,14 +129,15 @@ def _read(assist_id: str, raw: dict[str, Any]) -> AssistRead:
     )
 
 
-async def _current(db: DbDep, kaipoke: KaipokeClient, assist_id: str, user: User) -> AssistRead:
-    """今の状態を RPA に聞く。終わっていたら、通ったかどうかを監査に 1 回だけ残す。"""
+async def _settle(
+    db: DbDep, asked: Awaitable[dict[str, Any]], assist_id: str, user: User
+) -> AssistRead:
+    """RPA の返りの状態を返す。終わっていたら、どう終わったかを監査に 1 回だけ残す。"""
     try:
-        got = _read(assist_id, await kaipoke.assist_status(assist_id))
+        got = _read(assist_id, await asked)
     except KaipokeApiError as exc:
         raise _relay_error(exc, not_found=MSG_GONE, conflict=MSG_GONE) from exc
-    if got.state in _ENDED:
-        action = ACTION_PASSED if got.state == "passed" else ACTION_END
+    if action := _ENDED.get(got.state):
         await record(db, assist_id, action=action, user=user, state=got.state)
     return got
 
@@ -146,8 +161,21 @@ async def start_assist(
     assist_id = raw.get("assist_id")
     if not isinstance(assist_id, str) or not 0 < len(assist_id) <= 64:
         raise _error(status.HTTP_502_BAD_GATEWAY, MSG_UNREACHABLE)
-    await record(db, assist_id, action=ACTION_START, user=user)
-    return _read(assist_id, raw)
+    try:
+        got = _read(assist_id, raw)
+        await record(db, assist_id, action=ACTION_START, user=user)
+    except Exception as exc:
+        # 記録が無いと本人も見られない。RPA に残さず、やめてから断る。
+        await db.rollback()
+        try:
+            await kaipoke.assist_cancel(assist_id)
+        except KaipokeApiError:
+            logger.warning("kaipoke assist could not be cancelled after a failed start")
+        if isinstance(exc, HTTPException):
+            raise
+        logger.exception("kaipoke assist start could not be recorded")
+        raise _error(status.HTTP_502_BAD_GATEWAY, MSG_NOT_RECORDED) from exc
+    return got
 
 
 @router.get("/{assist_id}", response_model=AssistRead, summary="確認の状態 (始めた本人だけ)")
@@ -155,7 +183,7 @@ async def get_assist(
     assist_id: OwnedId, response: Response, db: DbDep, user: AdminDep, kaipoke: KaipokeDep
 ) -> AssistRead:
     response.headers.update(_NO_STORE)
-    return await _current(db, kaipoke, assist_id, user)
+    return await _settle(db, kaipoke.assist_status(assist_id), assist_id, user)
 
 
 @router.get(
@@ -194,14 +222,6 @@ async def post_assist_input(
 async def cancel_assist(
     assist_id: OwnedId, response: Response, db: DbDep, user: AdminDep, kaipoke: KaipokeDep
 ) -> AssistRead:
-    """窓を閉じたとき。先に通っていたら、やめずにその状態を返す (つながりを切らない)。"""
+    """窓を閉じたとき。通ったのと重なったら、RPA が先に決めた方の状態が返る。"""
     response.headers.update(_NO_STORE)
-    got = await _current(db, kaipoke, assist_id, user)
-    if got.state in _ENDED or got.state == "cancelled":
-        return got
-    try:
-        await kaipoke.assist_cancel(assist_id)
-    except KaipokeApiError as exc:
-        raise _relay_error(exc, not_found=MSG_GONE, conflict=MSG_GONE) from exc
-    await record(db, assist_id, action=ACTION_CANCEL, user=user)
-    return AssistRead(assist_id=assist_id, state="cancelled")
+    return await _settle(db, kaipoke.assist_cancel(assist_id), assist_id, user)

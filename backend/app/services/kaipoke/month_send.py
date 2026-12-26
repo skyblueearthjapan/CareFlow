@@ -36,7 +36,7 @@ from app.models.kaipoke_job import KaipokeJob, KaipokeJobItem
 from app.models.kaipoke_month_send import KaipokeMonthSend
 from app.models.user import User
 from app.models.visit import Visit
-from app.services.kaipoke.human_check import read_human_check
+from app.services.kaipoke.human_check import HumanCheckState, read_human_check
 from app.services.kaipoke.send_check import INCOMPLETE_REASON, empty_send_check
 from app.services.kaipoke_client import (
     HUMAN_CHECK_CODE,
@@ -781,16 +781,16 @@ async def run_due(
     )
     if run is None:
         return tick
-    blocked = client is not None and (await read_human_check(client)).blocked
+    stop = await read_human_check(client) if client is not None else HumanCheckState()
     at = _aware(run.scheduled_at)
     if at is not None and current - at > SCHEDULE_GIVE_UP:
         reason = "予約の時刻から 3 時間を過ぎても始められませんでした（送っていません）"
-        if blocked:
-            reason += f"。{HUMAN_CHECK_MESSAGE}"
+        if stop.blocked:
+            reason += f"。{stop.message}"
         if await _drop(db, run, reason):
             tick.dropped.append(str(run.id))
         return tick
-    if blocked:
+    if stop.blocked:
         tick.waiting.append(str(run.id))
         return tick
     # 週ごとの送信がジョブを作る間は待つ (同じ鍵・下の commit で外れる)。

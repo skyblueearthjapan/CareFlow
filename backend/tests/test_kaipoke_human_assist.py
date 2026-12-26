@@ -17,6 +17,7 @@ from app.models.notification import Notification
 from app.models.user import User
 from app.services import kaipoke_client as kc
 from app.services.kaipoke.human_assist import parse_assist, parse_hold
+from app.services.kaipoke.human_check import parse_human_check
 from tests.test_kaipoke_smart_inbound import _bearer
 
 BASE = "/api/v1/integrations"
@@ -63,7 +64,12 @@ class Rpa:
                     "not_in_contract": 1,
                 },
             )
-        if path in (f"{RPA}/a-1/input", f"{RPA}/a-1/cancel"):
+        if path == f"{RPA}/a-1/cancel":
+            # 先に終わっていれば、その状態のまま返る (RPA が 1 つに決める)。
+            if self.state in ("starting", "waiting_human"):
+                self.state = "cancelled"
+            return httpx.Response(200, json={"success": True, "state": self.state})
+        if path == f"{RPA}/a-1/input":
             return httpx.Response(200, json={"success": True})
         return httpx.Response(200, json={"status": "no_result"})
 
@@ -191,7 +197,7 @@ async def test_start_refusals_carry_the_reason(client, db, rpa, reply, code, tex
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("rpa_code", "code"), [(500, 502), (409, 409), (400, 400), (404, 404)])
+@pytest.mark.parametrize(("rpa_code", "code"), [(500, 502), (400, 400), (404, 404)])
 async def test_input_is_sent_once_even_when_refused(client, db, rpa, rpa_code, code) -> None:
     me = await _user(db, "me")
     await _start(client, me)
@@ -201,6 +207,23 @@ async def test_input_is_sent_once_even_when_refused(client, db, rpa, rpa_code, c
     )
     assert res.status_code == code
     assert rpa.paths().count(f"{RPA}/a-1/input") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("given", "shown"),
+    [
+        ("画面が変わりました。もう一度押してください", None),
+        ("確認画面を操作できませんでした（TimeoutError）", "確認画面を操作できませんでした"),
+        (None, "確認画面が変わったため、操作を渡せませんでした"),
+    ],
+)
+async def test_input_conflict_carries_the_reason(client, db, rpa, given, shown) -> None:
+    me = await _user(db, "me")
+    await _start(client, me)
+    rpa.replies[f"{RPA}/a-1/input"] = httpx.Response(409, json={"error": given})
+    res = await client.post(f"{ASSIST}/a-1/input", json={"type": "key", "key": "Tab"}, headers=me)
+    assert res.status_code == 409 and res.json()["detail"] == (shown or given)
 
 
 @pytest.mark.asyncio
@@ -298,9 +321,7 @@ async def test_audit_keeps_who_started_and_passed_only(client, db, rpa, monkeypa
         ("kaipoke_assist_passed", {"state": "passed"}),
     ]
     assert all(r.actor_user_id and r.request_body is None for r in rows)
-    # 通った後の［やめる］は RPA へ渡さない (つながりを切らない)。
-    assert f"{RPA}/a-1/cancel" not in rpa.paths()
-    # 監査の middleware: 操作は 1 行も残さず、始めた・やめたも本文は残さない。
+    # 監査の middleware: 渡した操作は 1 行も残さず、始めた・やめたも本文は残さない。
     assert [p["path"].rsplit("/", 1)[-1] for p in saved] == ["start", "cancel"]
     assert all(p["request_body"] == {"_omitted": True} for p in saved)
     assert not any(w in repr(saved) for w in ("himitsu", "4321", "1234"))
@@ -314,6 +335,55 @@ async def test_cancel_is_relayed_and_recorded_once(client, db, rpa) -> None:
     assert res.json()["state"] == "cancelled"
     assert f"{RPA}/a-1/cancel" in rpa.paths()
     assert [r.action for r in await _audit(db)] == ["kaipoke_assist_start", "kaipoke_assist_cancel"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_that_lost_the_race_says_passed(client, db, rpa) -> None:
+    """やめると通るが重なったら、RPA が決めた方だけを返し、記録も 1 行だけ。"""
+    me = await _user(db, "me")
+    await _start(client, me)
+    rpa.state = "passed"
+    res = await client.post(f"{ASSIST}/a-1/cancel", headers=me)
+    await client.get(f"{ASSIST}/a-1", headers=me)
+    assert res.json()["state"] == "passed"
+    assert [r.action for r in await _audit(db)] == ["kaipoke_assist_start", "kaipoke_assist_passed"]
+
+
+@pytest.mark.asyncio
+async def test_start_that_cannot_be_recorded_is_cancelled(client, db, rpa, monkeypatch) -> None:
+    from app.api.v1 import kaipoke_assist
+
+    async def broken(*_a, **_k):
+        raise RuntimeError("db")
+
+    monkeypatch.setattr(kaipoke_assist, "record", broken)
+    me = await _user(db, "me")
+    res = await client.post(f"{ASSIST}/start", headers=me)
+    assert res.status_code == 502 and "記録を残せなかった" in res.json()["detail"]
+    assert rpa.paths() == [f"{RPA}/start", f"{RPA}/a-1/cancel"]
+
+
+@pytest.mark.asyncio
+async def test_refused_input_is_audited_without_the_body(client, db, rpa, monkeypatch) -> None:
+    saved: list[dict[str, Any]] = []
+
+    async def keep(payload: dict[str, Any]) -> None:
+        saved.append(payload)
+
+    monkeypatch.setattr(audit, "_persist_async", keep)
+    me, other = await _user(db, "me"), await _user(db, "other")
+    await _start(client, me)
+    saved.clear()
+    body = {"type": "text", "text": "himitsu"}
+    click = {"type": "click", "x": 4321, "y": 1234}
+    await client.post(f"{ASSIST}/a-1/input", json=body, headers=me)  # 渡せた分は残さない
+    tool = {**me, "User-Agent": "rakusuke-rk/1.0"}
+    assert (await client.post(f"{ASSIST}/a-1/input", json=body, headers=other)).status_code == 403
+    assert (await client.post(f"{ASSIST}/a-1/input", json=click, headers=tool)).status_code == 403
+    await asyncio.sleep(0)
+    assert [(p["status_code"], p["request_body"]) for p in saved] == [(403, {"_omitted": True})] * 2
+    assert all(p["actor_user_id"] for p in saved)
+    assert not any(w in repr(saved) for w in ("himitsu", "4321", "1234"))
 
 
 # --- 状態を画面へ・切れたときのベル ---------------------------------------------------------
@@ -394,6 +464,59 @@ async def test_bell_rings_once_per_lost_connection(client, db, rpa) -> None:
     assert note.title == "カイポケとのつながりが切れました。確認を通してつないでください"
 
 
+async def _passed(db) -> list[AuditLog]:
+    return [r for r in await _audit(db) if r.action == "kaipoke_assist_passed"]
+
+
+@pytest.mark.asyncio
+async def test_patrol_fills_a_missing_passed_record_once(client, db, rpa) -> None:
+    me = await _user(db, "me")
+    await _start(client, me)
+    start = (await _audit(db))[0]
+    since = datetime.now(UTC) - timedelta(minutes=5)
+    start.created_at = since - timedelta(minutes=1)
+    await db.commit()
+    working = {"human_check": {"blocked": False}}
+
+    fresh = {"held": True, "since": datetime.now(UTC).isoformat()}
+    await _patrol(client, db, rpa, me, session_hold=fresh, **working)
+    assert await _passed(db) == []  # つながったばかりは、画面からの記録を待つ
+    held = {"held": True, "since": since.isoformat()}
+    for _ in range(3):
+        await _patrol(client, db, rpa, me, session_hold=held, **working)
+    (row,) = await _passed(db)
+    assert (row.target_id, row.actor_user_id) == ("a-1", start.actor_user_id)
+    assert row.after == {"state": "passed", "filled": True}
+    # 補った記録も「前は保っていた」印になる (再起動のベル)。
+    assert await _patrol(client, db, rpa, me) == 1
+
+
+@pytest.mark.asyncio
+async def test_patrol_does_not_guess_who_passed(client, db, rpa) -> None:
+    me = await _user(db, "me")
+    await _start(client, me)
+    await client.post(f"{ASSIST}/a-1/cancel", headers=me)  # やめた回は「通した人」にしない
+    held = {"held": True, "since": (datetime.now(UTC) - timedelta(minutes=5)).isoformat()}
+    for _ in range(2):
+        await _patrol(client, db, rpa, me, session_hold=held, human_check={"blocked": False})
+    (row,) = await _passed(db)
+    assert row.actor_user_id is None and row.target_id.startswith("hold ")
+
+
+@pytest.mark.asyncio
+async def test_stop_says_not_connected_when_the_login_was_lost(client, db, rpa) -> None:
+    me = await _user(db, "me")
+    lost = {"held": False, "lost_at": None, "lost_reason": "restarted"}
+    await _patrol(client, db, rpa, me, session_hold=lost)
+    live = (await client.get(f"{BASE}/live", headers=me)).json()
+    assert live["humanCheck"]["blocked"] is True and live["humanCheck"]["lost"] is True
+    assert parse_human_check(rpa.status).message.startswith("カイポケとつながっていないため")
+    # 旗が切のとき・確認画面で止まったときは、今までの文。
+    for other in ({"human_assist": {"enabled": False}}, {"session_hold": {"held": False}}):
+        state = parse_human_check({**rpa.status, **other})
+        assert state.blocked and not state.lost and "確認画面が出たため" in state.message
+
+
 @pytest.mark.asyncio
 async def test_bell_rings_once_when_the_rpa_restarted(client, db, rpa) -> None:
     """再起動で lost_at が消えても、最後に通った記録から 1 回だけ知らせる。"""
@@ -445,6 +568,13 @@ async def test_start_uses_the_saved_credentials(client, db, rpa, monkeypatch) ->
     ("code", "text"),
     [
         ("login_rejected", "接続設定"),
+        ("office_number_mismatch", "事業所番号"),
+        ("hold_check_failed", "今のつながり"),
+        ("state_not_saved", "つながりを残せません"),
+        ("login_failed", "ログインできません"),
+        ("browser_lost", "途中で閉じました"),
+        ("assist_timeout", "返事がありません"),
+        ("shutdown", "途中で止まりました"),
         ("TimeoutError", "確認が通りませんでした"),
         (None, "通りません"),
     ],

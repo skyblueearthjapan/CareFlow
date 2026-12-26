@@ -48,7 +48,7 @@ from app.services.checkin.actuals import as_utc, load_actuals
 from app.services.kaipoke import sources
 from app.services.kaipoke.credentials import get_credentials_payload
 from app.services.kaipoke.csv_snapshot import get_latest, save_snapshot
-from app.services.kaipoke.human_check import read_human_check
+from app.services.kaipoke.human_check import HumanCheckState, read_human_check
 from app.services.kaipoke.plan_actual_compare import VISIT_BUSINESS_TYPES, norm_time
 from app.services.kaipoke.plan_actual_fetch import _export_one
 from app.services.kaipoke.sources import (
@@ -57,7 +57,7 @@ from app.services.kaipoke.sources import (
     RpaJobConflictError,
     SourceJobCancelledError,
 )
-from app.services.kaipoke_client import HUMAN_CHECK_MESSAGE, KaipokeApiError, human_check_reason
+from app.services.kaipoke_client import KaipokeApiError, human_check_reason
 from app.services.monthly_actual import judge as rules
 
 if TYPE_CHECKING:
@@ -1867,16 +1867,16 @@ async def run_due_schedules(
     ]
     await db.commit()
     tick = ScheduleTick(started=[], waiting=[], dropped=[])
-    blocked = bool(plans) and client is not None and (await read_human_check(client)).blocked
+    stop = await read_human_check(client) if plans and client is not None else HumanCheckState()
     for month, dry_run, user_id, at in plans:
         if at is not None and current - at > SCHEDULE_GIVE_UP:
             reason = "予約の時刻から 3 時間を過ぎても始められませんでした（流していません）"
-            if blocked:
-                reason += f"。{HUMAN_CHECK_MESSAGE}"
+            if stop.blocked:
+                reason += f"。{stop.message}"
             await _drop_schedule(db, month, reason)
             tick.dropped.append({"month": month, "reason": "late"})
             continue
-        if blocked:
+        if stop.blocked:
             tick.waiting.append({"month": month})
             continue
         try:

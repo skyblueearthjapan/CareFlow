@@ -232,8 +232,11 @@ def _skips_body_buffering(
     return None
 
 
-def _is_unaudited(path: str) -> bool:
-    """確認画面への 1 回ごとの操作 (押す・文字)。始めた／やめた／通ったかは API が自分で残す。"""
+def _is_assist_input(path: str) -> bool:
+    """確認画面への 1 回ごとの操作 (押す・文字)。断った 403 だけを、本文なしで残す。
+
+    始めた／やめた／通ったかは API が自分で残す。
+    """
     return path.startswith(_KAIPOKE_ASSIST_PREFIX) and path.endswith("/input")
 
 
@@ -332,9 +335,7 @@ class AuditLogMiddleware(BaseHTTPMiddleware):
 
         # Cheap reject: anything outside the audited surface bypasses the
         # body-buffering cost entirely.
-        should_audit = (
-            method in self._methods and path.startswith(self._prefix) and not _is_unaudited(path)
-        )
+        should_audit = method in self._methods and path.startswith(self._prefix)
         if not should_audit:
             return await call_next(request)
 
@@ -365,6 +366,8 @@ class AuditLogMiddleware(BaseHTTPMiddleware):
         try:
             response: Response = await call_next(request)
         except Exception:
+            if _is_assist_input(path):
+                raise
             # Persist a 500 entry for visibility, then re-raise.
             elapsed_ms = int((time.perf_counter() - started) * 1000)
             self._schedule_persist(
@@ -378,6 +381,8 @@ class AuditLogMiddleware(BaseHTTPMiddleware):
             )
             raise
 
+        if _is_assist_input(path) and response.status_code != 403:
+            return response
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         self._schedule_persist(
             request=request,

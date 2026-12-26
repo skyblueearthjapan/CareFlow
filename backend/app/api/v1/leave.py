@@ -105,7 +105,6 @@ from app.services.kaipoke import leave_outbound
 from app.services.kaipoke.human_check import read_human_check
 from app.services.kaipoke.sources import RpaJobConflictError
 from app.services.kaipoke_client import (
-    HUMAN_CHECK_MESSAGE,
     KaipokeClient,
     get_kaipoke_client,
 )
@@ -1237,8 +1236,9 @@ async def _start_outbound_after_confirm(
     (確定の応答を 500 にしない)。実体は応答の後に背景で送る。``staff_ids`` を渡せば
     その職員の分だけ送る (一部の職員だけを確定したとき)。
     """
-    if (await read_human_check(kaipoke)).blocked:
-        return LeaveOutboundStarted(started=False, reason=HUMAN_CHECK_MESSAGE)
+    stop = await read_human_check(kaipoke)
+    if stop.blocked:
+        return LeaveOutboundStarted(started=False, reason=stop.message)
     try:
         started = await leave_outbound.start_leave_outbound(
             db, month=month, user_id=user_id, staff_ids=staff_ids

@@ -146,7 +146,7 @@ async def test_live_carries_the_state_and_clear_releases_it(client, db, rpa) -> 
     res = await client.post(f"{BASE}/human-check/clear", headers=_bearer(admin))
     assert res.status_code == 200, res.text
     live = (await client.get(f"{BASE}/live", headers=_bearer(admin))).json()
-    assert live["humanCheck"] == {"blocked": False, "since": None}
+    assert live["humanCheck"] == {"blocked": False, "since": None, "lost": False}
 
 
 @pytest.mark.asyncio
