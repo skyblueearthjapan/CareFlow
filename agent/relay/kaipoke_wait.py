@@ -9,8 +9,9 @@ CLI（Claude・Codex とも同じ ``_send_cli``）へ「続きを」と伝える
 - 待っていることは agent.settings に残す（中継を起こし直しても続く・migration なし）。
 - 読む了承（rk.ops.kaipoke_read の案）は ``run_read`` だけが使う。書く道には入らず、了承された 1 回の読み取りだけを通す。
 - 読み直しに新しい了承が要らないのは、有効な承認があるときと、止まった後の同じ依頼・同じ案の 1 回だけ（``_same_request``）。
-- 待っている間・つながった後に人が何か書いたら、［続けない］や「やめる」を選んだら、その会話のカイポケ行きの
-  番号を全部その場で使えなくする（``supersede``・``cancel``。待ちの記録が知らない番号も）。書く直前にも見る（``before_write``）。
+- 人が何か書いたら・［続けない］や［止める］を押したら・質問にはっきり続ける答え（``GO_ANSWERS``）以外で答えたら、
+  その会話のカイポケ行きの番号を全部その場で使えなくする（``supersede``・``cancel``。カードが無くても、待ちの記録が
+  知らない番号も）。その後の新しい了承は使える。書く直前にも見る（``before_write``）。
 - 動かしてよいかの判断は ``_gate`` の 1 か所（連携に届く・止まっていない・人が確認している最中でない）。
 - 読み直しは、動かす前に使い切る（``spent``・``done``）。確認画面で止まったときだけ戻す（``open``）。
 - 中継が自分で流した送信だけは、AI が話し終えた後も見回りで見て、止まっていればカードを出す（``_watch_jobs``）。
@@ -54,8 +55,10 @@ HEAD = "【らく助の画面から】"
 #: 止まったときに引き継ぐこと。待つのをやめる・新しい依頼が来た・使い切ったときは、まとめて忘れる
 CARRY = ("plan_id", "approval", "sha", "job_id", "read", "progress")
 FORGET = dict.fromkeys(CARRY)
-#: 質問カードの答えのうち「やめる」にあたるもの（広めに見る。外れても、もう一度了承を取るだけ）
-_STOP_ANSWER = re.compile(r"やめ|止め|中止|キャンセル|しない|(?:送ら|取り込ま|読ま|続け|進め)ない")
+#: 質問カードの答えのうち、前の了承をそのまま使ってよいもの。丸ごと一致したときだけ（ほかの答えは全部、番号を使えなくする。
+#: 断る言い方は数えきれないため）。元: AGENTS.md の標準の選択肢・画面の了承のボタン・続きを始めるかの答え
+GO_ANSWERS = frozenset({"この案で反映する", "カイポケを読む", "続ける", "送る", "取り込む", "待つ"})
+_MARK = re.compile(r"\s*[(（]\s*(?:おすすめ|recommended)\s*[)）]\s*$", re.IGNORECASE)
 NEW_PLAN_JA = "前の了承は使えません。続けるときは、カイポケを読む案から出し直して、もう一度了承を取ってください"
 
 
@@ -88,6 +91,7 @@ class KaipokeWaits:
     def __init__(self, svc: "RelayService"):
         self.svc = svc
         self._lock = threading.RLock()
+        self._writing: dict[str, str] = {}  # いま書いている会話 → 案の種類（［止める］では止まらない）
 
     # ---------- 記録（会話ごとに 1 つ） ----------
     # card_id・state（open=待っている / connected / expired / cancelled）・request_seq（カードを出した依頼）・opened_at・
@@ -145,6 +149,7 @@ class KaipokeWaits:
         途中で止まった送信がまだ残っているときは、そちらを確かめるのが先（後の案の番号は使えなくする）。
         """
         sid = session["id"]
+        job_given = job_id
         superseded = bool(plan_id and (approval or read)) and not self._same_request(sid, plan_id)
         if superseded and plan_id:
             self._void(session, plan_id)
@@ -162,15 +167,19 @@ class KaipokeWaits:
             if approval and plan_id and keep.get("job_id") and str(keep.get("plan_id")) != str(plan_id):
                 self._void(session, plan_id)
                 plan_id = approval = sha = None
+            if read:  # 読む案が止まっても、途中で止まった送信のことは忘れない
+                job_id = job_id or keep.get("job_id")
             rec = {
                 "card_id": keep.get("card_id") or "kw_" + secrets.token_hex(6),
                 "state": "open", "request_seq": seq, "opened_at": self.svc.now().isoformat(),
-                "done": [j for j in old.get("done") or [] if j != job_id], "read_done": old.get("read_done") or [],
+                "done": [j for j in old.get("done") or [] if read or j != job_given], "read_done": old.get("read_done") or [],
                 "spent": [c for c in old.get("spent") or [] if c != approval], "superseded": superseded,
                 "stopped": old.get("stopped"),
                 # 案が分かっていれば、その案のことだけを覚える（前の案の承認やジョブを混ぜない）
                 **({"plan_id": plan_id, "approval": approval, "sha": sha, "job_id": job_id, "read": read,
-                    "progress": progress} if plan_id else FORGET if superseded else {k: keep.get(k) for k in CARRY}),
+                    "progress": progress} if plan_id
+                   else {**FORGET, "job_id": job_id or keep.get("job_id")} if superseded
+                   else {k: keep.get(k) for k in CARRY}),
             }
             self._put(sid, rec)
         if not showing:
@@ -230,21 +239,34 @@ class KaipokeWaits:
                 self._void(session, p["id"])
 
     def supersede(self, session: dict) -> None:
-        """人が新しく何か伝えた。カードを出した後（待っている間も、つながった後も）なら、前の番号を全部使えなくする。"""
+        """人が新しく何か伝えた・止めた。カイポケ行きの案がある会話なら、前の番号を全部使えなくする（カードが無くても）。"""
         sid = session["id"]
         with self._lock:
             rec = self._get(sid)
-            if rec.get("state") not in ("open", "connected"):
+            if not rec and not any(plan_purpose(p["plan_json"]) for p in self.svc.store.list_plans(sid)):
                 return
             job = {k: rec.get(k) for k in ("plan_id", "job_id")} if rec.get("job_id") else {}
             self._put(sid, {**rec, **FORGET, **job, "superseded": True, "stopped": self._last_approval(sid)})
         self._void_all(session)
 
     def answered(self, session: dict, answers: Any) -> None:
-        """質問カードのボタンで「やめる」を選んだときも、前の番号を使えなくする。"""
-        texts = answers.values() if isinstance(answers, dict) else [answers]
-        if any(_STOP_ANSWER.search(str(a)) for a in texts):
+        """質問カードへの答え。はっきり続ける答え 1 つだけなら番号を残し、ほかは全部、前の番号を使えなくする。"""
+        got = list(answers.values()) if isinstance(answers, dict) else [answers]
+        if len(got) == 1 and isinstance(got[0], list):
+            got = got[0]
+        if len(got) != 1 or _MARK.sub("", str(got[0])).strip() not in GO_ANSWERS:
             self.supersede(session)
+
+    def stop_pressed(self, session: dict) -> None:
+        """［止める］。前の番号を使えなくする。もう始まった送信・取り込みは止まらないので、そう伝える。"""
+        sid = session["id"]
+        with self._lock:  # before_write と順番をつける（止めたか、もう始まったかのどちらか）
+            self.supersede(session)
+            writing = self._writing.get(sid)
+        if writing == "import":
+            self._notice(sid, "カイポケからの取り込みは、もう始まっているので止められません。終わったら結果を出します")
+        elif writing or self.svc.store.get_setting(JOBS_PREFIX + sid):
+            self._notice(sid, "カイポケへ送り始めた分は、止められません。どこまで送れたかは、カイポケ連携の画面で確かめてください")
 
     async def cancel(self, session: dict, user: Any, card_id: str) -> None:
         """［続けない］。待つのをやめ、番号も使えなくする。つながっても続きは始めない。"""
@@ -382,10 +404,19 @@ class KaipokeWaits:
         read_job = (f"python -m rk.ops.kaipoke_read diff --week-start <月曜> --job {job} --out <案> で読む案を作り、"
                     "rk plan submit で了承を取ってから、送れた分・送れていない分・人が確かめる分を分けて伝えてください。")
         if rec.get("superseded") or rec.get("request_seq") != self.svc.store.last_event_seq(sid, "user.message"):
-            return (f"{HEAD}カイポケにつながりました。待っている間に新しい依頼か答えが来ています。それに従ってください"
+            return (f"{HEAD}カイポケにつながりました。待っている間に、新しい依頼・答え・［止める］のどれかがありました。それに従ってください"
                     f"（「やめる」「送らない」なら、始めずにそう答える）。{NEW_PLAN_JA}。"
                     + (f"\n{stopped_ja}確かめるときは、{read_job}" if job else ""))
         head = f"{HEAD}カイポケにつながりました。前の依頼の続きを始めてください。\n"
+        plan = self.svc.store.get_plan_by_id(rec["plan_id"]) if rec.get("plan_id") else None
+        latest = self.svc.store.latest_plan(sid)
+        if plan is not None and latest is not None and latest["id"] != plan["id"]:
+            plan = None  # 待っている間に新しい案が出た。前の案の続きは勧めない
+        if rec.get("read") and plan is not None:
+            return head + (f"{stopped_ja}（{job}）\n" if job else "") + (
+                f"カイポケを読む了承（案 {plan['version']}）は、このまま 1 回だけ使えます。同じ plan.json のまま "
+                f"rk apply <案 {plan['version']} の plan.json> --approved {rec['read']} を実行してください。"
+                "ほかの週・ほかの種類・もう一度読むときは、読む案を出して新しい了承を取ってください。")
         if job and not self._same_request(sid, rec.get("plan_id")):
             return head + stopped_ja + read_job + f"{NEW_PLAN_JA}。"
         if job:
@@ -394,15 +425,6 @@ class KaipokeWaits:
                 f"python -m rk.ops.kaipoke recheck --job {rec['job_id']} を 1 回だけ実行し、送れた分・送れていない分・"
                 "人が確かめる分を分けて伝えてください。残りを送るときは、読み直した差分シートで新しい案を作り、"
                 "rk plan submit でもう一度了承を取ってください。")
-        plan = self.svc.store.get_plan_by_id(rec["plan_id"]) if rec.get("plan_id") else None
-        latest = self.svc.store.latest_plan(sid)
-        if plan is not None and latest is not None and latest["id"] != plan["id"]:
-            plan = None  # 待っている間に新しい案が出た。前の案の続きは勧めない
-        if rec.get("read") and plan is not None:
-            return head + (
-                f"カイポケを読む了承（案 {plan['version']}）は、このまま 1 回だけ使えます。同じ plan.json のまま "
-                f"rk apply <案 {plan['version']} の plan.json> --approved {rec['read']} を実行してください。"
-                "ほかの週・ほかの種類・もう一度読むときは、読む案を出して新しい了承を取ってください。")
         if rec.get("approval") and plan is not None:
             return head + (
                 f"案 {plan['version']} の承認番号 {rec['approval']} はまだ使っていません。同じ plan.json のまま "
@@ -473,7 +495,9 @@ class KaipokeWaits:
             again = True
         assert prow is not None
         # ここで止まれば、まだ読んでいない。番号も、もう 1 回の分も使わない
-        self._gate("read", lambda info: HumanCheckNeeded(self.open(session, info, plan_id=prow["id"], read=code)))
+        job = op.get("job_id")  # 途中で止まった送信を確かめるための読み取り
+        self._gate("read", lambda info: HumanCheckNeeded(
+            self.open(session, info, plan_id=prow["id"], read=code, job_id=job)))
         with self._lock:
             rec = self._get(sid)
             if again:
@@ -483,21 +507,26 @@ class KaipokeWaits:
                 raise Refused("その承認番号はもう使われています（読めるのは 1 回だけです）", 409)
             # 覚えていた続きは、ここで使い切る。もう 1 回の分は、読んでいる途中で止まったときだけ残す
             done = [*(rec.get("read_done") or []), *([code] if again else [])][-20:]
-            self._put(sid, {**rec, **FORGET, "read_done": done})
+            self._put(sid, {**rec, **FORGET, "job_id": rec.get("job_id"), "read_done": done})
         self._close_card(sid, rec)
         self.svc.store.set_plan_status(prow["id"], "applying")
 
         def stopped(info: dict) -> HumanCheckNeeded:
             left = code not in (self._get(sid).get("read_done") or [])
-            return HumanCheckNeeded(self.open(session, info, **({"plan_id": prow["id"], "read": code} if left else {})))
+            return HumanCheckNeeded(self.open(
+                session, info, **({"plan_id": prow["id"], "read": code, "job_id": job} if left else {})))
 
         try:
             res = self._robot_read(session, "kaipoke-read", f"{op['read']} {op['week_start']}", "read",
-                                   lambda api: run_read(api, op), stopped, sent=bool(op.get("job_id")))
+                                   lambda api: run_read(api, op), stopped, sent=bool(job))
         except Exception:
             self.svc.store.set_plan_status(prow["id"], "failed")
             raise
         self.svc.store.set_plan_status(prow["id"], "applied")
+        with self._lock:
+            rec = self._get(sid)
+            if job and rec.get("job_id") == job:  # 止まった送信は、これで確かめ終わった
+                self._put(sid, {**rec, "job_id": None, "done": [*(rec.get("done") or []), job][-20:]})
         return {**res, "next": "要点を見せてから、送信・取り込みは別の案で了承を取る（この了承では書けません）"}
 
     # ---------- 続ける前の読み直し ----------
@@ -560,12 +589,22 @@ class KaipokeWaits:
             raise Refused(f"この確認は、もう待っていません。{NEW_PLAN_JA}", 409)
 
     def before_write(self, session: dict, plan: dict, prow: dict) -> None:
-        """書く直前（番号を使い、バックアップも取った後）。了承の後に人が何か伝えていたら、始めない。"""
-        if not plan_purpose(plan) or self._same_request(session["id"], prow["id"]):
+        """書く直前（番号を使い、バックアップも取った後）。了承の後に人が何か伝えた・止めたなら、始めない。"""
+        purpose = plan_purpose(plan)
+        if not purpose:
             return
+        with self._lock:
+            if self._same_request(session["id"], prow["id"]):
+                self._writing[session["id"]] = purpose
+                return
         self.svc.store.set_plan_status(prow["id"], "stale")
         self.svc.bus.emit(session["id"], self.svc._plan_event(session, self.svc.store.get_plan_by_id(prow["id"])))
-        raise Refused(f"了承の後に新しい依頼が来たので、始めていません（まだ何も送っていません）。それに従ってください。{NEW_PLAN_JA}", 409)
+        yet = "まだ何も送っていません" if purpose == "send" else "まだ何も書いていません"
+        raise Refused(f"了承の後に、新しい依頼か［止める］があったので、始めていません（{yet}）。それに従ってください。{NEW_PLAN_JA}", 409)
+
+    def wrote(self, session: dict) -> None:
+        """書き終わった（失敗しても）。"""
+        self._writing.pop(session["id"], None)
 
     def recheck(self, session: dict, job_id: str | None) -> dict:
         """承認番号を使った後に止まったものの読み直し。この相談で了承された案の範囲を、1 回の停止につき 1 回だけ。"""

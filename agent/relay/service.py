@@ -741,6 +741,7 @@ class RelayService:
                                       "user_id": user.id, "device": device})
 
     async def stop(self, session: dict) -> None:
+        self.kaipoke.stop_pressed(session)
         live = self.live.get(session["id"])
         if live is not None:
             await live.runner.stop()
@@ -967,11 +968,14 @@ class RelayService:
                 self.store.set_plan_status(prow["id"], "failed")
                 raise Refused(f"バックアップを取れないので反映しません: {e}", 500) from None
             self.kaipoke.before_write(session, plan, prow)
-            api = self.kaipoke.watching(self.api_factory(code, ap["user_id"]), sid, prow["id"])
-            approved = f"画面の承認 {code}（user {ap['user_id']}・{ap['device']}・{now.isoformat()}）"
-            res = apply_plan(self.rk_cfg, plan, api, approved, backup=backup["path"], now=self.now(),
-                             source={"relay_session": sid, "plan_version": prow["version"], "approval": code},
-                             progress=self._progress_cb(sid, "apply"))
+            try:
+                api = self.kaipoke.watching(self.api_factory(code, ap["user_id"]), sid, prow["id"])
+                approved = f"画面の承認 {code}（user {ap['user_id']}・{ap['device']}・{now.isoformat()}）"
+                res = apply_plan(self.rk_cfg, plan, api, approved, backup=backup["path"], now=self.now(),
+                                 source={"relay_session": sid, "plan_version": prow["version"], "approval": code},
+                                 progress=self._progress_cb(sid, "apply"))
+            finally:
+                self.kaipoke.wrote(session)
             self._store_run(session, res, kind="apply", approval=ap, plan_row=prow, started=now)
             self.store.set_plan_status(prow["id"], "applied" if res["ok"] else "failed")
             self.bus.emit(sid, self._run_event("apply", res))
