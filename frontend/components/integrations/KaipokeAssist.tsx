@@ -97,6 +97,8 @@ export const LIMIT_HINT =
 const CANCEL_HINT = 'やめると 1 回に数えます。3 回続くと 30 分ほど始められません。';
 /** 写しがこの間届かなければ、理由を出す (ミリ秒)。 */
 const FRAME_LATE_MS = 5_000;
+/** 自分の確認が終わった後、RPA の片づけにかかる長さの目安 (ミリ秒)。 */
+const CLEANING_MS = 60_000;
 const CSV_HINT = '急ぐ予定は、カイポケで保存した CSV から取り込めます。';
 
 function endProblem(got: AssistRead): Problem {
@@ -184,12 +186,19 @@ export function KaipokeAssistButton({
   const [problem, setProblem] = useState<Problem | null>(null);
   /** やめるかを確かめている。 */
   const [confirming, setConfirming] = useState(false);
+  /** 自分の確認を終えたばかりなら 1 以上。まだ「確認中」と返るのは、自分の分の片づけ。 */
+  const [cleaning, setCleaning] = useState(0);
   /** いま続いている確認。窓を閉じたとき・ページを離れるときに「やめる」を送る相手。 */
   const activeId = useRef<string | null>(null);
   /** 始める返事を待つ間に窓を閉じたか、始め直したかを見分ける番号。 */
   const attempt = useRef(0);
 
   useEffect(() => onOpenChange(open), [open, onOpenChange]);
+  useEffect(() => {
+    if (cleaning === 0) return;
+    const timer = window.setTimeout(() => setCleaning(0), CLEANING_MS);
+    return () => window.clearTimeout(timer);
+  }, [cleaning]);
 
   // 終わった後の片づけに少しかかるので、3 秒後にもう一度読む (「確認中」を残さない)。
   const refreshLive = useCallback(() => {
@@ -204,6 +213,7 @@ export function KaipokeAssistButton({
 
   const sendCancel = useCallback(
     (id: string) => {
+      setCleaning((n) => n + 1);
       cancelAssist(id, authRef.current)
         // 閉じるのと同時に通っていたら、つながったことを伝える。
         .then((got) => (got.state === 'passed' ? succeed() : refreshLive()))
@@ -261,6 +271,7 @@ export function KaipokeAssistButton({
   const onEnd = useCallback(
     (got: AssistRead | { error: unknown }) => {
       activeId.current = null;
+      setCleaning((n) => n + 1);
       setAssistId(null);
       if ('error' in got) {
         setProblem(errorProblem(got.error, '確認を続けられませんでした', true));
@@ -285,7 +296,13 @@ export function KaipokeAssistButton({
       >
         確認を通してつなぐ
       </Button>
-      {busy && <span className="text-sm">ほかの人が確認中です。終わるまでお待ちください。</span>}
+      {busy && (
+        <span className="text-sm">
+          {cleaning > 0
+            ? '片づけています。少しお待ちください。'
+            : 'ほかの人が確認中です。終わるまでお待ちください。'}
+        </span>
+      )}
       <Dialog open={open} onOpenChange={(next) => !next && askClose()}>
         {/* 中だけをスクロールさせ、［やめる］の帯が写しに重ならないようにする。 */}
         <DialogContent
@@ -538,6 +555,7 @@ function AssistScreen({
   };
   const press = (input: AssistInput, at: FramePoint) => {
     hold.current = Infinity;
+    refusing.current = null;
     setPressed(at);
     setRefused(null);
     void send(input);
@@ -612,7 +630,7 @@ function AssistScreen({
   const left = got?.remainingSec;
   const size = frameSize();
   const trouble =
-    (refused && `${refused.text}${refused.dropped ? '続けて打った文字も渡していません。' : ''}`) ??
+    (refused && `${refused.text}${refused.dropped ? '続けてした操作も渡していません。' : ''}`) ??
     (late !== null
       ? `写しが届いていません。自動で取り直しています。${late && `理由：${late}。`}`
       : status.isError

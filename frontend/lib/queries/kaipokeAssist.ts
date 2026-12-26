@@ -8,6 +8,10 @@
 import { ApiError } from '@/lib/api-client';
 import { fetcher, refreshAccessToken } from '@/lib/api/fetcher';
 
+/** 返事をこれより長く待たない (ミリ秒)。サーバーは 35 秒で切るので、固まったのは途中の通信だけ。 */
+const TIMEOUT_MS = 40_000;
+const timeLimit = () => AbortSignal.timeout(TIMEOUT_MS);
+
 const BASE = '/api/v1/integrations/human-check/assist';
 
 export type AssistState =
@@ -46,12 +50,13 @@ export const startAssist = (auth: AssistAuth) =>
   fetcher<AssistRead>(`${BASE}/start`, { method: 'POST', ...auth });
 
 export const readAssist = (id: string, auth: AssistAuth) =>
-  fetcher<AssistRead>(`${BASE}/${id}`, { ...auth });
+  fetcher<AssistRead>(`${BASE}/${id}`, { signal: timeLimit(), ...auth });
 
 export const sendAssistInput = (id: string, input: AssistInput, auth: AssistAuth) =>
   fetcher<null>(`${BASE}/${id}/input`, {
     method: 'POST',
     body: JSON.stringify(input),
+    signal: timeLimit(),
     ...auth,
   });
 
@@ -67,14 +72,16 @@ export interface AssistFrame {
 
 /** 確認画面の写し。取れないときは ApiError (body に理由)。401 は fetcher と同じく 1 回だけ取り直す。 */
 export async function readAssistFrame(id: string, auth: AssistAuth): Promise<AssistFrame> {
+  const signal = timeLimit();
   const get = (token: string | null) =>
     fetch(`${BASE}/${id}/frame`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       cache: 'no-store',
+      signal,
     });
   let res = await get(auth.accessToken);
   if (res.status === 401 && auth.refreshToken) {
-    const tokens = await refreshAccessToken(auth.refreshToken);
+    const tokens = await refreshAccessToken(auth.refreshToken, signal);
     if (tokens) res = await get(tokens.accessToken);
   }
   if (!res.ok) {

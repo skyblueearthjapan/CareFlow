@@ -64,6 +64,7 @@ const REASON_TEXT: Record<string, string> = {
   user_not_found: 'カイポケの利用者の一覧に見つかりませんでした',
   not_sent: '送る前に止めました',
   human_check: 'カイポケの確認画面が出たため、送っていません',
+  login_lost: 'カイポケとのつながりが切れたため、送っていません',
 };
 
 const STATUS_TEXT: Record<string, string> = {

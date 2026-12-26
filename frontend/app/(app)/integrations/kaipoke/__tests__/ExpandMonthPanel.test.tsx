@@ -197,6 +197,13 @@ describe('ExpandMonthPanel', () => {
           status: 'not_attempted',
           reason: 'human_check',
         },
+        {
+          index: 3,
+          name: '試験 三郎',
+          userId: '103',
+          status: 'not_attempted',
+          reason: 'login_lost',
+        },
       ],
     };
     render(<ExpandMonthPanel busy={false} credentialsConfigured />);
@@ -204,9 +211,9 @@ describe('ExpandMonthPanel', () => {
       screen.getByText(/展開が止まりました：カイポケの確認画面が出ました/),
     ).toBeInTheDocument();
     expect(screen.getByTestId('expand-user-success')).toHaveTextContent('試験 一郎');
-    expect(screen.getByTestId('expand-user-not_attempted')).toHaveTextContent(
-      'カイポケの確認画面が出たため、送っていません',
-    );
+    const notSent = screen.getAllByTestId('expand-user-not_attempted');
+    expect(notSent[0]).toHaveTextContent('カイポケの確認画面が出たため、送っていません');
+    expect(notSent[1]).toHaveTextContent('カイポケとのつながりが切れたため、送っていません');
   });
 
   // ---- レビュー指摘 (12/5) ----

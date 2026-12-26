@@ -185,6 +185,7 @@ export function resultLabel(
  */
 const RECORD2_REASONS: Record<string, string> = {
   human_check: 'カイポケの確認画面が出たため、送っていません',
+  login_lost: 'カイポケとのつながりが切れたため、送っていません',
   no_care_record: '記録書Ⅱが無い（作りません）',
   already_applied: 'すでにそろっていた',
   no_change: '同じ時刻',
@@ -197,9 +198,22 @@ const RECORD2_REASONS: Record<string, string> = {
   locked: '時刻を選べない画面だった・カイポケで確かめる',
 };
 
-/** 実績の理由コード → 短い言葉。知らないコードはそのまま出す。 */
-export function resultReasonLabel(reason: string | null | undefined): string | null {
-  return reason === 'human_check' ? record2ReasonLabel(reason) : (reason ?? null);
+/** カイポケとの連携が止まって送っていない行か (決まった文だけを出し、RPA の文は重ねない)。 */
+const isStopReason = (reason: string | null | undefined) =>
+  reason === 'human_check' || reason === 'login_lost';
+
+/** 実績の結果の補足。RPA の文があればそれを、無ければ理由コードをそのまま出す。 */
+export function resultNote(
+  reason: string | null | undefined,
+  message?: string | null,
+): string | null {
+  return isStopReason(reason) ? record2ReasonLabel(reason) : message || reason || null;
+}
+
+/** 記録書Ⅱの結果の補足 (理由と RPA の文)。 */
+export function record2Note(reason: string | null | undefined, message?: string | null): string {
+  const label = record2ReasonLabel(reason);
+  return (isStopReason(reason) ? [label] : [label, message]).filter(Boolean).join(' / ');
 }
 
 export function record2ReasonLabel(reason: string | null | undefined): string | null {
