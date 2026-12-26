@@ -113,6 +113,10 @@ describe('座標', () => {
     expect(toFramePoint(5000, -10, half, frame)).toEqual([1279, 0]);
     const wide = { left: 0, top: 0, width: 2560, height: 1440 };
     expect(toFramePoint(2559, 1439, wide, frame)).toEqual([1279, 719]);
+    // 低い画面 (高さ 768) で、縦横比を保って縮めたとき。
+    const low = { left: 300, top: 200, width: 688, height: 387 };
+    expect(toFramePoint(300 + 344, 200 + 193.5, low, frame)).toEqual([640, 360]);
+    expect(toFramePoint(300 + 172, 200 + 290.25, low, frame)).toEqual([320, 540]);
   });
 
   it('点が多いときは、始めと終わりを残して間引く', () => {
@@ -202,6 +206,45 @@ describe('確認の窓', () => {
       { type: 'text', text: 'a' },
       { type: 'key', key: 'Enter' },
     ]);
+  });
+
+  it('返りを待つ間に続けて打った文字は、順のまま 1 つにまとめる。キーや押す操作では切る', async () => {
+    const waits: (() => void)[] = [];
+    const reply = m.fetcher.getMockImplementation()!;
+    m.fetcher.mockImplementation((path: string) =>
+      path === `${BASE}/a-1/input`
+        ? new Promise<null>((resolve) => waits.push(() => resolve(null)))
+        : reply(path),
+    );
+    render(notice());
+    open();
+    const img = await shownFrame();
+    const area = screen.getByRole('application');
+    const type = (text: string) => [...text].forEach((key) => fireEvent.keyDown(area, { key }));
+    type('abc');
+    fireEvent.keyDown(area, { key: 'Backspace' });
+    type('de');
+    pointer(img, 'pointerdown', 420, 230);
+    pointer(img, 'pointerup', 420, 230);
+    type('x'.repeat(101));
+    // 返りが来るまで、次は渡さない。
+    expect(inputs()).toEqual([{ type: 'text', text: 'a' }]);
+    for (let i = 0; i < 7; i += 1) {
+      await waitFor(() => expect(waits).toHaveLength(i + 1));
+      await act(async () => waits[i]!());
+    }
+    expect(inputs()).toEqual([
+      { type: 'text', text: 'a' },
+      { type: 'text', text: 'bc' },
+      { type: 'key', key: 'Backspace' },
+      { type: 'text', text: 'de' },
+      { type: 'click', x: 640, y: 360, frame_seq: 7 },
+      { type: 'text', text: 'x'.repeat(100) },
+      { type: 'text', text: 'x' },
+    ]);
+    // 全部渡した後の 1 字も、すぐ渡す。
+    type('z');
+    expect(inputs().at(-1)).toEqual({ type: 'text', text: 'z' });
   });
 
   it('写しの番号が無い RPA では付けない。画面が変わって断られたら、取り直して押し直してもらう', async () => {

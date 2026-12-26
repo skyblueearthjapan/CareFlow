@@ -46,6 +46,8 @@ const FRAME_MS = 1_000;
 const DRAG_PX = 4;
 /** なぞった点の上限 (サーバーも 200 まで)。 */
 const MAX_POINTS = 200;
+/** 1 回に渡す文字の上限 (サーバーも 100 まで)。 */
+const MAX_TEXT = 100;
 const KEYS = new Set([
   'Enter',
   'Tab',
@@ -276,7 +278,8 @@ export function KaipokeAssistButton({
               )}
             </>
           )}
-          <DialogFooter>
+          {/* 低い画面・文が折り返すスマホでも、［やめる］はいつも見える所に置く。 */}
+          <DialogFooter className="sticky -bottom-6 -mx-6 -mb-6 bg-bg-base px-6 pb-6 pt-2">
             {problem?.retry && (
               <Button onClick={() => void begin()} data-testid="kaipoke-assist-retry">
                 もう一度つなぐ
@@ -382,19 +385,33 @@ function AssistScreen({
     };
   }, [waiting, loadFrame, dropFrame]);
 
-  // ── 操作: した順に 1 つずつ渡す。
+  // ── 操作: した順に 1 つずつ渡す。返りを待つ間に続けて打った文字は、1 つにまとめる。
   const [notSent, setNotSent] = useState<'changed' | 'failed' | null>(null);
-  const queue = useRef<Promise<void>>(Promise.resolve());
-  const send = (input: AssistInput) => {
-    queue.current = queue.current.then(async () => {
+  const pending = useRef<AssistInput[]>([]);
+  const sending = useRef(false);
+  const send = async (input: AssistInput) => {
+    const last = pending.current.at(-1);
+    if (
+      input.type === 'text' &&
+      last?.type === 'text' &&
+      last.text.length + input.text.length <= MAX_TEXT
+    ) {
+      last.text += input.text;
+    } else {
+      pending.current.push(input);
+    }
+    if (sending.current) return;
+    sending.current = true;
+    for (let next = pending.current.shift(); next; next = pending.current.shift()) {
       try {
-        await sendAssistInput(id, input, authRef.current);
+        await sendAssistInput(id, next, authRef.current);
         setNotSent(null);
       } catch (e) {
         setNotSent(e instanceof ApiError && e.status === 409 ? 'changed' : 'failed');
       }
       void loadFrame();
-    });
+    }
+    sending.current = false;
   };
 
   const imgRef = useRef<HTMLImageElement>(null);
@@ -435,11 +452,15 @@ function AssistScreen({
     if (!t) return;
     const [x, y] = t.points[0] as FramePoint;
     if (!t.moved) {
-      send({ type: 'click', x, y, ...t.seen });
+      void send({ type: 'click', x, y, ...t.seen });
       return;
     }
     const last = pointOf(e);
-    send({ type: 'drag', points: thinPoints(last ? [...t.points, last] : t.points), ...t.seen });
+    void send({
+      type: 'drag',
+      points: thinPoints(last ? [...t.points, last] : t.points),
+      ...t.seen,
+    });
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -447,8 +468,8 @@ function AssistScreen({
     if (e.nativeEvent.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'Tab' && e.shiftKey) return;
     // 打つたびに写しが変わるので、続けて打てるように番号は付けない。
-    if (e.key.length === 1) send({ type: 'text', text: e.key });
-    else if (KEYS.has(e.key)) send({ type: 'key', key: e.key });
+    if (e.key.length === 1) void send({ type: 'text', text: e.key });
+    else if (KEYS.has(e.key)) void send({ type: 'key', key: e.key });
     else return;
     e.preventDefault();
   };
@@ -497,7 +518,7 @@ function AssistScreen({
           src={frame}
           alt="カイポケの確認画面の写し"
           draggable={false}
-          className="block h-auto max-h-[60dvh] w-auto max-w-full touch-none select-none"
+          className="block h-auto max-h-[max(10rem,calc(90dvh-19rem))] w-auto max-w-full touch-none select-none"
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
