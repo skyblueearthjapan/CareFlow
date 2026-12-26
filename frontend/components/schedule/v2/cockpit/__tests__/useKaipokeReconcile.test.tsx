@@ -27,6 +27,7 @@ const reverseSheetMutateAsync = vi.fn();
 const toastError = vi.fn();
 const toastSuccess = vi.fn();
 let liveRunning = false;
+let liveHumanCheck: { blocked: boolean; since: string | null } | undefined;
 let correctionItems: unknown[] = [];
 
 const SHEET_ID = '00000000-0000-4000-8000-00000000feed';
@@ -43,7 +44,7 @@ vi.mock('@/lib/queries/integrations', () => ({
   useApplyInbound: () => ({ mutateAsync: applyInboundMutateAsync }),
   useUpdateCorrectionItem: () => ({ mutateAsync: updateItemMutateAsync }),
   useBulkUpdateItems: () => ({ mutateAsync: bulkItemsMutateAsync }),
-  useKaipokeLive: () => ({ data: { running: liveRunning } }),
+  useKaipokeLive: () => ({ data: { running: liveRunning, humanCheck: liveHumanCheck } }),
   useCorrectionItems: (sheetId?: string) => ({
     data: { items: sheetId ? correctionItems : [] },
   }),
@@ -482,5 +483,25 @@ describe('useKaipokeReconcile', () => {
     });
     expect(h.result.current.phase).toBe('ready'); // ①② の結果は残る
     expect(h.result.current.error).toContain('打刻のない日を確かめられませんでした');
+  });
+});
+
+describe('カイポケの確認画面で止まっているとき', () => {
+  it('自動の読み込みを始めず、止まっていることを返す', () => {
+    liveHumanCheck = { blocked: true, since: null };
+    try {
+      const { result } = renderHook(() =>
+        useKaipokeReconcile({
+          weekStartIso: WEEK_START,
+          canEdit: true,
+          staffIdByName: new Map(),
+          autoStart: true,
+        }),
+      );
+      expect(result.current.humanCheck).toEqual({ blocked: true, since: null });
+      expect(eventsPreviewMutateAsync).not.toHaveBeenCalled();
+    } finally {
+      liveHumanCheck = undefined;
+    }
   });
 });

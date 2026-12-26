@@ -17,10 +17,15 @@ import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
 import { RakusukeTitle } from '@/components/brand/Rakusuke';
+import {
+  KaipokeBlockedProvider,
+  KaipokeHumanCheckNotice,
+} from '@/components/integrations/KaipokeHumanCheck';
 import { VoiceUsageCard } from '@/components/records/VoiceUsageCard';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
+import { useScrollToHash } from '@/lib/hooks/useScrollToHash';
 import { useKaipokeCredentials, useKaipokeLive, useStopJob } from '@/lib/queries/integrations';
 import { type MonthSendRun, useMonthSend, useStopMonthSend } from '@/lib/queries/monthSend';
 
@@ -63,6 +68,7 @@ export function LegacyKaipokePage({
   const running = Boolean(live?.running);
   // 月をまとめて送っている間は、週の送信などの書く操作を待たせる (backend も 409 で断る)。
   const busy = running || monthSendActive?.state === 'running';
+  const blocked = live?.humanCheck?.blocked === true;
   const reachable = live?.reachable ?? true;
   const latestJob = live?.latestJob ?? null;
   const finishedJob =
@@ -78,6 +84,9 @@ export function LegacyKaipokePage({
     }
     wasRunning.current = running;
   }, [running, qc]);
+
+  // 帯の「保存した CSV を読み込む」(#trouble-csv) から来たとき、その場所へ移る。
+  useScrollToHash(isAdmin);
 
   if (!isAdmin) {
     return (
@@ -95,81 +104,87 @@ export function LegacyKaipokePage({
   const credentialsMissing = credQuery.isSuccess && !credentialsConfigured;
 
   return (
-    <section className="space-y-6" data-testid="kaipoke-legacy">
-      <div className="flex items-start justify-between gap-4">
-        <Header />
-        <div className="flex shrink-0 items-center gap-2">
-          <Button variant="outline" size="sm" onClick={onUseNew} data-testid="kaipoke-view-new">
-            新しい画面を試す
-          </Button>
-          <IntegrationSettingsMenu needsAttention={credentialsMissing} />
+    <KaipokeBlockedProvider value={blocked}>
+      <section className="space-y-6" data-testid="kaipoke-legacy">
+        <div className="flex items-start justify-between gap-4">
+          <Header />
+          <div className="flex shrink-0 items-center gap-2">
+            <Button variant="outline" size="sm" onClick={onUseNew} data-testid="kaipoke-view-new">
+              新しい画面を試す
+            </Button>
+            <IntegrationSettingsMenu needsAttention={credentialsMissing} />
+          </div>
         </div>
-      </div>
 
-      {credentialsMissing && (
-        <Alert variant="warning">
-          <AlertTitle>接続設定がまだです</AlertTitle>
-          <AlertDescription>
-            右上の［設定］→［接続設定］から、カイポケのログイン情報を登録してください。
-          </AlertDescription>
-        </Alert>
-      )}
+        {credentialsMissing && (
+          <Alert variant="warning">
+            <AlertTitle>接続設定がまだです</AlertTitle>
+            <AlertDescription>
+              右上の［設定］→［接続設定］から、カイポケのログイン情報を登録してください。
+            </AlertDescription>
+          </Alert>
+        )}
 
-      {monthSendRun && (
-        <MonthSendLine
-          run={monthSendRun}
-          stopPending={stopMonthSend.isPending}
-          onGoTo={() => {
-            // 新しい画面の「月末の準備」の 2 へ、送っている月を選んだ形で開く
-            // (?month= と #印は新しい画面が開いてから読む)。
-            const url = new URL(window.location.href);
-            url.searchParams.set('view', 'new');
-            url.searchParams.set('month', monthSendRun.month);
-            url.hash = 'prep-step-2';
-            window.history.replaceState(
-              window.history.state,
-              '',
-              url.pathname + url.search + url.hash,
-            );
-            onPeekNew();
+        {blocked && (
+          <KaipokeHumanCheckNotice since={live?.humanCheck?.since} csvHref="#trouble-csv" />
+        )}
+
+        {monthSendRun && (
+          <MonthSendLine
+            run={monthSendRun}
+            stopPending={stopMonthSend.isPending}
+            onGoTo={() => {
+              // 新しい画面の「月末の準備」の 2 へ、送っている月を選んだ形で開く
+              // (?month= と #印は新しい画面が開いてから読む)。
+              const url = new URL(window.location.href);
+              url.searchParams.set('view', 'new');
+              url.searchParams.set('month', monthSendRun.month);
+              url.hash = 'prep-step-2';
+              window.history.replaceState(
+                window.history.state,
+                '',
+                url.pathname + url.search + url.hash,
+              );
+              onPeekNew();
+            }}
+            onStop={() =>
+              stopMonthSend.mutate(monthSendRun.id, {
+                onError: (e) => toast.error(apiErrorMessage(e, '止められませんでした')),
+              })
+            }
+          />
+        )}
+
+        <KaipokeConsole
+          live={live}
+          liveLoading={liveQuery.isLoading}
+          running={running}
+          busy={busy}
+          reachable={reachable}
+          latestJob={latestJob}
+          credentialsConfigured={credentialsConfigured}
+          stopPending={stop.isPending}
+          onStop={() => {
+            if (latestJob) stop.mutate(latestJob.id);
           }}
-          onStop={() =>
-            stopMonthSend.mutate(monthSendRun.id, {
-              onError: (e) => toast.error(apiErrorMessage(e, '止められませんでした')),
-            })
-          }
         />
-      )}
 
-      <KaipokeConsole
-        live={live}
-        liveLoading={liveQuery.isLoading}
-        running={running}
-        busy={busy}
-        reachable={reachable}
-        latestJob={latestJob}
-        credentialsConfigured={credentialsConfigured}
-        stopPending={stop.isPending}
-        onStop={() => {
-          if (latestJob) stop.mutate(latestJob.id);
-        }}
-      />
+        {/* 直近の結果 (終わったとき) */}
+        {finishedJob && <JobResultCard job={finishedJob} />}
 
-      {/* 直近の結果 (終わったとき) */}
-      {finishedJob && <JobResultCard job={finishedJob} />}
+        <LegacyJobsList />
 
-      <LegacyJobsList />
+        <VoiceUsageCard />
 
-      <VoiceUsageCard />
-
-      <p className="text-xs text-text-muted">
-        地図の控え（住所の位置）は{' '}
-        <Link className="text-brand-primary hover:underline" href="/integrations">
-          連携ユーティリティ
-        </Link>{' '}
-        から。
-      </p>
-    </section>
+        <p className="text-xs text-text-muted">
+          地図の控え（住所の位置）は{' '}
+          <Link className="text-brand-primary hover:underline" href="/integrations">
+            連携ユーティリティ
+          </Link>{' '}
+          から。
+        </p>
+      </section>
+    </KaipokeBlockedProvider>
   );
 }
 

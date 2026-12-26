@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
+import { useKaipokeBlocked } from './KaipokeHumanCheck';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/lib/api-client';
 import { jstDateString } from '@/lib/format/patientStatus';
@@ -198,7 +199,8 @@ export function PlanActualReportCard({ credentialsConfigured = true }: PlanActua
     return detail ?? '取得に失敗しました。もう一度お試しください。';
   }, [latestJob]);
 
-  const busy = liveRunning || activeJob != null || locked || !credentialsConfigured;
+  const blocked = useKaipokeBlocked();
+  const busy = liveRunning || activeJob != null || locked || !credentialsConfigured || blocked;
 
   const onStart = useCallback(async () => {
     try {

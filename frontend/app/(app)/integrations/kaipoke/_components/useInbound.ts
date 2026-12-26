@@ -23,6 +23,7 @@ import {
   useRestoreInboundSnapshot,
   useSmartInboundPreview,
 } from '@/lib/queries/integrations';
+import { useKaipokeBlocked } from '@/components/integrations/KaipokeHumanCheck';
 import { ApiError } from '@/lib/api-client';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
 import {
@@ -31,7 +32,11 @@ import {
   isSmartPreviewDetached,
   opLabel,
 } from '@/lib/kaipokeOps';
-import type { EventsInboundPreview, SmartInboundPreview } from '@/lib/schemas/integration';
+import type {
+  EventsInboundPreview,
+  SmartInboundPreview,
+  SmartInboundPreviewStatus,
+} from '@/lib/schemas/integration';
 import type { ImportFeasibility } from '@/lib/queries/feasibility';
 
 // ──────────────────────────── 定数 ────────────────────────────
@@ -47,7 +52,7 @@ function mondayOf(d: Date): Date {
   return x;
 }
 
-function fmtDate(d: Date): string {
+export function fmtLocalDate(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
@@ -141,6 +146,8 @@ export function useInbound({
   credentialsConfigured?: boolean;
 }) {
   const thisMonday = useMemo(() => mondayOf(new Date()), []);
+  // カイポケの確認画面で連携が止まっている間は、カイポケを読む操作を押させない。
+  const blocked = useKaipokeBlocked();
 
   // 0=今週・負=過去週 (無制限)・正=未来週 (MAX_FUTURE_WEEKS まで)
   const [weekOffset, setWeekOffset] = useState(0);
@@ -149,7 +156,7 @@ export function useInbound({
     m.setDate(m.getDate() + weekOffset * 7);
     return m;
   }, [thisMonday, weekOffset]);
-  const weekStartStr = fmtDate(weekStart);
+  const weekStartStr = fmtLocalDate(weekStart);
 
   // smart 統合プレビュー (差分シートID・置換計画・日別分類)
   const [smartPlan, setSmartPlan] = useState<SmartInboundPreview | null>(null);
@@ -269,7 +276,8 @@ export function useInbound({
       if (!job.preview) return;
       setSmartPlan(job.preview);
       setRestoredAt(job.completedAt ?? null);
-      void loadEvents(true);
+      // 保存した CSV にはイベントが入っていない (カイポケも読まない)。
+      if (!job.preview.manualCsv) void loadEvents(true);
       return;
     }
 
@@ -371,7 +379,30 @@ export function useInbound({
     }
   };
 
-  const runApply = async () => {
+  /**
+   * 職員が保存した CSV を読む。カイポケは呼ばず、イベントも読まない。
+   * 失敗はファイルを選ぶ欄に出すので、ここでは止めるだけ。
+   */
+  const [readingCsv, setReadingCsv] = useState(false);
+  const readManualCsv = async (read: (week: string) => Promise<SmartInboundPreviewStatus>) => {
+    resetPlan();
+    setImportFeasibility(null);
+    setActualGapWeek(null);
+    setReadingCsv(true);
+    try {
+      const status = await read(weekStartStr);
+      resumedJobIds.current.add(status.jobId);
+      if (status.preview) setSmartPlan(status.preview);
+    } catch {
+      // 理由は ManualCsvSection が出す。
+    } finally {
+      setReadingCsv(false);
+    }
+  };
+
+  const manualCsv = smartPlan?.manualCsv ?? null;
+
+  const runApply = async (confirmShrink = false) => {
     // イベントのみモードでは訪問 apply を実行しない (smartPlan はモード切替で
     // 破棄されるため通常 null だが、二重の安全のためモードでも封じる)
     const hasVisitTarget = !eventsOnly && smartPlan !== null;
@@ -393,6 +424,12 @@ export function useInbound({
           weekStart: weekStartStr,
           sheetId: smartPlan?.sheetId ?? null,
           dryRun: false,
+          ...(manualCsv
+            ? {
+                previewJobId: manualCsv.previewJobId,
+                confirmShrink: manualCsv.warnings.length > 0 && confirmShrink,
+              }
+            : {}),
         });
         if (res.diff) {
           parts.push(
@@ -409,7 +446,8 @@ export function useInbound({
         feasibility = res.feasibility ?? null;
         setImportFeasibility(feasibility);
         // 今日までの日を含む週なら、カイポケの実績とのずれを確かめる (失敗しても取り込みは済んでいる)。
-        if (weekStart.getTime() <= Date.now()) setActualGapWeek(weekStartStr);
+        // 確かめはカイポケを読むので、保存した CSV から取り込んだときはしない。
+        if (!manualCsv && weekStart.getTime() <= Date.now()) setActualGapWeek(weekStartStr);
       } catch (e) {
         failed = true;
         if (e instanceof ApiError && e.status === 409 && apiErrorMessage(e) === 'kaipoke busy') {
@@ -475,12 +513,13 @@ export function useInbound({
   };
 
   const hasEventChanges = (eventsPlan?.changes.length ?? 0) > 0;
-  const fetching = smartPreview.isPending || eventsPreview.isPending;
+  const fetching = smartPreview.isPending || eventsPreview.isPending || readingCsv;
   const applying = applySmart.isPending || applyEvents.isPending;
   const canApply = smartPlan !== null || hasEventChanges;
 
   return {
     busy,
+    blocked,
     credentialsConfigured,
     weekOffset,
     weekStart,
@@ -492,6 +531,10 @@ export function useInbound({
     // smart 取り込み
     smartPreview,
     retrySmartPreview,
+    readManualCsv,
+    readingCsv,
+    /** 表示中の結果が保存した CSV のものなら、その中身 (月と件数・大きく減る警告) */
+    manualCsv,
     /** 画面へ戻って、実行中だった訪問の読み込みの待ち受けを再開している */
     resumed,
     /** 表示中の訪問の結果が「離れている間に完了したもの」なら、その読み込み時刻 (ISO) */

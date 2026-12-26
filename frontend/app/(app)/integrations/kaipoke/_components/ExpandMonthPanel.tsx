@@ -28,6 +28,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { useKaipokeBlocked } from '@/components/integrations/KaipokeHumanCheck';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { fmtWhen } from '@/lib/format/when';
 import { useExpandStatus, useStartExpand } from '@/lib/queries/integrations';
@@ -73,7 +74,8 @@ export function ExpandMonthPanel({
   const running = Boolean(data?.running);
   const mainRunning = data?.jobStatus === 'running' || data?.jobStatus === 'pending';
   const runningUserIds = new Set(data?.runningUserIds ?? []);
-  const blocked = !credentialsConfigured || busy || running || expand.isPending;
+  const humanCheck = useKaipokeBlocked();
+  const blocked = !credentialsConfigured || busy || running || expand.isPending || humanCheck;
 
   const start = async () => {
     const c = confirm;

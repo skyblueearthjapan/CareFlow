@@ -43,6 +43,7 @@ import {
   OfficePicker,
   useDailySyncBand,
 } from '@/components/daily-sync/DailySyncBar';
+import { KaipokeHumanCheckNotice } from '@/components/integrations/KaipokeHumanCheck';
 import { MonthSendCheck, SendCheckNotice } from '@/components/integrations/SendCheckNotice';
 import { ApiError } from '@/lib/api-client';
 import { fmtWhen } from '@/lib/format/when';
@@ -1029,7 +1030,9 @@ export function SyncBar({
   }[statusKind];
 
   const stripBtnCls = 'h-8 gap-1.5 px-3 text-[13px] font-bold';
-  const actionsDisabled = !canEdit || running || rec.rpaRunning;
+  /** カイポケを使えない (ほかの操作が動いている・確認画面で止まっている)。 */
+  const kaipokeUnavailable = rec.rpaRunning || Boolean(rec.humanCheck);
+  const actionsDisabled = !canEdit || running || kaipokeUnavailable;
   /** カイポケへ送るボタン用。月をまとめて送っている間 (予約中は除く) も押させない。 */
   const sendDisabled = actionsDisabled || monthSending;
   const monthSendingNote = (testId: string) =>
@@ -1048,7 +1051,7 @@ export function SyncBar({
     const next = openPanel === key ? null : key;
     setOpenPanel(next);
     // ⇩ は同期確認の結果を使う。まだなら開いた時に自動で始める。
-    if (next === 'in' && rec.phase === 'idle' && canEdit && !rec.rpaRunning && !running) {
+    if (next === 'in' && rec.phase === 'idle' && canEdit && !kaipokeUnavailable && !running) {
       void rec.runFetch();
     }
   };
@@ -1124,6 +1127,7 @@ export function SyncBar({
           size="sm"
           variant="outline"
           className="h-8 px-3 text-[13px]"
+          disabled={Boolean(rec.humanCheck)}
           data-testid={`sync-daily-open-${kind === 'plan_import' ? 'in' : 'out'}`}
           onClick={() => setDailyOpen(kind)}
         >
@@ -1168,7 +1172,7 @@ export function SyncBar({
           size="sm"
           variant={openPanel === 'in' ? 'default' : 'outline'}
           className={stripBtnCls}
-          disabled={running || rec.rpaRunning}
+          disabled={running || kaipokeUnavailable}
           aria-expanded={openPanel === 'in'}
           data-testid="sync-open-in"
           title="カイポケで変わった予定を、らく助へ取り込みます"
@@ -1181,7 +1185,7 @@ export function SyncBar({
           size="sm"
           variant={openPanel === 'out' ? 'default' : 'outline'}
           className={stripBtnCls}
-          disabled={running || rec.rpaRunning}
+          disabled={running || kaipokeUnavailable}
           aria-expanded={openPanel === 'out'}
           data-testid="sync-open-out"
           title={
@@ -1214,7 +1218,7 @@ export function SyncBar({
           size="sm"
           variant={openPanel === 'check' ? 'default' : 'outline'}
           className={stripBtnCls}
-          disabled={!canEdit || running || rec.rpaRunning}
+          disabled={!canEdit || running || kaipokeUnavailable}
           aria-expanded={openPanel === 'check'}
           data-testid="sync-open-check"
           title={
@@ -1263,6 +1267,15 @@ export function SyncBar({
         ) : null}
       </div>
 
+      {rec.humanCheck ? (
+        <div className="px-3 pb-2">
+          <KaipokeHumanCheckNotice
+            since={rec.humanCheck.since}
+            csvHref="/integrations/kaipoke#trouble-csv"
+          />
+        </div>
+      ) : null}
+
       {/* 取り込み済みの知らせは ⇩ の欄に出すので、帯の下には重ねて出さない。 */}
       {rec.error && !(rec.sheetApplied && openPanel === 'in') ? (
         <p className="px-3 pb-2 text-[12px] text-error" data-testid="sync-error">
@@ -1303,7 +1316,7 @@ export function SyncBar({
                 size="sm"
                 variant="outline"
                 className="h-7 px-2.5 text-[12px]"
-                disabled={!canEdit || running || rec.rpaRunning}
+                disabled={!canEdit || running || kaipokeUnavailable}
                 data-testid="sync-in-refetch"
                 onClick={() => void rec.runFetch()}
               >
@@ -1753,7 +1766,7 @@ export function SyncBar({
                 size="sm"
                 variant="outline"
                 className="ml-auto h-7 px-2 text-[12px]"
-                disabled={!canEdit || rec.rpaRunning}
+                disabled={!canEdit || kaipokeUnavailable}
                 data-testid="sync-check-rerun"
                 title="カイポケのこの週の予定をもう一度読んで見比べます（見るだけ・2〜3 分）"
                 onClick={() => void rec.runFetch()}

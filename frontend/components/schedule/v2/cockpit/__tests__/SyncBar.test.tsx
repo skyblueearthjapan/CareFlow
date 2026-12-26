@@ -43,6 +43,7 @@ const reconcileStub = {
   fetchedAt: null as Date | null,
   stale: false,
   rpaRunning: false,
+  humanCheck: null as { blocked: boolean; since: string | null } | null,
   busyKey: null as string | null,
   diffs: [] as unknown[],
   absorbOnlyCount: 0,
@@ -109,6 +110,11 @@ vi.mock('../useKaipokeReconcile', () => ({
     reconcileOnReady = opts?.onReady ?? null;
     return reconcileStub;
   },
+}));
+vi.mock('@/components/integrations/KaipokeHumanCheck', () => ({
+  KaipokeHumanCheckNotice: ({ csvHref }: { csvHref: string }) => (
+    <div data-testid="kaipoke-human-check" data-href={csvHref} />
+  ),
 }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
@@ -1935,5 +1941,22 @@ describe('SyncBar — 月をまたぐ週の ⇧ (段階 3 §16-3)', () => {
     );
     // 展開が済んでいる月には出さない。
     expect(screen.queryByTestId(`sync-out-cross-unexpanded-${M1}`)).toBeNull();
+  });
+});
+
+describe('SyncBar — カイポケの確認画面で止まっているとき', () => {
+  it('知らせと CSV の入口を出し、取り込む・送る・確かめるを押せなくする', async () => {
+    reconcileStub.humanCheck = { blocked: true, since: null };
+    unsentMutateAsync.mockResolvedValue(EMPTY_SUMMARY);
+    renderBar();
+    await waitFor(() => expect(unsentMutateAsync).toHaveBeenCalled());
+    expect(screen.getByTestId('kaipoke-human-check')).toHaveAttribute(
+      'data-href',
+      '/integrations/kaipoke#trouble-csv',
+    );
+    for (const id of ['sync-open-in', 'sync-open-out', 'sync-open-check']) {
+      expect(screen.getByTestId(id)).toBeDisabled();
+    }
+    expect(screen.getByTestId('sync-open-more')).toBeEnabled();
   });
 });

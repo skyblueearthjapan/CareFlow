@@ -21,6 +21,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { useKaipokeBlocked } from '@/components/integrations/KaipokeHumanCheck';
 import { SendCheckNotice } from '@/components/integrations/SendCheckNotice';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
 import { fmtWhen } from '@/lib/format/when';
@@ -226,7 +227,8 @@ export function MonthSendPanel({
   const unread = previewWeeks.filter((w) => w.unsent === null).length;
 
   const pending = start.isPending || retry.isPending;
-  const disabled = !credentialsConfigured || busy || Boolean(active) || pending;
+  const blocked = useKaipokeBlocked();
+  const disabled = !credentialsConfigured || busy || Boolean(active) || pending || blocked;
   const night = nextNight();
   // 同じ夜に、月の締め (月の実績) の予約も入っているか (どちらを先に送るかを知らせる)。
   const actualSameNight = (data?.actual_schedules ?? []).find(

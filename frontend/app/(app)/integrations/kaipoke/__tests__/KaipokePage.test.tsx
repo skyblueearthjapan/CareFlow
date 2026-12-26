@@ -400,3 +400,20 @@ describe('カイポケ連携の画面', () => {
     expect(screen.queryByTestId('month-prep')).toBeNull();
   });
 });
+
+describe('カイポケの確認画面で止まっているとき', () => {
+  it('新しい画面にも知らせを出し、CSV の入口を押すと「困ったとき」が開く', async () => {
+    window.history.replaceState(null, '', '/integrations/kaipoke?view=new');
+    state.live = {
+      reachable: true,
+      running: false,
+      latestJob: null,
+      humanCheck: { blocked: true, since: null },
+    };
+    render(<KaipokeIntegrationPage />);
+    expect(screen.getByTestId('kaipoke-human-check')).toBeInTheDocument();
+    expect(screen.queryByTestId('trouble-tools')).toBeNull();
+    fireEvent.click(screen.getByTestId('kaipoke-human-check-csv'));
+    expect(await screen.findByTestId('trouble-tools')).toBeInTheDocument();
+  });
+});

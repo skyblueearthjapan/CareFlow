@@ -118,6 +118,8 @@ export function useKaipokeReconcile({
 
   const live = useKaipokeLive();
   const rpaRunning = live.data?.running === true;
+  /** カイポケの確認画面で連携が止まっている (古い API では欄が無い = 止まっていない)。 */
+  const humanCheck = live.data?.humanCheck?.blocked ? live.data.humanCheck : null;
 
   const eventsPreviewMut = useEventsInboundPreview();
   const applyEventsMut = useApplyEventsInbound();
@@ -206,6 +208,7 @@ export function useKaipokeReconcile({
     if (!canEdit || phase !== 'idle') return;
     if (live.data === undefined) return; // running 判定がまだ
     if (live.data.running === true) return; // RPA 空き待ち
+    if (live.data.humanCheck?.blocked) return; // カイポケの確認が済むまで読まない
     autoStartedRef.current = true;
     void runFetch();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -461,6 +464,7 @@ export function useKaipokeReconcile({
     fetchedAt,
     stale,
     rpaRunning,
+    humanCheck,
     busyKey,
     /** true = 取込差分シートが適用済み (⇩ は無効・🔄 同期確認 のやり直しが必要)。 */
     sheetApplied,

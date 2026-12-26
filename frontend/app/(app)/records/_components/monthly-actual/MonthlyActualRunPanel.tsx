@@ -9,6 +9,7 @@
 
 import { useState } from 'react';
 
+import { useKaipokeBlocked } from '@/components/integrations/KaipokeHumanCheck';
 import { Button } from '@/components/ui/button';
 import type { MonthlyActualJobSummary } from '@/lib/schemas/monthly-actual';
 
@@ -91,7 +92,8 @@ export function MonthlyActualRunPanel(props: MonthlyActualRunPanelProps) {
     success: job?.success ?? 0,
     failed: job?.failed ?? 0,
   };
-  const canSend = isPastMonth && !busy && !running && !refreshing;
+  const blocked = useKaipokeBlocked();
+  const canSend = isPastMonth && !busy && !running && !refreshing && !blocked;
 
   const confirmText: Record<ConfirmKind, string> = {
     apply: `${label}の ${selectedCount} 件を、いまカイポケへ送ります。よろしいですか。`,
@@ -105,7 +107,11 @@ export function MonthlyActualRunPanel(props: MonthlyActualRunPanelProps) {
   };
 
   const refreshButton = (text: string) => (
-    <Button type="button" disabled={busy || refreshing || running} onClick={props.onRefresh}>
+    <Button
+      type="button"
+      disabled={busy || refreshing || running || blocked}
+      onClick={props.onRefresh}
+    >
       {refreshing ? '読み取っています…' : text}
     </Button>
   );

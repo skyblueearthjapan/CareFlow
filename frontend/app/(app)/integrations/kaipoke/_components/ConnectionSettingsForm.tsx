@@ -14,6 +14,7 @@
 import { useState } from 'react';
 import { toast } from 'sonner';
 
+import { useKaipokeBlocked } from '@/components/integrations/KaipokeHumanCheck';
 import { ApiError } from '@/lib/api-client';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -51,6 +52,7 @@ export function ConnectionSettingsForm() {
 
   const save = useSaveKaipokeCredentials();
   const test = useTestKaipokeCredentials();
+  const blocked = useKaipokeBlocked();
 
   const canSave = corpId.trim() !== '' && userId.trim() !== '' && password.trim() !== '';
 
@@ -207,7 +209,7 @@ export function ConnectionSettingsForm() {
             type="button"
             variant="outline"
             size="sm"
-            disabled={!configured || testState === 'running'}
+            disabled={!configured || testState === 'running' || blocked}
             onClick={() => void handleTest()}
           >
             {testState === 'running' ? (

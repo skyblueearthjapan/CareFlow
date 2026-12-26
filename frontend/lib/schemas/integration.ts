@@ -109,6 +109,13 @@ export const KaipokeStatusSchema = z.object({
 });
 export type KaipokeStatus = z.infer<typeof KaipokeStatusSchema>;
 
+/** カイポケの確認画面で連携が止まっているか。古い API では無い (= 止まっていない)。 */
+export const HumanCheckSchema = z.object({
+  blocked: z.boolean().default(false),
+  since: z.string().nullable().optional(),
+});
+export type HumanCheck = z.infer<typeof HumanCheckSchema>;
+
 export const LiveSnapshotSchema = z.object({
   reachable: z.boolean().default(true),
   running: z.boolean().default(false),
@@ -124,6 +131,7 @@ export const LiveSnapshotSchema = z.object({
   unknown: z.number().int().nullable().optional(),
   latestJob: KaipokeJobReadSchema.nullable().optional(),
   error: z.string().nullable().optional(),
+  humanCheck: HumanCheckSchema.nullable().optional(),
 });
 export type LiveSnapshot = z.infer<typeof LiveSnapshotSchema>;
 
@@ -782,6 +790,16 @@ export const RakusukeAdjustedReplacedSchema = z
   }));
 export type RakusukeAdjustedReplaced = z.infer<typeof RakusukeAdjustedReplacedSchema>;
 
+/** 職員が保存した CSV から作ったプレビューの出どころ (RPA で読んだときは無い)。 */
+export const ManualCsvSchema = z.object({
+  previewJobId: z.string().uuid(),
+  months: z.array(z.object({ month: z.string(), rows: z.number().int() })).default([]),
+  weekRows: z.number().int().default(0),
+  /** 前に見たカイポケ・今のらく助の予定から大きく減るところ。 */
+  warnings: z.array(z.object({ key: z.string(), message: z.string() })).default([]),
+});
+export type ManualCsv = z.infer<typeof ManualCsvSchema>;
+
 export const SmartInboundPreviewSchema = z
   .object({
     weekStart: z.string(),
@@ -795,6 +813,7 @@ export const SmartInboundPreviewSchema = z
     replace: ReplaceInboundResultSchema.nullable(),
     rakusuke_adjusted_replaced: z.array(RakusukeAdjustedReplacedSchema).optional(),
     rakusukeAdjustedReplaced: z.array(RakusukeAdjustedReplacedSchema).optional(),
+    manualCsv: ManualCsvSchema.nullable().optional(),
   })
   .transform(({ rakusuke_adjusted_replaced, rakusukeAdjustedReplaced, ...rest }) => ({
     ...rest,
@@ -821,6 +840,10 @@ export const SmartInboundApplyRequestSchema = z.object({
   weekStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   sheetId: z.string().uuid().nullable(),
   dryRun: z.boolean().optional(),
+  /** 保存した CSV から取り込むときだけ (プレビューの manualCsv.previewJobId)。 */
+  previewJobId: z.string().uuid().optional(),
+  /** 大きく減ると分かったうえで取り込む。 */
+  confirmShrink: z.boolean().optional(),
 });
 export type SmartInboundApplyRequest = z.infer<typeof SmartInboundApplyRequestSchema>;
 

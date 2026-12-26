@@ -372,3 +372,31 @@ describe('案内', () => {
     expect(screen.getByText('接続設定がまだです')).toBeInTheDocument();
   });
 });
+
+describe('カイポケの確認画面で止まっているとき', () => {
+  it('知らせを出し、読む・送る・展開を押せなくする。CSV の入口は押せる', () => {
+    state.live = {
+      reachable: true,
+      running: false,
+      latestJob: null,
+      humanCheck: { blocked: true, since: '2026-12-26T05:05:00Z' },
+    };
+    state.scheduleRows = [{}];
+    renderPage();
+    expect(screen.getByTestId('kaipoke-human-check')).toBeInTheDocument();
+    const send = within(screen.getByTestId('legacy-weekly-apply'));
+    expect(send.getByRole('button', { name: 'カイポケを読んで確かめる' })).toBeDisabled();
+    expect(send.getByRole('button', { name: /展開/ })).toBeDisabled();
+    expect(screen.getByTestId('plan-actual-start-button')).toBeDisabled();
+    const inbound = within(screen.getByTestId('legacy-inbound'));
+    expect(inbound.getByRole('button', { name: /^カイポケを読んで確かめる/ })).toBeDisabled();
+    expect(inbound.getByTestId('manual-csv-toggle')).toBeEnabled();
+    expect(inbound.getByTestId('manual-csv-section')).toHaveAttribute('id', 'trouble-csv');
+  });
+
+  it('欄の無い古い応答では、止まっていないとして扱う', () => {
+    renderPage();
+    expect(screen.queryByTestId('kaipoke-human-check')).toBeNull();
+    expect(screen.getByTestId('plan-actual-start-button')).toBeEnabled();
+  });
+});

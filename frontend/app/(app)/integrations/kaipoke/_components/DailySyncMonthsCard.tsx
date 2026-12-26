@@ -18,6 +18,7 @@ import * as React from 'react';
 import { useSession } from 'next-auth/react';
 import { toast } from 'sonner';
 
+import { useKaipokeBlocked } from '@/components/integrations/KaipokeHumanCheck';
 import { OfficePicker } from '@/components/daily-sync/DailySyncBar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -66,6 +67,7 @@ export function countsText(counts: Record<string, number> | null | undefined): s
 type Confirm = { kind: 'plan'; month: string } | { kind: 'actual' };
 
 export function DailySyncMonthsCard({ month }: { month?: string } = {}) {
+  const blocked = useKaipokeBlocked();
   const { data: session, status } = useSession();
   const isAdmin = status === 'authenticated' && isAdminRole(session?.user?.role);
   const offices = useDailySyncOffices(isAdmin);
@@ -166,7 +168,7 @@ export function DailySyncMonthsCard({ month }: { month?: string } = {}) {
         size="sm"
         variant={m.started ? 'outline' : 'default'}
         className="ml-auto"
-        disabled={running || startMonth.isPending}
+        disabled={running || startMonth.isPending || blocked}
         onClick={() => onStartMonth(m)}
       >
         {m.started ? 'もう一度始める…' : 'この月の同期を始める'}
@@ -192,7 +194,7 @@ export function DailySyncMonthsCard({ month }: { month?: string } = {}) {
         size="sm"
         variant={actual?.started ? 'outline' : 'default'}
         className="ml-auto"
-        disabled={startActual.isPending}
+        disabled={startActual.isPending || blocked}
         onClick={() => onStartActual()}
       >
         {actual?.started ? 'もう一度始める…' : '実績の同期を始める'}

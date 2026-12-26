@@ -15,6 +15,7 @@ import { useState } from 'react';
 import { Input } from '@/components/ui/input';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { apiErrorMessage } from '@/lib/api/errorMessage';
 import {
   Dialog,
@@ -34,6 +35,7 @@ import { SyncReportButton } from '@/components/integrations/SyncReportButton';
 import { EventVisitConflictNotice } from '@/components/schedule/v2/EventVisitConflictNotice';
 import { ActualGapPanel } from './ActualGapPanel';
 import { ImportFeasibilityPanel } from './ImportFeasibilityPanel';
+import { ManualCsvSection } from './ManualCsvSection';
 import { type InboundVm, fmtDayLabel, fmtRelativeWeek, fmtWeekLabel } from './useInbound';
 
 const EVENT_ACTION_META: Record<string, { label: string; cls: string }> = {
@@ -123,6 +125,9 @@ export function InboundControls({
 }) {
   const {
     busy,
+    blocked,
+    readingCsv,
+    manualCsv,
     credentialsConfigured,
     weekOffset,
     weekStart,
@@ -154,6 +159,9 @@ export function InboundControls({
   } = vm;
   // 確かめの窓で打ち込んだ件数。窓を開くたびに空へ戻す。
   const [typedCount, setTypedCount] = useState('');
+  // 保存した CSV で予定が大きく減るとき、カイポケの画面で確かめた印。窓を開くたびに外す。
+  const [shrinkChecked, setShrinkChecked] = useState(false);
+  const shrinkOk = !manualCsv?.warnings.length || shrinkChecked;
   const affected = inboundAffectedCount(smartPlan, eventsPlan);
   const countOk = !typeCount || affected === 0 || typedCount.trim() === String(affected);
   // ボタンと確かめの窓の言葉は、その週で実際にすることに合わせる
@@ -314,9 +322,9 @@ export function InboundControls({
           <Button
             size="sm"
             onClick={() => void runDiff()}
-            disabled={!credentialsConfigured || !eligible || fetching || busy}
+            disabled={!credentialsConfigured || !eligible || fetching || busy || blocked}
           >
-            {fetching
+            {fetching && !readingCsv
               ? eventsOnly
                 ? 'イベントを読んでいます…'
                 : smartPreview.isPending
@@ -326,14 +334,14 @@ export function InboundControls({
                 ? 'カイポケを読んで確かめる（イベントのみ）'
                 : 'カイポケを読んで確かめる（訪問＋イベント）'}
           </Button>
-          {fetching && (
+          {fetching && !readingCsv && (
             <p className="text-xs text-text-muted" role="status">
               {smartPreview.isPending
                 ? `${resumed ? '前回の読み込みを再開しました。' : ''}カイポケから予定を読み込んでいます（1〜2 分かかることがあります）。この画面を離れても読み込みは続きます。`
                 : 'カイポケからイベント（個別業務）を読んでいます。1 分ほどかかります。'}
             </p>
           )}
-          {smartPreview.isError && !smartPreview.isPending && (
+          {smartPreview.isError && !smartPreview.isPending && !manualCsv && (
             <Alert variant="destructive">
               <AlertTitle>訪問を読めませんでした</AlertTitle>
               <AlertDescription>
@@ -345,7 +353,9 @@ export function InboundControls({
                     size="sm"
                     variant="outline"
                     onClick={() => void retrySmartPreview()}
-                    disabled={!credentialsConfigured || !eligible || fetching || applying || busy}
+                    disabled={
+                      !credentialsConfigured || !eligible || fetching || applying || busy || blocked
+                    }
                   >
                     もう一度読み込む
                   </Button>
@@ -370,18 +380,38 @@ export function InboundControls({
               data-testid="smart-restored-note"
             >
               <span>{fmtClock(restoredAt)} に読み込んだ結果です</span>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void runDiff()}
-                disabled={!credentialsConfigured || !eligible || fetching || applying || busy}
-              >
-                もう一度読む
-              </Button>
+              {!manualCsv && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void runDiff()}
+                  disabled={
+                    !credentialsConfigured || !eligible || fetching || applying || busy || blocked
+                  }
+                >
+                  もう一度読む
+                </Button>
+              )}
             </div>
           )}
 
+          {/* 保存した CSV から (カイポケへはつながない・イベントは入っていない) */}
+          {!eventsOnly && <ManualCsvSection vm={vm} />}
+
           {/* 読んだ結果 */}
+          {manualCsv && (
+            <div className="space-y-2" data-testid="manual-csv-result">
+              <p className="text-xs text-text-secondary">
+                保存した CSV を読んだ結果です（
+                {manualCsv.months
+                  .map((m) => `${Number(m.month.slice(5, 7))}月分 ${m.rows} 件`)
+                  .join('・')}
+                、この週 {manualCsv.weekRows}{' '}
+                件）。月と件数が合っているかを確かめてください。イベントは含みません。
+              </p>
+              {manualCsv.warnings.length > 0 && <ShrinkWarning warnings={manualCsv.warnings} />}
+            </div>
+          )}
           {smartPlan && <SmartPlanPanel plan={smartPlan} />}
         </div>
 
@@ -397,6 +427,7 @@ export function InboundControls({
                 size="sm"
                 onClick={() => {
                   setTypedCount('');
+                  setShrinkChecked(false);
                   setConfirm(true);
                 }}
                 disabled={
@@ -405,6 +436,7 @@ export function InboundControls({
                   fetching ||
                   applying ||
                   busy ||
+                  (blocked && !manualCsv) ||
                   (!!applyError && !applyRetryable)
                 }
                 data-testid="smart-apply-button"
@@ -433,7 +465,9 @@ export function InboundControls({
                 <AlertDescription>
                   {applyError}
                   {!applyRetryable &&
-                    ' — ［カイポケを読んで確かめる］をもう一度押してから、取り込んでください'}
+                    (manualCsv
+                      ? ' — CSV をもう一度読み込んでから、取り込んでください'
+                      : ' — ［カイポケを読んで確かめる］をもう一度押してから、取り込んでください')}
                 </AlertDescription>
               </Alert>
             )}
@@ -542,6 +576,12 @@ export function InboundControls({
                   </span>
                 </>
               )}
+              {manualCsv && (
+                <span className="block">
+                  保存した CSV
+                  から取り込みます。イベントは含みません（らく助のイベントは変わりません）。
+                </span>
+              )}
               {hasEventChanges && eventsPlan && (
                 <span className="block">
                   イベント:{' '}
@@ -634,14 +674,27 @@ export function InboundControls({
               )}
             </div>
           )}
+          {manualCsv && manualCsv.warnings.length > 0 && (
+            <div className="space-y-2">
+              <ShrinkWarning warnings={manualCsv.warnings} />
+              <label className="flex items-center gap-2 text-sm font-medium text-text-primary">
+                <Checkbox
+                  checked={shrinkChecked}
+                  onCheckedChange={(v) => setShrinkChecked(v === true)}
+                  data-testid="manual-csv-shrink-check"
+                />
+                カイポケの画面で、本当に予定が減っていることを確かめました
+              </label>
+            </div>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setConfirm(false)}>
               やめる
             </Button>
             <Button
               variant="destructive"
-              disabled={applying || !countOk}
-              onClick={() => void runApply()}
+              disabled={applying || !countOk || !shrinkOk}
+              onClick={() => void runApply(shrinkChecked)}
             >
               取り込む
             </Button>
@@ -649,6 +702,26 @@ export function InboundControls({
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+/** 保存した CSV で予定が大きく減るときの強い警告 (絞り込んだ CSV の取り込みを止める)。 */
+function ShrinkWarning({ warnings }: { warnings: { key: string; message: string }[] }) {
+  return (
+    <Alert variant="destructive" data-testid="manual-csv-shrink">
+      <AlertTitle>予定が大きく減ります</AlertTitle>
+      <AlertDescription>
+        <p>
+          職員や担当で絞った CSV かもしれません。このまま取り込むと、CSV
+          に無い予定がらく助から消えます。
+        </p>
+        <ul className="ml-5 list-disc">
+          {warnings.map((w) => (
+            <li key={w.key}>{w.message}</li>
+          ))}
+        </ul>
+      </AlertDescription>
+    </Alert>
   );
 }
 

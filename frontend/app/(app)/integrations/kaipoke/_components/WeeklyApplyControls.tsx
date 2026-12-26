@@ -25,11 +25,13 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 
 import { WeekDiffView } from './WeekDiffView';
+import { useKaipokeBlocked } from '@/components/integrations/KaipokeHumanCheck';
 import { MonthSendCheck } from '@/components/integrations/SendCheckNotice';
 import { ReconcileReportButton } from '@/components/integrations/ReconcileReportButton';
 import { type WeeklyApplyVm, nextWeekMonday } from './useWeeklyApply';
 
 export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
+  const blocked = useKaipokeBlocked();
   const {
     busy,
     credentialsConfigured,
@@ -115,7 +117,11 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
               size="sm"
               onClick={runDiff}
               disabled={
-                !credentialsConfigured || diffLocal.isPending || scheduleRows.length === 0 || busy
+                !credentialsConfigured ||
+                diffLocal.isPending ||
+                scheduleRows.length === 0 ||
+                busy ||
+                blocked
               }
             >
               {diffLocal.isPending
@@ -260,7 +266,7 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
                         setConfirmMonth(g.month);
                         setConfirm('dry');
                       }}
-                      disabled={!credentialsConfigured || busy || done}
+                      disabled={!credentialsConfigured || busy || blocked || done}
                     >
                       試しに流す
                     </Button>
@@ -271,7 +277,7 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
                         setConfirmMonth(g.month);
                         setConfirm('real');
                       }}
-                      disabled={!credentialsConfigured || busy || done}
+                      disabled={!credentialsConfigured || busy || blocked || done}
                     >
                       ⇧ {monthNo(g.month)} 月分を送る
                     </Button>
@@ -296,7 +302,7 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
                 variant="outline"
                 size="sm"
                 onClick={() => setConfirm('dry')}
-                disabled={!credentialsConfigured || busy}
+                disabled={!credentialsConfigured || busy || blocked}
               >
                 試しに流す（書かない）
               </Button>
@@ -304,7 +310,7 @@ export function WeeklyApplyControls({ vm }: { vm: WeeklyApplyVm }) {
                 variant="destructive"
                 size="sm"
                 onClick={() => setConfirm('real')}
-                disabled={!credentialsConfigured || busy}
+                disabled={!credentialsConfigured || busy || blocked}
               >
                 ⇧ この週を送る
               </Button>

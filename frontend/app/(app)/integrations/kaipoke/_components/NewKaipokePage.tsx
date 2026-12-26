@@ -22,6 +22,10 @@ import { toast } from 'sonner';
 
 import { usePublishScreenContext, type ScreenContext } from '@/components/agent/screenContext';
 import { RakusukeTitle } from '@/components/brand/Rakusuke';
+import {
+  KaipokeBlockedProvider,
+  KaipokeHumanCheckNotice,
+} from '@/components/integrations/KaipokeHumanCheck';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -90,6 +94,7 @@ export function NewKaipokePage({ onUseOld }: { onUseOld: () => void }) {
   const running = Boolean(live?.running);
   // 月をまとめて送る間は、週と週の合間でカイポケが空いて見えても、ほかの書く操作を待たせる。
   const writeBusy = running || Boolean(sendRun);
+  const blocked = live?.humanCheck?.blocked === true;
   const reachable = live?.reachable ?? true;
   const latestJob = live?.latestJob ?? null;
   const onStop = () => {
@@ -163,128 +168,144 @@ export function NewKaipokePage({ onUseOld }: { onUseOld: () => void }) {
   };
 
   return (
-    <section className="space-y-6">
-      {/* 右上に「設定」→「接続設定」などを格納 (PO要望: 認証情報を表側に出さない)。 */}
-      <div className="flex items-start justify-between gap-4">
-        <Header />
-        <div className="flex shrink-0 items-center gap-2">
-          <Button variant="outline" size="sm" onClick={onUseOld} data-testid="kaipoke-view-old">
-            前の画面に戻す
-          </Button>
-          <IntegrationSettingsMenu needsAttention={credentialsMissing} />
+    <KaipokeBlockedProvider value={blocked}>
+      <section className="space-y-6">
+        {/* 右上に「設定」→「接続設定」などを格納 (PO要望: 認証情報を表側に出さない)。 */}
+        <div className="flex items-start justify-between gap-4">
+          <Header />
+          <div className="flex shrink-0 items-center gap-2">
+            <Button variant="outline" size="sm" onClick={onUseOld} data-testid="kaipoke-view-old">
+              前の画面に戻す
+            </Button>
+            <IntegrationSettingsMenu needsAttention={credentialsMissing} />
+          </div>
         </div>
-      </div>
 
-      {credentialsMissing && (
-        <Alert variant="warning">
-          <AlertTitle>接続設定がまだです</AlertTitle>
-          <AlertDescription>
-            右上の［設定］→［接続設定］から、カイポケのログイン情報を登録してください。
-          </AlertDescription>
-        </Alert>
-      )}
+        {credentialsMissing && (
+          <Alert variant="warning">
+            <AlertTitle>接続設定がまだです</AlertTitle>
+            <AlertDescription>
+              右上の［設定］→［接続設定］から、カイポケのログイン情報を登録してください。
+            </AlertDescription>
+          </Alert>
+        )}
 
-      {!reachable && (
-        <Alert variant="warning" data-testid="kaipoke-unreachable">
-          <AlertTitle>カイポケとつなぐ仕組みに届きません</AlertTitle>
-          <AlertDescription>
-            少し待ってから、もう一度ページを開いてください。何度開いても続くときは、カイポケとつなぐ仕組みが止まっています。らく助の保守の担当へ、この画面が出ていることを伝えてください。
-          </AlertDescription>
-        </Alert>
-      )}
+        {blocked && (
+          <KaipokeHumanCheckNotice
+            since={live?.humanCheck?.since}
+            csvHref="#trouble-csv"
+            onOpenCsv={() => {
+              setTroubleOpen(true);
+              // 畳んだ欄を開いた後で移る (描き終わってから)。
+              window.setTimeout(() => {
+                document.getElementById('trouble-csv')?.scrollIntoView({ block: 'start' });
+              }, 0);
+            }}
+          />
+        )}
 
-      {sendRun ? (
-        <MonthSendBanner
-          run={sendRun}
-          stopPending={stopMonthSend.isPending}
-          onStop={() =>
-            stopMonthSend.mutate(sendRun.id, {
-              onError: (e) => toast.error(apiErrorMessage(e, '止められませんでした')),
-            })
-          }
-          onGoTo={() => {
-            setPrepMonth(sendRun.month);
-            goTo('prep-send');
-          }}
-        />
-      ) : (
-        running &&
-        live && (
-          <RunningBanner
+        {!reachable && (
+          <Alert variant="warning" data-testid="kaipoke-unreachable">
+            <AlertTitle>カイポケとつなぐ仕組みに届きません</AlertTitle>
+            <AlertDescription>
+              少し待ってから、もう一度ページを開いてください。何度開いても続くときは、カイポケとつなぐ仕組みが止まっています。らく助の保守の担当へ、この画面が出ていることを伝えてください。
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {sendRun ? (
+          <MonthSendBanner
+            run={sendRun}
+            stopPending={stopMonthSend.isPending}
+            onStop={() =>
+              stopMonthSend.mutate(sendRun.id, {
+                onError: (e) => toast.error(apiErrorMessage(e, '止められませんでした')),
+              })
+            }
+            onGoTo={() => {
+              setPrepMonth(sendRun.month);
+              goTo('prep-send');
+            }}
+          />
+        ) : (
+          running &&
+          live && (
+            <RunningBanner
+              live={live}
+              target={target}
+              stopPending={stop.isPending}
+              onStop={onStop}
+              onGoTo={goTo}
+            />
+          )
+        )}
+
+        <div onPointerDownCapture={onPrepArea} onFocusCapture={onPrepArea}>
+          <MonthPrepSection
+            month={prepMonth}
+            onMonthChange={setPrepMonth}
+            onSendOpenChange={setPrepSendOpen}
+            onSendWeekChange={setSendWeek}
+            running={running}
+            credentialsConfigured={credentialsConfigured}
             live={live}
-            target={target}
             stopPending={stop.isPending}
             onStop={onStop}
-            onGoTo={goTo}
           />
-        )
-      )}
-
-      <div onPointerDownCapture={onPrepArea} onFocusCapture={onPrepArea}>
-        <MonthPrepSection
-          month={prepMonth}
-          onMonthChange={setPrepMonth}
-          onSendOpenChange={setPrepSendOpen}
-          onSendWeekChange={setSendWeek}
-          running={running}
-          credentialsConfigured={credentialsConfigured}
-          live={live}
-          stopPending={stop.isPending}
-          onStop={onStop}
-        />
-      </div>
-
-      <MonthStatusCard />
-
-      <Card
-        id="month-close"
-        className="scroll-mt-4 space-y-3 p-5"
-        data-testid="month-close"
-        onPointerDownCapture={onCloseArea}
-        onFocusCapture={onCloseArea}
-      >
-        <div className="flex flex-wrap items-baseline gap-3">
-          <h2 className="font-serif text-lg font-bold text-text-primary">
-            月の締め：実績を合わせる
-          </h2>
-          <span className="text-sm text-text-muted">月のはじめに、終わった月を 1 回</span>
         </div>
-        <p className="text-sm text-text-secondary">
-          終わった月の実績の時刻を、らく助の QR の実績に合わせてカイポケへ送ります。
-          {dailySyncOn && '毎日の実績の送信は、記録の画面の「実績を送る」で行います。'}
-        </p>
-        <MonthlyActualTab />
-      </Card>
 
-      <FoldSection
-        id="trouble"
-        title="困ったとき"
-        summary="入れ替えて取り込む・この時点に戻す・1 名だけもう一度展開する・予定と実績を見比べる"
-        open={troubleOpen}
-        onOpenChange={setTroubleOpen}
-      >
-        <TroubleTools
-          running={writeBusy}
-          credentialsConfigured={credentialsConfigured}
-          live={live}
-          stopPending={stop.isPending}
-          onStop={onStop}
-        />
-      </FoldSection>
+        <MonthStatusCard />
 
-      <FoldSection
-        id="system"
-        title="仕組みのようす"
-        summary="最近やったことの記録と結果（A4）"
-        open={systemOpen}
-        onOpenChange={setSystemOpen}
-      >
-        <p className="mb-3 text-sm text-text-muted">
-          動いている間の進み具合と［止める］は、その操作の札と、ページの一番上の 1 行に出ます。
-        </p>
-        <KaipokeJobsList />
-      </FoldSection>
-    </section>
+        <Card
+          id="month-close"
+          className="scroll-mt-4 space-y-3 p-5"
+          data-testid="month-close"
+          onPointerDownCapture={onCloseArea}
+          onFocusCapture={onCloseArea}
+        >
+          <div className="flex flex-wrap items-baseline gap-3">
+            <h2 className="font-serif text-lg font-bold text-text-primary">
+              月の締め：実績を合わせる
+            </h2>
+            <span className="text-sm text-text-muted">月のはじめに、終わった月を 1 回</span>
+          </div>
+          <p className="text-sm text-text-secondary">
+            終わった月の実績の時刻を、らく助の QR の実績に合わせてカイポケへ送ります。
+            {dailySyncOn && '毎日の実績の送信は、記録の画面の「実績を送る」で行います。'}
+          </p>
+          <MonthlyActualTab />
+        </Card>
+
+        <FoldSection
+          id="trouble"
+          title="困ったとき"
+          summary="入れ替えて取り込む・この時点に戻す・1 名だけもう一度展開する・予定と実績を見比べる"
+          open={troubleOpen}
+          onOpenChange={setTroubleOpen}
+        >
+          <TroubleTools
+            running={writeBusy}
+            credentialsConfigured={credentialsConfigured}
+            live={live}
+            stopPending={stop.isPending}
+            onStop={onStop}
+          />
+        </FoldSection>
+
+        <FoldSection
+          id="system"
+          title="仕組みのようす"
+          summary="最近やったことの記録と結果（A4）"
+          open={systemOpen}
+          onOpenChange={setSystemOpen}
+        >
+          <p className="mb-3 text-sm text-text-muted">
+            動いている間の進み具合と［止める］は、その操作の札と、ページの一番上の 1 行に出ます。
+          </p>
+          <KaipokeJobsList />
+        </FoldSection>
+      </section>
+    </KaipokeBlockedProvider>
   );
 }
 
