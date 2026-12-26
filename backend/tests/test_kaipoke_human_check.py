@@ -165,6 +165,11 @@ async def test_old_rpa_is_not_blocked_and_clear_explains(client, db, rpa) -> Non
     ("reply", "code", "text"),
     [
         (httpx.Response(409, json={"error": "別のタスクが実行中です"}), 409, "まだ動いている"),
+        (
+            httpx.Response(409, json={"error": "x", "human_check": {"blocked": True}}),
+            409,
+            "確認を通してつなぐ",
+        ),
         (httpx.Response(500, json={"error": "消せません"}), 502, "開発の担当"),
         (httpx.ConnectError("x"), 502, "つながらず"),
         (httpx.ReadTimeout("x"), 502, "解けたか分かりません"),

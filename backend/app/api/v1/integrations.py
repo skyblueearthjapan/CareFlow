@@ -34,6 +34,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.api.v1 import kaipoke_assist
 from app.core.config import get_settings
 from app.core.deps import DbDep, require_role
 from app.models.correction_sheet import CorrectionSheet, CorrectionSheetItem
@@ -77,6 +78,7 @@ from app.schemas.integrations import (
     ExpandStatusRead,
     GeneratedCsvRead,
     GeocodingCacheRead,
+    HumanAssistRead,
     HumanCheckRead,
     InactiveGroup,
     InboundApplyRequest,
@@ -116,6 +118,7 @@ from app.schemas.integrations import (
     ReplaceInboundSkipRead,
     ReplaceInboundTraineeSoloRead,
     ReverseSheetResult,
+    SessionHoldRead,
     SmartInboundApplyRequest,
     SmartInboundApplyResult,
     SmartInboundPreviewRead,
@@ -140,6 +143,7 @@ from app.services.kaipoke.expand_month import (
     merge_followups,
     trim_expand_result,
 )
+from app.services.kaipoke.human_assist import notify_hold_lost, parse_assist, parse_hold
 from app.services.kaipoke.human_check import ensure_not_blocked, parse_human_check
 from app.services.kaipoke_client import (
     HUMAN_CHECK_CODE,
@@ -839,6 +843,8 @@ async def get_live_snapshot(
     command = task.get("command")
     running = bool(task.get("running"))
     human_check = parse_human_check(raw)
+    assist = parse_assist(raw)
+    hold = parse_hold(raw)
 
     phase = processed = total = current_name = None
     success = failed = skipped = unknown = None
@@ -897,6 +903,8 @@ async def get_live_snapshot(
         monitor_url=settings.kaipoke_novnc_url,
         latest_job=_latest_job_read(latest),
         human_check=HumanCheckRead(blocked=human_check.blocked, since=human_check.since),
+        human_assist=HumanAssistRead(enabled=assist.enabled, active=assist.active),
+        session_hold=SessionHoldRead(held=hold.held, since=hold.since),
         error=None,
     )
 
@@ -915,7 +923,14 @@ async def clear_human_check(
         await kaipoke.clear_human_check()
     except KaipokeApiError as exc:
         code = status.HTTP_502_BAD_GATEWAY
-        if exc.status_code == 409:
+        if exc.status_code == 409 and isinstance(exc.body, dict) and "human_check" in exc.body:
+            # 保っているログインが無い間は、解いてもつながらない (確認を通してつなぐと解ける)。
+            code = status.HTTP_409_CONFLICT
+            detail = (
+                "カイポケにつながっていないため、停止だけを解くことはできません。"
+                "［確認を通してつなぐ］からつないでください"
+            )
+        elif exc.status_code == 409:
             code = status.HTTP_409_CONFLICT
             detail = (
                 "カイポケ連携の処理がまだ動いているため、停止を解けませんでした。"
@@ -940,6 +955,10 @@ async def clear_human_check(
             )
         raise HTTPException(status_code=code, detail=detail) from exc
     return HumanCheckRead()
+
+
+# 確認を通してつなぐ (案 B・管理者だけ・画面からだけ)。
+router.include_router(kaipoke_assist.router, prefix="/human-check/assist")
 
 
 @router.get(
@@ -973,6 +992,9 @@ async def reconcile_jobs(
         raw = await kaipoke.status()
     except KaipokeApiError as exc:
         return {"reachable": False, "settled": False, "error": str(exc)}
+
+    # 保っていたログインが切れて止まっていたら、管理者のベルへ 1 回だけ。
+    await notify_hold_lost(db, raw)
 
     task = raw.get("current_task") or {}
     running = bool(task.get("running"))

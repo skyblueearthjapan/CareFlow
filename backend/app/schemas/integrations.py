@@ -119,6 +119,24 @@ class HumanCheckRead(BaseModel):
     since: datetime | None = None
 
 
+class HumanAssistRead(BaseModel):
+    """管理者が確認を通してつなげるか (欄の無い古い RPA は enabled=False)。"""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    enabled: bool = False
+    active: bool = False
+
+
+class SessionHoldRead(BaseModel):
+    """確認を通したログインを保っているか (欄の無い古い RPA は held=False)。"""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    held: bool = False
+    since: datetime | None = None
+
+
 class LiveSnapshotRead(BaseModel):
     """Merged live view of the single-slot kaipoke worker for the monitor UI.
 
@@ -148,6 +166,8 @@ class LiveSnapshotRead(BaseModel):
     monitor_url: str | None = Field(default=None, alias="monitorUrl")
     latest_job: KaipokeJobRead | None = Field(default=None, alias="latestJob")
     human_check: HumanCheckRead = Field(default_factory=HumanCheckRead, alias="humanCheck")
+    human_assist: HumanAssistRead = Field(default_factory=HumanAssistRead, alias="humanAssist")
+    session_hold: SessionHoldRead = Field(default_factory=SessionHoldRead, alias="sessionHold")
     error: str | None = None
 
 

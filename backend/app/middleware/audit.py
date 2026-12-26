@@ -74,7 +74,9 @@ _MULTIPART_BODY_MARKER: dict[str, Any] = {"_multipart": True}
 # Paths whose request bodies are never stored (any content-type): the SMS
 # notices handle message bodies and phone numbers (docs/plans/sms-notify-design-2026-11-16.md §6
 # — 監査ログには本文と番号を書かない). The row keeps actor / path / status only.
-_BODY_OMIT_PREFIXES = ("/api/v1/sms",)
+# The カイポケ assist relay is listed so that no operation on the 確認画面 is ever stored.
+_KAIPOKE_ASSIST_PREFIX = "/api/v1/integrations/human-check/assist/"
+_BODY_OMIT_PREFIXES = ("/api/v1/sms", _KAIPOKE_ASSIST_PREFIX)
 
 # Body placeholder persisted for the routes above.
 _OMITTED_BODY_MARKER: dict[str, Any] = {"_omitted": True}
@@ -230,6 +232,11 @@ def _skips_body_buffering(
     return None
 
 
+def _is_unaudited(path: str) -> bool:
+    """確認画面への 1 回ごとの操作 (押す・文字)。始めた／やめた／通ったかは API が自分で残す。"""
+    return path.startswith(_KAIPOKE_ASSIST_PREFIX) and path.endswith("/input")
+
+
 def _decode_actor(authorization: str | None) -> tuple[UUID | None, str | None]:
     """Best-effort decode of the bearer JWT → (user_id, role)."""
     if not authorization or not authorization.lower().startswith("bearer "):
@@ -325,7 +332,9 @@ class AuditLogMiddleware(BaseHTTPMiddleware):
 
         # Cheap reject: anything outside the audited surface bypasses the
         # body-buffering cost entirely.
-        should_audit = method in self._methods and path.startswith(self._prefix)
+        should_audit = (
+            method in self._methods and path.startswith(self._prefix) and not _is_unaudited(path)
+        )
         if not should_audit:
             return await call_next(request)
 

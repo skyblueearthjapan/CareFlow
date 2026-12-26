@@ -43,6 +43,10 @@ class KaipokeBusyError(KaipokeApiError):
         super().__init__(409, body, message="kaipoke-api is busy (409)")
 
 
+#: 確認を通してつなぐ操作の待ち (秒)。RPA は 1 回の写し・操作を 30 秒まで待つので、少し長くする
+#: (先に切ると、渡った操作を「渡せませんでした」と出して 2 回押させてしまう)。
+_ASSIST_TIMEOUT = 35.0
+
 #: RPA が「人の確認」の画面で止まっているときの ``error_code``。
 HUMAN_CHECK_CODE = "human_check"
 #: 画面とジョブの失敗理由に出す文 (RPA が理由を返さなかったとき)。
@@ -250,6 +254,44 @@ class KaipokeClient:
         """確認画面の停止を解く (ログインはしない)。古い RPA は 404 (``KaipokeApiError``)。"""
         return await self._request("POST", "/api/human-check/clear")
 
+    # 確認を通してつなぐ (案 B)。どれもやり直さない (同じ操作が 2 回届かないように)。
+
+    async def assist_start(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """始める。payload はほかの口と同じ ``credentials`` (任意) だけ。"""
+        return await self._assist("POST", "/start", payload)
+
+    async def assist_status(self, assist_id: str) -> dict[str, Any]:
+        return await self._assist("GET", f"/{assist_id}")
+
+    async def assist_input(self, assist_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        return await self._assist("POST", f"/{assist_id}/input", payload)
+
+    async def assist_cancel(self, assist_id: str) -> dict[str, Any]:
+        return await self._assist("POST", f"/{assist_id}/cancel")
+
+    async def assist_frame(self, assist_id: str) -> tuple[bytes, int | None]:
+        """確認画面の写し (JPEG) と、その番号。画像でない応答は ``KaipokeApiError``。"""
+        resp = await self._send(
+            "GET", f"/api/human-check/assist/{assist_id}/frame", timeout=_ASSIST_TIMEOUT
+        )
+        if resp.status_code >= 400:
+            raise KaipokeApiError(resp.status_code, {"error": None})
+        if not resp.headers.get("content-type", "").startswith("image/jpeg"):
+            raise KaipokeApiError(502, {"error": None}, message="assist frame is not a jpeg")
+        seq = resp.headers.get("x-frame-seq", "")
+        return resp.content, int(seq) if seq.isascii() and seq.isdigit() else None
+
+    async def _assist(
+        self, method: str, path: str, json: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        return await self._request(
+            method,
+            f"/api/human-check/assist{path}",
+            json=json,
+            retry=False,
+            timeout=_ASSIST_TIMEOUT,
+        )
+
     # --- Internals --------------------------------------------------------
 
     def _headers(self) -> dict[str, str]:
@@ -258,21 +300,21 @@ class KaipokeClient:
             h["Authorization"] = f"Bearer {self._token}"
         return h
 
-    async def _request(
+    async def _send(
         self,
         method: str,
         path: str,
         *,
         json: Mapping[str, Any] | None = None,
-        retry: bool = True,
         timeout: float | None = None,
-    ) -> dict[str, Any]:
+    ) -> httpx.Response:
+        """1 回だけ送る。つながらない・返事がないときは ``KaipokeApiError`` (502 / 504)。"""
         url = f"{self._base_url}{path}"
         kwargs: dict[str, Any] = {"json": json, "headers": self._headers()}
         if timeout is not None:
             kwargs["timeout"] = timeout
         try:
-            resp = await self._client.request(method, url, **kwargs)
+            return await self._client.request(method, url, **kwargs)
         except (httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
             # つなぐ段階の時間切れも、要求は RPA に届いていない (読み取りの時間切れとは分ける)。
             raise KaipokeApiError(
@@ -288,6 +330,16 @@ class KaipokeClient:
         except httpx.RequestError as exc:
             raise KaipokeApiError(502, {"error": "network"}, message=str(exc)) from exc
 
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: Mapping[str, Any] | None = None,
+        retry: bool = True,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        resp = await self._send(method, path, json=json, timeout=timeout)
         body: Any
         try:
             body = resp.json() if resp.content else {}
