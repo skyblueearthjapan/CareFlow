@@ -33,9 +33,15 @@ from rk.transport import RELAY_TOKEN_HEADER, UPSTREAM_HEADER, normalize_path
 from relay.approvals import Refused
 from relay.service import RelayService
 
-#: カイポケにログインして画面を操作する読み取り（AGENTS.md §4-2 の最下行）。段 3 では関所で止める。
+#: カイポケにログインして画面を操作する読み取り（AGENTS.md §4-2 の最下行）。rk get / post からは、いつも止める。
+#: 送る前の違いと取り込みの下見だけは、画面の了承を取った案（rk.ops.kaipoke_read）で中継が動かす。
 ROBOT_PATH_RE = re.compile(r"(^|/)(diff-local|diff|export|smart-inbound-preview|smart-inbound-start|smart-inbound|"
                            r"plan-actual-compare|expand)(/|$|\?)")
+READ_WITH_APPROVAL_RE = re.compile(r"/(diff-local|smart-inbound-preview)(/|$)")
+READ_REFUSAL = ("カイポケを読むには、画面の了承が要ります。python -m rk.ops.kaipoke_read で読む案を作り、rk plan submit で"
+                "出してください（了承が届くまで読みません）")
+ROBOT_REFUSAL = ("この操作は、会話からはできません（月の展開・カイポケからの書き出し・予定と実績の比較など）。"
+                 "カイポケ連携の画面で、管理者に操作してもらってください")
 WRITE_REFUSAL = "反映は画面の承認を通してください（rk plan submit → 画面で承認 → rk apply --approved ap_…）"
 
 
@@ -91,7 +97,8 @@ def create_checkpoint_app(svc: RelayService) -> FastAPI:
         method = request.method.upper()
         if ROBOT_PATH_RE.search(p):
             svc.record_tool_call(session, "refused", f"{method} {p}", 403, 0)
-            return _refuse("カイポケのロボットを動かす読み取りは、この画面からはできません（了承が要ります）")
+            return _refuse(READ_REFUSAL if READ_WITH_APPROVAL_RE.search(p) else
+                           WRITE_REFUSAL if "/smart-inbound" in p else ROBOT_REFUSAL)
         if method == "GET":
             return _proxy(session, "GET", p, dict(request.query_params), None)
         if method == "POST" and (is_readonly_post(p) or is_dry_run_post(p, body)):

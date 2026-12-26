@@ -33,7 +33,7 @@ from relay.bus import EventBus
 from relay.config import RelayConfig
 from relay.engines import PROVIDERS as ENGINE_PROVIDERS, EngineAdmin, seat_key
 from relay.execs import BackupTaker, SqlExecutor, rk_config
-from relay.kaipoke_wait import KaipokeWaits
+from relay.kaipoke_wait import KaipokeWaits, plan_purpose
 from relay.normalize import ClaudeNormalizer
 from relay.runner import (AgentSession, ClaudeSession, RunnerSession, claude_argv, claude_env,
                           write_session_files)
@@ -781,9 +781,18 @@ class RelayService:
         self.bus.emit(session["id"], {"type": "approval.result", "version": p["version"], "kind": "apply",
                                       "decision": "approve", "user_id": user.id, "device": device,
                                       "expires_at": ap["expires_at"].isoformat()})
-        self.bus.emit(session["id"], ev.status("applying", "反映しています"))
         who = user.username or "管理者"
         code = ap["id"]
+        if plan_purpose(p["plan_json"]) == "read":
+            self.bus.emit(session["id"], ev.status("working", "カイポケを読んでいます（1〜2 分）"))
+            await self._send_cli(session, (
+                f"【らく助の画面から】{who}さんが、カイポケを読むことを了承しました（案 {p['version']}・{p['title']}）。"
+                f"承認番号 {code} で読んでください。\n"
+                f"rk apply <案 {p['version']} として rk plan submit した plan.json> --approved {code} で読み、"
+                "結果の要点（件数・らく助で調整した訪問で置き換わるもの・気になる行）を見せてください。"
+                "この了承では読むだけです。送信・取り込みは、別の案で了承を取ってください。"))
+            return {"approval_id": code, "expires_at": ap["expires_at"].isoformat(), "version": p["version"]}
+        self.bus.emit(session["id"], ev.status("applying", "反映しています"))
         await self._send_cli(session, (
             f"【らく助の画面から】{who}さんが案 {p['version']}（{p['title']}）で反映すると決めました。"
             f"承認番号 {code} で反映してください。\n"
@@ -800,7 +809,7 @@ class RelayService:
         self.bus.emit(session["id"], {"type": "approval.result", "version": p["version"], "kind": "apply",
                                       "decision": "reject", "user_id": user.id, "device": device})
         await self._send_cli(session, f"【らく助の画面から】{user.username or '管理者'}さんは案 {p['version']} を"
-                                      "やめると決めました。反映しないでください。")
+                                      "やめると決めました。反映しないでください（読む案なら、読まないでください）。")
 
     async def approve_undo(self, session: dict, user: User, run_id: str, device: str = "pc") -> dict:
         run = self.store.get_run(run_id)
@@ -849,6 +858,7 @@ class RelayService:
             raise Refused("案に誤りがあります:\n  " + "\n  ".join(other), 422)
         blockers = [str(b) for b in plan.get("blockers") or [] if str(b).strip()] if ready_errs else []
         ready = not ready_errs
+        self.kaipoke.before_submit(session, plan)  # 読む案の形と、連携の停止（止まっていれば了承を求めずカードを出す）
         row = self.store.add_plan(
             session["id"], kind=str(plan["kind"]), title=str(plan["title"]), plan_json=plan,
             plan_sha256=plan_sha256(plan), check_result={"errors": errs, "ready": ready, "blockers": blockers},
@@ -858,7 +868,8 @@ class RelayService:
             # 承認カード（画面のボタン）。承認番号はまだ無い（人が押した時に公開口で作る・設計 §3-1）
             self.bus.emit(session["id"], {"type": "approval.request", "kind": "apply", "version": row["version"],
                                           "plan_id": row["id"]})
-            self.bus.emit(session["id"], ev.status("waiting_approval"))
+            read = plan_purpose(plan) == "read"
+            self.bus.emit(session["id"], ev.status("waiting_approval", "カイポケを読んでよいか、決めてください" if read else None))
         return {"plan_id": row["id"], "version": row["version"], "ready": ready, "blockers": blockers}
 
     def _plan_event(self, session: dict, row: dict) -> dict:
@@ -868,7 +879,9 @@ class RelayService:
         urls = {"a4": base + "?size=a4"}
         if plan.get("timelines") or plan.get("timeline"):  # A3 の時間割（HTML は保存せず、開くたびに案の JSON から作る）
             urls["a3"] = base + "?size=a3"
+        purpose = plan_purpose(plan)
         return {"type": "plan", "plan_id": row["id"], "version": row["version"], "title": row["title"],
+                **({"purpose": purpose} if purpose else {}),
                 "summary": [str(x) for x in (plan.get("summary") or [])][:5],
                 "counts": {"ops": len(plan.get("ops") or []), "not_undoable": len(nu)},
                 "undoable": not nu, "ready": row["check_result"].get("ready", False),
@@ -922,6 +935,8 @@ class RelayService:
         if not isinstance(plan, dict):
             raise Refused("案は JSON のオブジェクトです", 400)
         sha = plan_sha256(plan)
+        if plan_purpose(plan) == "read":  # 読む了承は、書く道（apply_plan）に入れない
+            return self.kaipoke.run_read(session, plan, code, sha)
         # カイポケへ行く案は、承認番号を使う前に連携の停止を見る。人が確認を通した後の続きなら、
         # カイポケを読み直して了承された中身と比べる（違えばここで断る）。承認の検査は下でもう一度する
         self.kaipoke.before_apply(session, plan, code, sha)

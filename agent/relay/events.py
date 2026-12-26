@@ -138,6 +138,7 @@ class Plan(TypedDict):
     blockers: list[str]
     html_urls: dict[str, str]
     status: str
+    purpose: NotRequired[Literal["read", "send", "import"]]  # カイポケへ行く案の種類（了承のカードの文を分ける）
 
 
 class ApprovalRequest(TypedDict):

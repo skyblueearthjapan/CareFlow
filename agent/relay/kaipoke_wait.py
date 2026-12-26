@@ -7,6 +7,8 @@ CLI（Claude・Codex とも同じ ``_send_cli``）へ「続きを」と伝える
 - つながったかは backend の状態だけで決める。画面からの知らせは「見に行くきっかけ」。
 - 確認画面の写し・操作・始める口には触れない（読むのは live だけ）。待ちの記録にも残さない。
 - 待っていることは agent.settings に残す（中継を起こし直しても続く・migration なし）。
+- 読む了承（rk.ops.kaipoke_read の案）は ``run_read`` だけが使う。書く道には入らず、了承された 1 回の読み取りだけを通す。
+- 読み直しに新しい了承が要らないのは、有効な承認があるときと、止まった後の同じ依頼・同じ案の 1 回だけ（``_same_request``）。
 - 承認の守りは変えない: 番号は 1 回きり・期限も同じ。止まったのが番号を使う前なら、読み直した中身が了承と
   同じときだけその番号で続ける。使った後（途中まで送れた等）は、残りをいつも新しい案と新しい了承で。
 """
@@ -18,12 +20,13 @@ import json
 import secrets
 import threading
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from rk import RkError
 from rk.kaipoke_state import WORKS, HumanCheckNeeded, kaipoke_ops, needed, read_state, recheck_plan
 from rk.opsbase import Api, ApiError
 from rk.ops.kaipoke import is_stopped_by_check, job_status
+from rk.ops.kaipoke_read import read_op, run_read
 
 from relay import approvals
 from relay import events as ev
@@ -42,6 +45,14 @@ HEAD = "【らく助の画面から】"
 PAUSED_JA = "管理者が「やめる」と伝えていたら、始めずにそう答えてください。"
 
 
+def plan_purpose(plan: dict) -> str | None:
+    """カイポケへ行く案の種類: read（読むだけ）・send・import。ほかの案は None。"""
+    names = {op.get("op") for op in plan.get("ops") or [] if isinstance(op, dict)}
+    if "kaipoke-read" in names or plan.get("kind") == "kaipoke-read":
+        return "read"
+    return "send" if "kaipoke-send" in names else "import" if "kaipoke-import" in names else None
+
+
 class KaipokeWaits:
     def __init__(self, svc: "RelayService"):
         self.svc = svc
@@ -49,7 +60,8 @@ class KaipokeWaits:
 
     # ---------- 記録（会話ごとに 1 つ） ----------
     # card_id・state（open=待っている / connected / expired）・request_seq（カードを出した依頼）・opened_at・
-    # approval＋sha（まだ使っていない承認）・plan_id（了承された案）・job_id（途中で止まった送信）・done（読み直した送信）
+    # approval＋sha（まだ使っていない書く承認）・plan_id（了承された案）・job_id（途中で止まった送信）・done（読み直した送信）・
+    # read（止まった読む了承。もう 1 回だけ新しい了承なしで読める番号）・read_done（その 1 回を使った番号）
     def _get(self, session_id: str) -> dict:
         v = self.svc.store.get_setting(PREFIX + session_id)
         return dict(v) if isinstance(v, dict) else {}
@@ -78,7 +90,7 @@ class KaipokeWaits:
 
     # ---------- 止まった ----------
     def open(self, session: dict, info: dict, *, plan_id: str | None = None, job_id: str | None = None,
-             approval: str | None = None, sha: str | None = None) -> dict:
+             approval: str | None = None, sha: str | None = None, read: str | None = None) -> dict:
         """カードを出して待つ。同じ依頼では 2 枚目を出さない（つながった後にまた止まったら、同じカードを開き直す）。"""
         sid = session["id"]
         with self._lock:
@@ -91,12 +103,11 @@ class KaipokeWaits:
             rec = {
                 "card_id": keep.get("card_id") or "kw_" + secrets.token_hex(6),
                 "state": "open", "request_seq": seq, "opened_at": self.svc.now().isoformat(),
-                "approval": approval or keep.get("approval"), "sha": sha or keep.get("sha"),
-                "plan_id": plan_id or keep.get("plan_id"), "job_id": job_id or keep.get("job_id"),
-                "done": old.get("done") or [],
+                "done": old.get("done") or [], "read_done": old.get("read_done") or [],
+                # 案が分かっていれば、その案のことだけを覚える（前の案の承認やジョブを混ぜない）
+                **({"plan_id": plan_id, "approval": approval, "sha": sha, "job_id": job_id, "read": read} if plan_id
+                   else {k: keep.get(k) for k in ("plan_id", "approval", "sha", "job_id", "read")}),
             }
-            if job_id or (plan_id and not approval):  # 番号はもう使ってある
-                rec["approval"] = rec["sha"] = None
             self._put(sid, rec)
         if not showing:
             self.svc.bus.emit(sid, {"type": "kaipoke.assist.request", "card_id": rec["card_id"],
@@ -117,7 +128,7 @@ class KaipokeWaits:
             with self._lock:
                 rec = self._get(sid)
                 if job_id not in (rec.get("done") or []):
-                    self._put(sid, {**rec, "state": "connected", "approval": None, "sha": None,
+                    self._put(sid, {**rec, "state": "connected", "approval": None, "sha": None, "read": None,
                                     "plan_id": plan_id, "job_id": job_id})
         return {"card": False}
 
@@ -190,6 +201,11 @@ class KaipokeWaits:
         latest = self.svc.store.latest_plan(sid)
         if plan is not None and latest is not None and latest["id"] != plan["id"]:
             plan = None  # 待っている間に新しい案が出た。前の案の続きは勧めない
+        if rec.get("read") and plan is not None:
+            return head + (
+                f"カイポケを読む了承（案 {plan['version']}）は、このまま 1 回だけ使えます。同じ plan.json のまま "
+                f"rk apply <案 {plan['version']} の plan.json> --approved {rec['read']} を実行してください。"
+                "ほかの週・ほかの種類・もう一度読むときは、読む案を出して新しい了承を取ってください。")
         if rec.get("approval") and plan is not None:
             return head + (
                 f"案 {plan['version']} の承認番号 {rec['approval']} はまだ使っていません。同じ plan.json のまま "
@@ -201,7 +217,84 @@ class KaipokeWaits:
                 f"案 {plan['version']} は、書き始める前に止まりました（何も書いていません）。"
                 "python -m rk.ops.kaipoke recheck を 1 回だけ実行して読み直し、返ってきた内容で新しい案を作って、"
                 "rk plan submit でもう一度了承を取ってください。")
-        return head + "読み取りや差分は、はじめから取り直してください。"
+        return head + ("カイポケを読む案を出すところだったなら、その案をもう一度 rk plan submit してください。"
+                       "送信・取り込みの案を出すところだったなら、先に読む案でカイポケを読み直してください。"
+                       "読み取りや差分は、はじめから取り直してください。")
+
+    # ---------- 了承を求める前 ----------
+    def before_submit(self, session: dict, plan: dict) -> None:
+        """案を画面に出す前。止まっていれば了承を求めずにカードを出す（了承だけ取って動かない、をなくす）。"""
+        read_op(plan)  # 読む案の形（ほかの操作と混ぜていないか）
+        ops = kaipoke_ops(plan)
+        if not ops:
+            return
+        state = self._state()
+        if state["blocked"]:
+            raise HumanCheckNeeded(self.open(session, needed(state, plan_purpose(plan) or "read")))
+
+    def _same_request(self, sid: str, plan_id: str) -> bool:
+        """その案が今も最新で、了承を求めた後に新しい依頼（人の文）が来ていないか。"""
+        latest = self.svc.store.latest_plan(sid)
+        last = self.svc.store.last_event_seq
+        return bool(latest) and latest["id"] == plan_id and last(sid, "user.message") < last(sid, "approval.request")
+
+    # ---------- 読むだけの案 ----------
+    def _read_again(self, session: dict, code: str, sha: str) -> dict | None:
+        """止まった読む了承で、もう 1 回だけ読めるか（同じ人・同じ相談・同じ案・同じ依頼）。読めるならその案。"""
+        ap = self.svc.store.get_approval(code)
+        if (ap is None or self._get(session["id"]).get("read") != code or ap["session_id"] != session["id"]
+                or str(ap["user_id"]) != str(session["user_id"]) or ap["kind"] != "apply"
+                or ap["decision"] != "approve" or ap["plan_sha256"] != sha
+                or not self._same_request(session["id"], ap["plan_id"])):
+            return None
+        plan = self.svc.store.get_plan_by_id(ap["plan_id"])
+        return plan if plan and plan["plan_sha256"] == sha and plan["status"] in ("approved", "failed") else None
+
+    def run_read(self, session: dict, plan: dict, code: str, sha: str) -> dict:
+        """了承された読み取りを 1 回だけ動かす。書く道（apply_plan・バックアップ・反映の記録）は通らない。"""
+        op = read_op(plan)
+        assert op is not None
+        sid = session["id"]
+        again = False
+        try:
+            _, prow = approvals.check(self.svc.store, code=code, session=session, kind="apply", sha=sha,
+                                      now=self.svc.now())
+        except Refused:
+            prow = self._read_again(session, code, sha)
+            if prow is None:
+                raise
+            again = True
+        assert prow is not None
+        state = self._state()
+        if state["blocked"]:  # まだ読んでいない。番号も、もう 1 回の分も使わない
+            raise HumanCheckNeeded(self.open(session, needed(state, "read"), plan_id=prow["id"], read=code))
+        with self._lock:
+            rec = self._get(sid)
+            if again:
+                if rec.get("read") != code:
+                    raise Refused("止まった後にもう一度読めるのは 1 回だけです。読む案を出して、新しい了承を取ってください", 409)
+            elif not self.svc.store.consume_approval(code, self.svc.now()):
+                raise Refused("その承認番号はもう使われています（読めるのは 1 回だけです）", 409)
+            # 覚えていた続きは、ここで使い切る。もう 1 回の分は、読んでいる途中で止まったときだけ残す
+            done = [*(rec.get("read_done") or []), *([code] if again else [])][-20:]
+            self._put(sid, {**rec, "plan_id": None, "approval": None, "sha": None, "job_id": None, "read": None,
+                            "read_done": done})
+        if rec.get("state") == "open":
+            self._take(sid, rec["card_id"], "connected")
+        self.svc.store.set_plan_status(prow["id"], "applying")
+
+        def stopped(info: dict) -> HumanCheckNeeded:
+            left = code not in (self._get(sid).get("read_done") or [])
+            return HumanCheckNeeded(self.open(session, info, **({"plan_id": prow["id"], "read": code} if left else {})))
+
+        try:
+            res = self._robot_read(session, "kaipoke-read", f"{op['read']} {op['week_start']}", "read",
+                                   lambda api: run_read(api, op), stopped)
+        except Exception:
+            self.svc.store.set_plan_status(prow["id"], "failed")
+            raise
+        self.svc.store.set_plan_status(prow["id"], "applied")
+        return {**res, "next": "要点を見せてから、送信・取り込みは別の案で了承を取る（この了承では書けません）"}
 
     # ---------- 続ける前の読み直し ----------
     def before_apply(self, session: dict, plan: dict, code: str, sha: str) -> None:
@@ -218,7 +311,8 @@ class KaipokeWaits:
                                       now=self.svc.now())
         except Refused as e:
             latest = self.svc.store.latest_plan(sid)
-            if e.status != 410 or not paused or latest is None or latest["id"] != rec.get("plan_id"):
+            if (e.status != 410 or not paused or latest is None or latest["id"] != rec.get("plan_id")
+                    or not self._same_request(sid, latest["id"])):
                 raise
             prow, expired = latest, e  # 確認を待つ間に期限が切れた。読み直してから、もう一度了承を取ってもらう
         assert prow is not None
@@ -251,8 +345,13 @@ class KaipokeWaits:
         sid = session["id"]
         rec = self._get(sid)
         plan = self.svc.store.get_plan_by_id(rec["plan_id"]) if rec.get("plan_id") else None
-        if plan is None or rec.get("approval") or rec.get("job_id") != job_id:
+        if plan is None or rec.get("approval") or rec.get("read") or rec.get("job_id") != job_id:
             raise Refused("読み直しができるのは、この相談で送っている途中に止まったときだけです（1 回だけ）", 403)
+        if not self._same_request(sid, plan["id"]):
+            how = f" --job {job_id}" if job_id else ""
+            raise Refused("新しい依頼の後なので、カイポケを読むには新しい了承が要ります。"
+                          f"python -m rk.ops.kaipoke_read diff --week-start <月曜>{how} --out <案> で読む案を作り、"
+                          "rk plan submit で出してください", 403)
 
         def stopped(info: dict) -> HumanCheckNeeded:
             return HumanCheckNeeded(self.open(session, info, plan_id=plan["id"], job_id=job_id))
@@ -270,22 +369,28 @@ class KaipokeWaits:
         return res
 
     def _recheck(self, session: dict, plan: dict, job_id: str | None, stopped: Any) -> dict:
-        self.svc.progress(session, "カイポケを読み直しています（1〜2 分）")
+        return self._robot_read(session, "kaipoke-recheck", f"job={job_id or '-'}", "send",
+                                lambda api: recheck_plan(api, plan, job_id), stopped)
+
+    def _robot_read(self, session: dict, kind: str, target: str, work: str, fn: Callable[[Api], dict],
+                    stopped: Callable[[dict], HumanCheckNeeded]) -> dict:
+        self.svc.progress(session, "カイポケを読んでいます（1〜2 分）")
         t0 = self.svc.now()
         status = 0
         api = self._robot_api()
         try:
-            res = recheck_plan(api, plan, job_id)
+            res = fn(api)
             status = 200
             return res
         except Exception as e:  # noqa: BLE001  読み直せないときは、書かずに止める
             status = e.status if isinstance(e, ApiError) else 0
             state = self._state()
             if state["blocked"]:
-                raise stopped(needed(state, "send")) from None
-            why = e.body.get("detail") if isinstance(e, ApiError) and isinstance(e.body, dict) else None
-            raise Refused(f"カイポケを読み直せなかったので、まだ何も書いていません（{why or type(e).__name__}）。"
+                raise stopped(needed(state, work)) from None
+            why = (e.body.get("detail") if isinstance(e, ApiError) and isinstance(e.body, dict)
+                   else str(e) if isinstance(e, RkError) else None)
+            raise Refused(f"カイポケを読めなかったので、まだ何も書いていません（{why or type(e).__name__}）。"
                           "試し直さず、管理者に伝えてください", 409) from None
         finally:
             ms = int((self.svc.now() - t0).total_seconds() * 1000)
-            self.svc.record_tool_call(session, "kaipoke-recheck", f"job={job_id or '-'}", status, ms)
+            self.svc.record_tool_call(session, kind, target, status, ms)

@@ -83,7 +83,7 @@ def test_reads_go_through_relay(relay, capsys, tmp_path):
     code, out, err = rk(capsys, "get", "/missing")
     assert code == 1 and "HTTP 404" in err  # backend の応答は ApiError のまま
     code, _, err = rk(capsys, "get", "/kaipoke/export")
-    assert code == 1 and "ロボット" in err
+    assert code == 1 and "会話からはできません" in err
     code, _, err = rk(capsys, "backup", "--label", "w43-test")
     assert code == 0 and rig.svc.backup_taker.taken[-1]["label"] == "w43-test"
     code, _, _ = rk(capsys, "progress", "組み合わせを比べています（3/6 日）")
@@ -166,3 +166,42 @@ def test_journal_goes_through_relay(relay, capsys):
     assert rk(capsys, "journal", "show", "jn_000000000000")[0] == 1
     assert rk(capsys, "journal", "digest", "--since", "1d")[0] == 0
     assert list((work / "reports" / "journal").glob("digest-*.md"))
+
+
+def test_read_kaipoke_from_the_conversation(relay, capsys, tmp_path, monkeypatch):
+    """箱の中の rk で: 読む案を作る → 出す → 了承 → 読む（結果は JSON・書く道は通らない）。"""
+    from rk.ops.kaipoke_read import main as read_main
+    rig, s, work = relay
+    pf = tmp_path / "read.json"
+    assert read_main(["diff", "--week-start", "2026-10-12", "--out", str(pf)]) == 0
+    base = rig.backend.api
+    state = {"blocked": True}
+
+    def api(approval=None, approver=None):
+        inner = base(approval, approver)
+        inner_get, inner_call = inner.get, inner.call
+
+        def get(path, params=None):
+            if path == "/integrations/live":
+                return {"reachable": True, "humanCheck": {"blocked": state["blocked"]}, "humanAssist": {"enabled": True}}
+            if path.endswith("/items"):
+                return {"items": [], "total": 0}
+            return inner_get(path, params)
+
+        def call(method, path, body=None):
+            return {"sheetId": "sh"} if path.endswith("/diff-local") else inner_call(method, path, body)
+        return type("A", (), {"get": staticmethod(get), "call": staticmethod(call)})()
+    monkeypatch.setattr(rig.svc, "api_factory", api)
+
+    code, out, _ = rk(capsys, "plan", "submit", str(pf))
+    assert code == 3 and "human_check_needed" in out and rig.store.latest_plan(s["id"]) is None
+    state["blocked"] = False
+    code, out, err = rk(capsys, "plan", "submit", str(pf))
+    assert code == 0, err
+    prow = rig.store.get_plan(s["id"], 1)
+    rig.store.set_plan_status(prow["id"], "approved")
+    ap = approvals.issue(rig.store, session=s, user_id=ADMIN.id, kind="apply", sha=prow["plan_sha256"],
+                         now=rig.clock(), ttl_seconds=900, plan=prow)
+    code, out, err = rk(capsys, "apply", str(pf), "--approved", ap["id"])
+    assert code == 0, err
+    assert json.loads(out)["sheet_id"] == "sh"

@@ -289,6 +289,8 @@ def apply_plan(cfg: Config, plan: dict, api: Api, approved: str | None, backup: 
     errs = check_plan(plan, reg)
     if errs:
         raise RkError("案に誤りがあります:\n  " + "\n  ".join(errs))
+    if any(op["op"] == "kaipoke-read" for op in plan["ops"]):  # 読む了承では、書く道に入れない
+        raise RkError("カイポケを読む案は反映できません（読むだけの案です）")
     backup_rec = require_approval_and_backup(cfg, approved, backup, now)
     web_before = web_user = None
     if cfg.mode == "web":  # サーバーの控えが無いので、書く前に週を読んで手元に残す（読めなければ書かない）
